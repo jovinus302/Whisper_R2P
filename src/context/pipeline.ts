@@ -408,6 +408,7 @@ export async function runMeetingPipeline(deps: NotesDeps, input: RunMeetingInput
     summaryModel,
     summaryFailure: summaryError ? summaryError.message : null,
     project: choice.project,
+    suggestedProject: choice.project === UNSORTED_PROJECT ? choice.suggestedProject : undefined,
     reprocessPath: input.reprocessPath ?? null,
     force: !!input.force,
     people,

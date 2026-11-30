@@ -196,6 +196,8 @@ export interface MeetingFrontmatter {
   title: string;
   /** Plain project name (wikilink brackets stripped) or null if absent. */
   project: string | null;
+  /** Project the classifier proposed for an Unsorted meeting (`suggested_project`); absent on older notes. */
+  suggestedProject?: string;
   /** Plain names (brackets stripped). */
   attendees: string[];
   attendeesInferred: boolean;
@@ -226,6 +228,8 @@ export interface MeetingRef {
   name: string;
   path: string;
   date: IsoDate;
+  /** Only set by the inbox listing, from the `suggested_project` frontmatter key. */
+  suggestedProject?: string;
 }
 
 // ---------------------------------------------------------------- project context
@@ -521,6 +525,8 @@ export interface WriteMeetingInput {
   summaryFailure: string | null;
   /** Resolved project name (UNSORTED_PROJECT allowed). */
   project: string;
+  /** Suggested project for an Unsorted meeting; stored as `suggested_project` (ignored for a real project). */
+  suggestedProject?: string;
   /** Existing meeting note path to reprocess, or null to create new notes. */
   reprocessPath: string | null;
   /** Allow replacing the canonical of a 'reviewed' note. */

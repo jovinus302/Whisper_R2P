@@ -237,7 +237,12 @@ export function parseFrontmatter(text: string): ParsedFrontmatter {
 
 // ---------------------------------------------------------------- patching
 
-export function patchFrontmatter(text: string, updates: Array<[string, YamlValue | undefined]>): string {
+export function patchFrontmatter(
+  text: string,
+  updates: Array<[string, YamlValue | undefined]>,
+  /** Keys to delete (with their continuation lines) if present. */
+  removeKeys: string[] = [],
+): string {
   const effective = updates.filter(([, v]) => v !== undefined) as Array<[string, YamlValue]>;
   const region = findRegion(text);
   if (!region) {
@@ -248,6 +253,18 @@ export function patchFrontmatter(text: string, updates: Array<[string, YamlValue
   let closeIdx = region.closeIdx;
   const eolOf = (l: string): string => (l.endsWith('\r\n') ? '\r\n' : l.endsWith('\n') ? '\n' : '');
   const fileEol = eolOf(lines[0]) || '\n';
+
+  for (const key of removeKeys) {
+    const keyRe = new RegExp(`^${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:(?:[ \\t]|$)`);
+    for (let i = 1; i < closeIdx; i++) {
+      if (!keyRe.test(stripEol(lines[i]))) continue;
+      let end = i + 1;
+      while (end < closeIdx && /^(?:[ \t]|-(?:\s|$))/.test(stripEol(lines[end]))) end++;
+      lines.splice(i, end - i);
+      closeIdx -= end - i;
+      break;
+    }
+  }
 
   for (const [key, value] of effective) {
     const newLine = formatLine(key, value);

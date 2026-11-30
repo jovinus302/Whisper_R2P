@@ -90,6 +90,27 @@ export function mergeGitignore(existing: string | null): string | null {
   return out;
 }
 
+/** Obsidian's vault.create / createFolder throw "File already exists." / "Folder already exists." when the target is there. */
+function isAlreadyExists(e: unknown): boolean {
+  const msg = e instanceof Error ? e.message : String(e);
+  return /already exists/i.test(msg);
+}
+
+/**
+ * Runs a scaffold write; "already exists" is a normal outcome, not a failure. Obsidian does not index dotfiles
+ * (.gitignore) and its cache can lag behind the disk, so `exists`/`read` may say "absent" for a file that is there.
+ * Returns true if written, false if it already existed.
+ */
+async function tryWrite(vault: VaultAdapter, path: string, content: string): Promise<boolean> {
+  try {
+    await vault.write(path, content);
+    return true;
+  } catch (e) {
+    if (isAlreadyExists(e)) return false;
+    throw e;
+  }
+}
+
 export async function scaffoldVault(vault: VaultAdapter, root: string, now: Date): Promise<ScaffoldResult> {
   void now;
   const r = normalizeRoot(root);
@@ -97,7 +118,14 @@ export async function scaffoldVault(vault: VaultAdapter, root: string, now: Date
   const result: ScaffoldResult = { written: [], skipped: [] };
 
   const folders = [r, joinPath(r, '00 Context'), p.meetingsDir, p.transcriptsDir, p.projectsDir, p.peopleDir, p.inbox];
-  for (const f of folders) if (f !== '') await vault.mkdirp(f);
+  for (const f of folders) {
+    if (f === '') continue;
+    try {
+      await vault.mkdirp(f);
+    } catch (e) {
+      if (!isAlreadyExists(e)) throw e;
+    }
+  }
 
   const createOnly: Array<[string, string]> = [
     [p.claudeMd, AI_GUIDE_MD],
@@ -105,19 +133,14 @@ export async function scaffoldVault(vault: VaultAdapter, root: string, now: Date
     [p.profile, PROFILE_TEMPLATE_MD],
   ];
   for (const [path, content] of createOnly) {
-    if (await vault.exists(path)) {
-      result.skipped.push(path);
-      continue;
-    }
-    await vault.write(path, content);
-    result.written.push(path);
+    if ((await vault.exists(path)) || !(await tryWrite(vault, path, content))) result.skipped.push(path);
+    else result.written.push(path);
   }
 
   const merged = mergeGitignore(await vault.read(p.gitignore));
-  if (merged === null) {
+  if (merged === null || !(await tryWrite(vault, p.gitignore, merged))) {
     result.skipped.push(p.gitignore);
   } else {
-    await vault.write(p.gitignore, merged);
     result.written.push(p.gitignore);
   }
   return result;

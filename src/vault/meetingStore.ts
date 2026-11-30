@@ -397,6 +397,7 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
       name,
       meta: metaWithDuration,
       project: input.project,
+      suggestedProject: input.suggestedProject,
       attendees,
       attendeesInferred,
       transcriptName,
@@ -425,7 +426,9 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
     if (existingDoc.frontmatter.attendeesInferred) {
       updates.push(['attendees', attendees.map((n) => `[[${n}]]`)], ['attendees_inferred', attendeesInferred]);
     }
-    meetingText = patchFrontmatter(replaced.text, updates);
+    const wantSuggestion = input.project === UNSORTED_PROJECT && input.suggestedProject ? input.suggestedProject : undefined;
+    if (wantSuggestion !== undefined) updates.push(['suggested_project', wantSuggestion]);
+    meetingText = patchFrontmatter(replaced.text, updates, wantSuggestion === undefined ? ['suggested_project'] : []);
   }
   findBlocks(meetingText, meetingPath); // self-check
 
@@ -550,7 +553,11 @@ export async function setMeetingProject(
   const text = await readText(vault, meetingPath);
   parseMeetingNote(meetingPath, text); // validates type and markers
   const value = project === UNSORTED_PROJECT ? UNSORTED_PROJECT : `[[${project}]]`;
-  const next = patchFrontmatter(text, [['project', value]]);
+  const next = patchFrontmatter(
+    text,
+    [['project', value]],
+    project === UNSORTED_PROJECT ? [] : ['suggested_project'],
+  );
   if (next === text) return { written: [] };
   await commitMeetingNote(vault, meetingPath, next, text);
   return { written: [meetingPath] };

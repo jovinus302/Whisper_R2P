@@ -32,6 +32,7 @@ export interface NewMeetingNoteInput {
   name: string;
   meta: MeetingMeta;
   project: string;
+  suggestedProject?: string;
   attendees: string[];
   attendeesInferred: boolean;
   transcriptName: string | null;
@@ -167,6 +168,7 @@ export function renderNewMeetingNote(input: NewMeetingNoteInput): string {
     ['duration_min', meta.durationMin !== undefined && meta.durationMin > 0 ? meta.durationMin : undefined],
     ['title', meta.title],
     ['project', input.project === UNSORTED_PROJECT ? UNSORTED_PROJECT : `[[${input.project}]]`],
+    ['suggested_project', input.project === UNSORTED_PROJECT && input.suggestedProject ? input.suggestedProject : undefined],
     ['attendees', input.attendees.map(real)],
     ['attendees_inferred', input.attendeesInferred],
     ['tags', ['meeting']],
@@ -223,6 +225,7 @@ export function parseMeetingNote(path: string, text: string): MeetingDoc {
     durationMin: typeof d.duration_min === 'number' ? d.duration_min : null,
     title: str(d.title) ?? noteNameFromPath(path),
     project: str(d.project) !== null && str(d.project) !== '' ? unwikilink(str(d.project) as string) : null,
+    ...(str(d.suggested_project)?.trim() ? { suggestedProject: (str(d.suggested_project) as string).trim() } : {}),
     attendees: strList(d.attendees).map((a) => unwikilink(a)),
     attendeesInferred: d.attendees_inferred === true,
     transcript: transcriptName,

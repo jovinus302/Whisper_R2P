@@ -192,8 +192,11 @@ export async function listUnsortedMeetings(vault: VaultAdapter, cfg: NotesConfig
   const out: MeetingRef[] = [];
   for (const ref of await listMeetings(vault, root, now)) {
     try {
-      const p = (await readMeetingDoc(vault, ref.path)).frontmatter.project;
-      if (p === null || p.trim() === '' || normalizeForCompare(p) === normalizeForCompare(UNSORTED_PROJECT)) out.push(ref);
+      const fm = (await readMeetingDoc(vault, ref.path)).frontmatter;
+      const p = fm.project;
+      if (p === null || p.trim() === '' || normalizeForCompare(p) === normalizeForCompare(UNSORTED_PROJECT)) {
+        out.push(fm.suggestedProject ? { ...ref, suggestedProject: fm.suggestedProject } : ref);
+      }
     } catch {
       // unreadable meeting notes are skipped
     }
