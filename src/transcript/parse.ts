@@ -24,6 +24,9 @@ const RE_INLINE_SPLIT = new RegExp(
 /** Malformed header with a missing closing bracket: "[05:41 화자6: text". */
 const RE_A3 = new RegExp(String.raw`^\[\s*(${TS})\s+${SPK_NUM}\s*[:：]\s*(.*)$`);
 
+/** Unclosed bracket plus a partial timestamp at the very end of a line (truncated reply). */
+const RE_DANGLING_TS = /(?:^|\s)[\[(]\s*\d{0,3}(?::\d{0,2}(?::\d{0,2})?)?\s*$/;
+
 /** "01:02" -> 62, "1:02:03" -> 3723. */
 export function parseTimestamp(s: string): number {
   const p = s.split(':').map(Number);
@@ -51,7 +54,13 @@ interface Draft {
  * Lines that match nothing are appended to the previous utterance instead of being dropped.
  */
 export function parseTranscriptLines(raw: string): Utterance[] {
+  return parseLines(raw).utterances;
+}
+
+/** Same as `parseTranscriptLines`; `structured` is false when no line carried a timestamp or speaker marker (prose). */
+function parseLines(raw: string): { utterances: Utterance[]; structured: boolean } {
   const out: Draft[] = [];
+  let structured = false;
   let pendingTs: number | null = null;
 
   const startNew = (ts: number | null, speaker: string | null, text: string) => {
@@ -91,9 +100,13 @@ export function parseTranscriptLines(raw: string): Utterance[] {
   for (let line of lines) {
     line = line.replace(/\*\*/g, '').replace(/^\s*(?:[-*•>]|#{1,6})\s+/, '').trim();
     if (!line) continue;
+    // A reply cut off inside a timestamp ("[05:" / "화자1: 말 [05:4"): drop the dangling fragment.
+    line = line.replace(RE_DANGLING_TS, '').trim();
+    if (!line) continue;
 
     let m: RegExpMatchArray | null;
     if ((m = line.match(RE_TS_ONLY))) {
+      structured = true;
       const ts = parseTimestamp(m[1] ?? m[2]);
       const last = out[out.length - 1];
       if (last && last.noTs) {
@@ -105,42 +118,52 @@ export function parseTranscriptLines(raw: string): Utterance[] {
       continue;
     }
     if ((m = line.match(RE_HEADER_SPK_TS))) {
+      structured = true;
       startNew(parseTimestamp(m[2] ?? m[3]), normalizeSpeaker(m[1]), '');
       continue;
     }
     if ((m = line.match(RE_HEADER_NAME_TS))) {
+      structured = true;
       startNew(parseTimestamp(m[2]), m[1].trim(), '');
       continue;
     }
     if ((m = line.match(RE_HEADER_SPK))) {
+      structured = true;
       startNew(null, normalizeSpeaker(m[1]), '');
       continue;
     }
     if ((m = line.match(RE_A))) {
+      structured = true;
       startNew(parseTimestamp(m[1]), normalizeSpeaker(m[2]), m[3]);
       continue;
     }
     if ((m = line.match(RE_A3))) {
+      structured = true;
       startNew(parseTimestamp(m[1]), normalizeSpeaker(m[2]), m[3]);
       continue;
     }
     if ((m = line.match(RE_A2))) {
+      structured = true;
       startNew(parseTimestamp(m[1]), m[2].trim(), m[3]);
       continue;
     }
     if ((m = line.match(RE_B))) {
+      structured = true;
       startNew(parseTimestamp(m[2]), normalizeSpeaker(m[1]), m[3]);
       continue;
     }
     if ((m = line.match(RE_B2))) {
+      structured = true;
       startNew(parseTimestamp(m[2]), normalizeSpeaker(m[1]), m[3]);
       continue;
     }
     if ((m = line.match(RE_C))) {
+      structured = true;
       startNew(parseTimestamp(m[1]), null, m[2]);
       continue;
     }
     if ((m = line.match(RE_D))) {
+      structured = true;
       const { text, ts } = takeTrailingTs(m[2]);
       startNew(ts, normalizeSpeaker(m[1]), text);
       continue;
@@ -170,19 +193,24 @@ export function parseTranscriptLines(raw: string): Utterance[] {
     appendText(ts !== null ? text : line);
   }
 
-  return out.filter((d) => d.text.length > 0).map((d) => ({ startSec: d.startSec, speaker: d.speaker, text: d.text.replace(/\s+/g, ' ') }));
+  const utterances = out.filter((d) => d.text.length > 0).map((d) => ({ startSec: d.startSec, speaker: d.speaker, text: d.text.replace(/\s+/g, ' ') }));
+  return { utterances, structured };
 }
 
 export interface ParsedReply {
   utterances: Utterance[];
   /** Roster lines of the trailer, normalised to `화자N — description`. Empty when the model gave none. */
   roster: string[];
+  /** False when the reply was prose: no line had a timestamp or speaker marker and it was not JSON. */
+  structured: boolean;
 }
 
 const RE_ROSTER_MARK = /^[\s\W_]*(?:ROSTER|SPEAKERS?|화자\s*(?:목록|명단|정보))[\s\W_]*$/i;
 
 /** Splits a model reply into the transcript body and the roster trailer, and parses both. */
 export function parseSegmentReply(raw: string): ParsedReply {
+  const json = parseJsonReply(raw);
+  if (json) return { utterances: json, roster: [], structured: true };
   const lines = raw.split(/\r?\n/);
   let cut = -1;
   for (let i = 0; i < lines.length; i++) {
@@ -193,7 +221,50 @@ export function parseSegmentReply(raw: string): ParsedReply {
   }
   const body = cut >= 0 ? lines.slice(0, cut).join('\n') : raw;
   const roster = cut >= 0 ? parseRoster(lines.slice(cut + 1).join('\n')) : [];
-  return { utterances: parseTranscriptLines(body), roster };
+  const body2 = parseLines(body);
+  return { utterances: body2.utterances, roster, structured: body2.structured || cut >= 0 };
+}
+
+const JSON_LIST_KEYS = ['utterances', 'segments', 'transcript', 'lines', 'turns', 'results'];
+
+function jsonStart(v: unknown): number | null {
+  if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return v;
+  if (typeof v === 'string') {
+    const m = v.match(new RegExp(String.raw`^\s*[\[(]?\s*(${TS})`));
+    if (m) return parseTimestamp(m[1]);
+    if (/^\s*\d+(?:\.\d+)?\s*$/.test(v)) return Number(v);
+  }
+  return null;
+}
+
+/** JSON instead of lines: an array (or an object holding one) of {speaker, start, text}. Null when the reply is not that. */
+function parseJsonReply(raw: string): Utterance[] | null {
+  const t = raw.replace(/^\s*```[a-zA-Z]*\s*\r?\n?/, '').replace(/\r?\n?\s*```\s*$/, '').trim();
+  if (!/^[\[{]/.test(t)) return null;
+  let v: unknown;
+  try {
+    v = JSON.parse(t);
+  } catch {
+    return null;
+  }
+  let list: unknown = v;
+  if (v && typeof v === 'object' && !Array.isArray(v)) list = JSON_LIST_KEYS.map((k) => (v as Record<string, unknown>)[k]).find(Array.isArray);
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const out: Utterance[] = [];
+  let prev = 0;
+  for (const it of list) {
+    if (!it || typeof it !== 'object') return null;
+    const o = it as Record<string, unknown>;
+    const text = [o.text, o.content, o.utterance].find((x) => typeof x === 'string') as string | undefined;
+    if (text === undefined) return null;
+    const spk = o.speaker ?? o.spk ?? o.label;
+    const speaker = typeof spk === 'number' ? `화자${spk}` : typeof spk === 'string' && spk.trim() ? normalizeSpeaker(spk.trim()) : null;
+    const start = [o.start, o.startSec, o.start_time, o.timestamp, o.time].map(jsonStart).find((x) => x !== null) ?? prev;
+    prev = start;
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (clean) out.push({ startSec: start, speaker, text: clean });
+  }
+  return out;
 }
 
 function parseRoster(text: string): string[] {

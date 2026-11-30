@@ -1,6 +1,6 @@
 import type { ActionItem, Clarification, CorrectionApplied, Decision, DiscussionTopic, MeetingSummary, SelectedContext, SummarizeResult } from '../vault';
 import type { LlmClient, MeetingMeta, Transcript } from '../types';
-import { SPEAKER_LABEL_RE, cleanPersonName, guardDueAgainstTask, isIsoDate, normalizeForCompare, normalizeSummary, parseHms } from '../vault';
+import { LlmCallError, SPEAKER_LABEL_RE, cleanPersonName, guardDueAgainstTask, isIsoDate, normalizeForCompare, normalizeSummary, parseHms } from '../vault';
 import { buildSummarizeSystem, buildSummarizeUser, SUMMARY_SCHEMA } from './prompts/summarize';
 import { callStructured } from './structured';
 
@@ -32,7 +32,22 @@ const MAX_SUMMARY_LINES = 10;
 /** Tolerance past the end of the audio before a timestamp counts as invalid. */
 const TS_SLACK_SEC = 60;
 
+/** Fewer letters/digits than this in the whole transcript means there is nothing to summarise (silence, a stray word). */
+export const MIN_SUMMARIZABLE_CHARS = 10;
+
+/** Letters and digits of all utterances. */
+export function transcriptChars(t: Transcript): number {
+  let n = 0;
+  for (const u of t.utterances) n += u.text.replace(/[^\p{L}\p{N}]+/gu, '').length;
+  return n;
+}
+
 export async function summarizeMeeting(llm: LlmClient, input: SummarizeInput): Promise<SummarizeResult> {
+  // No model call: given an empty transcript the model would invent a meeting. Surfaces as a transcript-only note
+  // with this message as the reason (the caller records LlmCallError as the summary failure).
+  if (transcriptChars(input.transcript) < MIN_SUMMARIZABLE_CHARS) {
+    throw new LlmCallError('summarize', '녹음에서 인식된 음성이 없거나 너무 짧아 요약하지 않았습니다. 무음 녹음이 아닌지 확인해 주세요.');
+  }
   const res = await callStructured<unknown>(llm, {
     stage: 'summarize',
     model: input.model,

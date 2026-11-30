@@ -1,8 +1,8 @@
 import type { SegmentPlan, SegmentTranscript, Transcript, TranscriptGap, Utterance } from '../types';
 
-/** Lower-cased letters and digits only; used for fuzzy text comparison. */
+/** NFC, lower-cased letters and digits only (case, spacing and punctuation ignored); used for fuzzy text comparison. */
 export function normalizeText(s: string): string {
-  return s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  return s.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 }
 
 function trigrams(s: string): Set<string> {
@@ -108,6 +108,7 @@ export function findAnchor(candText: string, tail: string): number {
 
 /** Text after the first `n` letters/digits of `text` (leading punctuation/space trimmed). */
 function textAfterNormalized(text: string, n: number): string {
+  text = text.normalize('NFC'); // same composition as normalizeText, so the letter count lines up
   let count = 0;
   let i = 0;
   for (const ch of text) {
@@ -120,6 +121,9 @@ function textAfterNormalized(text: string, n: number): string {
 
 /** An utterance whose estimated end is at most this far past the cut counts as wholly inside the repeated part. */
 const WHOLLY_INSIDE_SLACK_SEC = 2;
+
+/** Seconds past the planned end of a clip before an utterance timestamp counts as invalid. */
+const OUT_OF_RANGE_SLACK_SEC = 5;
 
 export interface StitchOptions {
   /** How many trailing characters of already-stitched text are compared with (default 300). */
@@ -175,8 +179,14 @@ export function stitchTranscript(parts: SegmentTranscript[], plan: SegmentPlan, 
     const upper = Math.min(durationSec, item.endSec);
     let dedupe = prevHadPart && item.leadOverlapSec > 0 && out.length > 0;
     let lastInPart = -Infinity;
-    const starts: number[] = part.utterances.map((u) => {
-      let start = offset + u.startSec;
+    // A timestamp far beyond the length of this clip is a model slip. When valid timestamps follow it, clamping it to the
+    // end would drag all of them to the end too, so it inherits the previous start; a trailing one is clamped to the end.
+    const localLen = item.endSec - offset;
+    const bad = part.utterances.map((u) => u.startSec > localLen + OUT_OF_RANGE_SLACK_SEC);
+    const validAfter: boolean[] = new Array(bad.length).fill(false);
+    for (let i = bad.length - 2; i >= 0; i--) validAfter[i] = validAfter[i + 1] || !bad[i + 1];
+    const starts: number[] = part.utterances.map((u, i) => {
+      let start = bad[i] && validAfter[i] ? (Number.isFinite(lastInPart) ? lastInPart : offset) : offset + u.startSec;
       start = Math.min(Math.max(start, 0), Math.max(upper, 0));
       start = Math.max(start, lastInPart); // keep order inside the part when timestamps regress
       lastInPart = start;

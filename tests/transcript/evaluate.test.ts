@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateRun, evaluateRuns, normalizeForEval, optimalAssignment } from '../../src/transcript/evaluate';
+import { evaluateRun, evaluateRuns, normalizeForEval, optimalAssignment, positionProfile } from '../../src/transcript/evaluate';
 import { parseTranscriptLines } from '../../src/transcript';
 import type { Utterance } from '../../src/types';
 
@@ -224,5 +224,20 @@ describe('merged accuracy, label purity and explicit boundaries', () => {
     const c = evaluateRun(ref, hyp, { boundaries: [250] });
     expect(c.boundary?.boundaries).toEqual([250]);
     expect(c.drift?.segments.length).toBe(2);
+  });
+});
+
+describe('positionProfile', () => {
+  it('shows a thin late part when the tail of a segment is dropped', () => {
+    const ref = makeRef(50, 11); // 0..588 s
+    const segs = [{ startSec: 0, endSec: 300 }, { startSec: 300, endSec: 600 }];
+    const full = positionProfile(ref, ref, segs);
+    expect(full.every((b) => b.coverage > 0.95)).toBe(true);
+    // drop the last third of each segment
+    const hyp = ref.filter((u) => u.startSec % 300 < 200);
+    const p = positionProfile(ref, hyp, segs);
+    expect(p[0].coverage).toBeGreaterThan(0.9);
+    expect(p[2].coverage).toBeLessThan(0.1);
+    expect(p[2].hypPerRef).toBeLessThan(0.1);
   });
 });

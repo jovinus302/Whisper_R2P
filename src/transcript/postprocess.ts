@@ -10,24 +10,38 @@ const HALLUCINATIONS: RegExp[] = [
   /^(?:KBS|SBS|YTN|JTBC)\s*뉴스\s*[가-힣A-Za-z]+\s*입니다$/i,
   /^(?:한글\s*)?자막\s*(?:제공|제작|by).*$/i,
   /^다음\s*영상에서\s*만나요$/,
+  // English "captions" the model emits for silence; matched only when they are the whole utterance.
+  /^(?:thanks?|thank you)\s+(?:so much\s+)?for\s+(?:watching|listening)(?:\s+(?:this\s+)?(?:video|everyone|guys))?$/i,
+  /^please\s+(?:like\s+and\s+)?subscribe(?:\s+to\s+(?:my|the|our)\s+channel)?$/i,
+  /^(?:subtitles?|captions?|transcribed)\s+by\b.*$/i,
+  // Echo of the prompt's own format line.
+  /^(?:mm\s*ss|화자\s*N|===\s*roster\s*===)$/i,
 ];
+
+/** A whole utterance that is only a bracketed non-speech note: "[silence]", "(음악)", "[BLANK_AUDIO]", "*박수*". */
+const NON_SPEECH_TAG =
+  /^[[(（【<*_\s]+(?:no\s+speech|silence|silent|blank[_\s]?audio|music|noise|applause|laughter|inaudible|unintelligible|무음|침묵|음악|잡음|소음|박수|웃음|음성\s*없음|소리\s*없음|들리지\s*않음)[\])）】>*_.\s]*$/i;
 
 const norm = (s: string) => s.replace(/[.!?,。…~"'“”‘’]+/g, ' ').replace(/\s+/g, ' ').trim();
 
 export function isHallucination(text: string): boolean {
+  if (NON_SPEECH_TAG.test(text.trim())) return true;
   const t = norm(text);
   return HALLUCINATIONS.some((re) => re.test(t));
 }
 
 const tokKey = (t: string) => t.replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase();
 
-/** Collapses a phrase of 1..8 words repeated >= minRepeats times in a row down to a single copy. */
+/** Longest repeated unit (in words) that is collapsed: a looping sentence can be a few dozen words long. */
+const MAX_LOOP_WORDS = 40;
+
+/** Collapses a phrase of 1..40 words repeated >= minRepeats times in a row down to a single copy. */
 export function collapseRepeatedPhrases(text: string, minRepeats = 3): string {
   let tokens = text.split(/\s+/).filter(Boolean);
   let changed = true;
   while (changed) {
     changed = false;
-    outer: for (let L = 1; L <= 8; L++) {
+    outer: for (let L = 1; L <= MAX_LOOP_WORDS; L++) {
       for (let i = 0; i + L * minRepeats <= tokens.length; i++) {
         const key = tokens.slice(i, i + L).map(tokKey);
         if (key.every((k) => k === '')) continue;

@@ -194,7 +194,13 @@ export async function transcribeSegment(llm: LlmClient, segment: AudioSegment, h
   });
   const latencyMs = Date.now() - t0;
   const parsed = parseSegmentReply(res.text);
-  const utterances = postprocessUtterances(parsed.utterances);
+  // Prose (a refusal, an apology, a description of the audio) is not a transcript: fail the segment so it can be redone
+  // instead of storing the sentence as speech. An empty reply or a bare roster trailer is a silent segment, not a failure.
+  if (!parsed.structured && res.text.trim() !== '') {
+    throw new Error(`전사 응답 형식 오류 (segment ${segment.plan.index}): ${res.text.trim().replace(/\s+/g, ' ').slice(0, 80)}`);
+  }
+  let utterances = postprocessUtterances(parsed.utterances);
+  if (segment.plan.leadOverlapSec <= 0) utterances = dropTailEcho(utterances, hints.previous?.tailUtterances ?? []);
   return {
     index: segment.plan.index,
     utterances,
@@ -205,6 +211,18 @@ export async function transcribeSegment(llm: LlmClient, segment: AudioSegment, h
     latencyMs,
   };
 }
+
+/**
+ * Without a repeated lead the first lines of the clip cannot be the end of the previous part, so leading utterances that
+ * repeat the continuity tail verbatim are the model echoing the prompt, not new speech.
+ */
+function dropTailEcho(utterances: Utterance[], tail: Utterance[]): Utterance[] {
+  const keys = new Set(tail.map((u) => echoKey(u.text)).filter((k) => k.length >= 6));
+  let i = 0;
+  while (i < utterances.length && keys.has(echoKey(utterances[i].text))) i++;
+  return i === 0 ? utterances : utterances.slice(i);
+}
+const echoKey = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 
 const labelNum = (s: string) => Number(s.match(/\d+/)?.[0] ?? Number.MAX_SAFE_INTEGER);
 const labelOf = (line: string) => line.match(/^(\S+?)(?:\s*[—–-]|$)/)?.[1] ?? line;
@@ -217,7 +235,7 @@ const labelOf = (line: string) => line.match(/^(\S+?)(?:\s*[—–-]|$)/)?.[1] ?
  */
 export function continuityFrom(
   prev: SegmentTranscript & { roster?: string[] },
-  prior?: { speakers: string[]; notes?: SpeakerNote[] },
+  prior?: { speakers: string[]; notes?: SpeakerNote[]; tailUtterances?: Utterance[] },
   tailCount = 6,
   offsetSec = 0,
 ): PreviousHints {
@@ -226,7 +244,8 @@ export function continuityFrom(
   for (const s of prev.roster ?? []) byLabel.set(labelOf(s), s);
   for (const u of prev.utterances) if (u.speaker && !byLabel.has(u.speaker)) byLabel.set(u.speaker, u.speaker);
   const speakers = [...byLabel.entries()].sort((a, b) => labelNum(a[0]) - labelNum(b[0])).map(([, v]) => v);
-  const tailUtterances = prev.utterances.slice(-tailCount).map((u) => ({ ...u }));
+  // A silent/empty segment keeps the tail of the last segment that had speech.
+  const tailUtterances = (prev.utterances.length > 0 ? prev.utterances : (prior?.tailUtterances ?? [])).slice(-tailCount).map((u) => ({ ...u }));
 
   const notes = new Map<string, SpeakerNote>();
   for (const n of prior?.notes ?? []) notes.set(n.label, { ...n, samples: [...n.samples] });

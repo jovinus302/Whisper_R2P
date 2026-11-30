@@ -80,7 +80,7 @@ describe('transcribeRecording', () => {
     expect(plan.items.length).toBeGreaterThanOrEqual(3);
   });
 
-  function fakeLlm(opts: { failIndexes?: number[]; onCall?: (index: number, n: number) => void } = {}) {
+  function fakeLlm(opts: { failIndexes?: number[]; replies?: Record<number, string>; onCall?: (index: number, n: number) => void } = {}) {
     const reqs: ChatRequest[] = [];
     const requested: number[] = [];
     const llm: LlmClient = {
@@ -95,6 +95,7 @@ describe('transcribeRecording', () => {
         requested.push(idx);
         opts.onCall?.(idx, reqs.length);
         if (opts.failIndexes?.includes(idx)) throw new Error('boom');
+        if (opts.replies && idx in opts.replies) return { text: opts.replies[idx] };
         const lead = leads[idx];
         // utterances sit after the lead so the stitcher keeps them
         const text =
@@ -158,6 +159,47 @@ describe('transcribeRecording', () => {
     if (r2.status !== 'done') return;
     expect(r2.transcript.gaps).toEqual([]);
     expect(r2.transcript.utterances.map((u) => u.text)).toEqual(expect.arrayContaining([line(0, 1), line(1, 1), line(2, 1), line(3, 1)]));
+  });
+
+  it('a silent segment (empty reply or bare roster) is done, and the next one still gets the roster and the last tail', async () => {
+    for (const silent of ['', '===ROSTER===', '===ROSTER===\n화자1 — 진행자\n화자2 — 참석자']) {
+      const io2 = new FakeIO();
+      const f = fakeLlm({ replies: { 1: silent } });
+      const r = await transcribeRecording({ llm: f.llm, jobs: new JobStore(io2, 'plugin'), settings: settings(8) }, source);
+      expect(r.status).toBe('done');
+      if (r.status !== 'done') return;
+      expect(r.job.segments[1].status).toBe('done');
+      const p2 = promptOf(f.reqs[2]);
+      expect(p2).toContain('화자1 — 진행자'); // roster carried over from segment 0
+      expect(p2).toContain(`화자2: ${line(0, 2)}`); // tail of the last segment that had speech
+      const texts = r.transcript.utterances.map((u) => u.text);
+      expect(texts).toContain(line(0, 1));
+      expect(texts).toContain(line(2, 1));
+      expect(texts).not.toContain(line(1, 1));
+      expect(r.transcript.gaps).toEqual([]);
+    }
+  });
+
+  it('a silent recording stitches to an empty transcript without gaps', async () => {
+    const f = fakeLlm({ replies: { 0: '===ROSTER===', 1: '', 2: '===ROSTER===', 3: '' } });
+    const r = await transcribeRecording({ llm: f.llm, jobs, settings: settings(8) }, source);
+    expect(r.status).toBe('done');
+    if (r.status !== 'done') return;
+    expect(r.transcript.utterances).toEqual([]);
+    expect(r.transcript.gaps).toEqual([]);
+  });
+
+  it('a prose reply (refusal) fails that segment instead of being stored as speech; a rerun fixes it', async () => {
+    const f = fakeLlm({ replies: { 1: '죄송합니다. 이 오디오는 처리할 수 없습니다.' } });
+    const r = await transcribeRecording({ llm: f.llm, jobs, settings: settings(8) }, source);
+    expect(r.status).toBe('partial');
+    if (r.status !== 'partial') return;
+    expect(r.failed.map((x) => x.index)).toEqual([1]);
+    expect(r.failed[0].error).toContain('죄송합니다');
+    const again = fakeLlm();
+    const r2 = await transcribeRecording({ llm: again.llm, jobs: new JobStore(io, 'plugin'), settings: settings(8) }, source);
+    expect(again.requested).toEqual([1]);
+    expect(r2.status).toBe('done');
   });
 
   it('asks what to do when the stored plan differs (abort leaves the job alone, restart redoes everything)', async () => {

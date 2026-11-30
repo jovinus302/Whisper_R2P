@@ -689,3 +689,55 @@ export function evaluateRuns(refUtts: Utterance[], hyps: Utterance[][], opts: Ev
   }
   return { runs, stability, pairs };
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Completeness by position within a segment (condensation / late truncation).
+
+export interface PositionBin {
+  /** Position within the segment, as fractions [from, to). */
+  from: number;
+  to: number;
+  refChars: number;
+  hypChars: number;
+  matchedChars: number;
+  /** matched / refChars. */
+  coverage: number;
+  /** hypChars / refChars (below 1: thinner than the reference; compare early vs late bins). */
+  hypPerRef: number;
+}
+
+/**
+ * Splits every segment [startSec, endSec) into `bins` equal parts and sums reference chars, hypothesis chars and matched chars
+ * over all segments per part. A late part clearly thinner than the early one signals condensation or truncation.
+ */
+export function positionProfile(
+  ref: Utterance[],
+  hyp: Utterance[],
+  segments: Array<{ startSec: number; endSec: number }>,
+  opts: EvalOptions = {},
+  bins = 3,
+): PositionBin[] {
+  const al = alignTranscripts(ref, hyp, opts);
+  const out: PositionBin[] = Array.from({ length: bins }, (_, b) => ({ from: b / bins, to: (b + 1) / bins, refChars: 0, hypChars: 0, matchedChars: 0, coverage: 0, hypPerRef: 0 }));
+  const binOf = (t: number): { b: number } | null => {
+    for (const s of segments) {
+      if (t >= s.startSec && t < s.endSec) return { b: Math.min(bins - 1, Math.floor(((t - s.startSec) / (s.endSec - s.startSec)) * bins)) };
+    }
+    return null;
+  };
+  for (let i = 0; i < al.ref.chars.length; i++) {
+    const p = binOf(al.ref.time[i]);
+    if (!p) continue;
+    out[p.b].refChars++;
+    if (al.matchedHyp[i] >= 0) out[p.b].matchedChars++;
+  }
+  for (let j = 0; j < al.hyp.chars.length; j++) {
+    const p = binOf(al.hyp.time[j]);
+    if (p) out[p.b].hypChars++;
+  }
+  for (const b of out) {
+    b.coverage = ratio(b.matchedChars, b.refChars);
+    b.hypPerRef = ratio(b.hypChars, b.refChars);
+  }
+  return out;
+}
