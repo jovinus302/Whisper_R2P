@@ -8,8 +8,7 @@ export const HOME: Route = { screen: 'home', query: '', project: null };
 
 export const TAB_LABELS: Record<MeetingTab, string> = { summary: '요약', transcript: '전사', gpt: 'GPT', ask: '질문' };
 const TAB_ORDER: readonly MeetingTab[] = ['summary', 'transcript', 'gpt', 'ask'];
-/** Tabs shipped so far. M2: ['summary', 'transcript']; M3 changes it to all four. */
-export const ENABLED_TABS: readonly MeetingTab[] = ['summary', 'transcript'];
+export const ENABLED_TABS: readonly MeetingTab[] = ['summary', 'transcript', 'gpt', 'ask'];
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);

@@ -185,10 +185,10 @@ export class R2PSettingTab extends PluginSettingTab {
 
     // ---- Segments ----
     new Setting(containerEl).setName('녹음 분할').setHeading();
-    this.addNumber(containerEl, '구간 최대 길이 (초)', '긴 녹음을 이 길이로 나눠 전사합니다.', () => s.maxSegmentSeconds, (v) => {
+    this.addNumber(containerEl, '구간 최대 길이 (초)', '긴 녹음을 이 길이로 나눠 전사합니다. 기본 15분(900초), 허용 범위 5~1800초.', () => s.maxSegmentSeconds, (v) => {
       s.maxSegmentSeconds = v;
     });
-    this.addNumber(containerEl, '구간 최대 크기 (바이트)', '구간당 업로드 크기 상한', () => s.maxSegmentBytes, (v) => {
+    this.addNumber(containerEl, '구간 최대 크기 (바이트)', '구간당 업로드 크기 상한. 기본 약 20MB(20000000), 허용 범위 1~24MB.', () => s.maxSegmentBytes, (v) => {
       s.maxSegmentBytes = v;
     });
     this.addNumber(containerEl, '구간 겹침 (초)', '구간 경계에서 말이 잘리지 않도록 겹치는 길이', () => s.overlapSeconds, (v) => {

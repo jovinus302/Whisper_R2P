@@ -4,18 +4,21 @@ import { NoteNotFoundError, UNSORTED_PROJECT } from '../../vault';
 import type { WidthClass } from '../logic/layout';
 import { formatMeetingDate, formatMinutes } from '../logic/meetingRows';
 import { TAB_LABELS, tabStates, type MeetingTab, type Route } from '../logic/route';
-import { speakerColorMap } from '../logic/transcriptRows';
+import { avatarLabels } from '../logic/avatar';
+import { UNKNOWN_SPEAKER, speakerColorMap } from '../logic/transcriptRows';
 import { renderError } from '../util';
 import { emptyState, iconButton, pill, textButton } from './dom';
 import { MeetingList } from './HomeScreen';
 import { openSpeakerMenu } from './SpeakerMenu';
+import { AskTab } from './tabs/AskTab';
+import { GptTab } from './tabs/GptTab';
 import { SummaryTab } from './tabs/SummaryTab';
 import { TranscriptTab } from './tabs/TranscriptTab';
 import type { Screen, ScreenContext } from './types';
 
 type MeetingRoute = Extract<Route, { screen: 'meeting' }>;
 
-/** Meeting detail: header, tab bar, 요약 / 전사 tabs, refresh guard and (on wide containers) the list on the left. */
+/** Meeting detail: header, meta block, sticky tab bar, 요약 / 전사 / GPT / 질문 tabs, refresh guard and (on wide containers) the list on the left. */
 export class MeetingScreen implements Screen {
   /** Scroll position of the left list survives navigating between meetings (the screen is rebuilt per route). */
   private static listScroll = 0;
@@ -30,7 +33,7 @@ export class MeetingScreen implements Screen {
   private paneEl: HTMLElement | null = null;
   private headerEl: HTMLElement | null = null;
   private titleEl: HTMLElement | null = null;
-  private tabsEl: HTMLElement | null = null;
+  private tabsEl: HTMLElement | null = null; // created in showDetail, below the meta block
   private bodyEl: HTMLElement | null = null;
   private bannerEl: HTMLElement | null = null;
   private panes = new Map<MeetingTab, HTMLElement>();
@@ -38,6 +41,11 @@ export class MeetingScreen implements Screen {
   private readonly scrollPos = new Map<MeetingTab, number>();
   private summary: SummaryTab | null = null;
   private transcript: TranscriptTab | null = null;
+  private gpt: GptTab | null = null;
+  private ask: AskTab | null = null;
+  private flowUnsub: (() => void) | null = null;
+  private avatars: Map<string, string> = new Map();
+  private tabsObserver: ResizeObserver | null = null;
   private list: MeetingList | null = null;
   private listEl: HTMLElement | null = null;
   private unsubscribe: (() => void) | null = null;
@@ -94,15 +102,29 @@ export class MeetingScreen implements Screen {
     const actions = top.createDiv({ cls: 'r2p-topbar-actions' });
     textButton(actions, '노트 열기', () => ctx.host.actions.openNoteFile(this.route.path), { icon: 'file-text', cls: 'r2p-open-note' });
     iconButton(actions, 'more-vertical', '더 보기', (e) => this.showMore(e));
-    this.tabsEl = header.createDiv({ cls: 'r2p-tabs', attr: { role: 'tablist' } });
+    this.tabsEl = null;
     this.bodyEl = host.createDiv({ cls: 'r2p-body r2p-detail' });
     this.bannerEl = null;
 
-    this.headObserver = new ResizeObserver(() => host.style.setProperty('--r2p-mhead-h', `${header.offsetHeight}px`));
+    this.headObserver = new ResizeObserver(() => this.updateHeadVars());
     this.headObserver.observe(header);
   }
 
+  /** --r2p-top-h: the sticky top bar; --r2p-mhead-h: top bar + sticky tab bar (what sticky toolbars of the tabs sit below). */
+  private updateHeadVars(): void {
+    const host = this.paneEl;
+    const header = this.headerEl;
+    if (!host || !header) return;
+    const top = header.offsetHeight;
+    host.style.setProperty('--r2p-top-h', `${top}px`);
+    host.style.setProperty('--r2p-mhead-h', `${top + (this.tabsEl?.offsetHeight ?? 0)}px`);
+  }
+
   private teardownFrame(): void {
+    this.tabsObserver?.disconnect();
+    this.tabsObserver = null;
+    this.flowUnsub?.();
+    this.flowUnsub = null;
     if (this.split && this.listEl) MeetingScreen.listScroll = this.listEl.scrollTop;
     this.headObserver?.disconnect();
     this.headObserver = null;
@@ -119,6 +141,10 @@ export class MeetingScreen implements Screen {
   private disposeTabs(): void {
     this.transcript?.dispose();
     this.transcript = null;
+    this.gpt?.dispose();
+    this.gpt = null;
+    this.ask?.dispose();
+    this.ask = null;
     this.summary = null;
     this.mounted.clear();
     this.panes.clear();
@@ -157,7 +183,7 @@ export class MeetingScreen implements Screen {
       this.detail = null;
       this.disposeTabs();
       body.empty();
-      this.tabsEl?.empty();
+      this.tabsEl = null;
       this.titleEl?.setText('');
       if (e instanceof NoteNotFoundError) {
         emptyState(body, '회의 노트를 찾을 수 없습니다.', '삭제되었거나 옮겨졌을 수 있습니다.');
@@ -198,10 +224,12 @@ export class MeetingScreen implements Screen {
     else pill(chips, project, 'accent');
     if (fm.status === 'reviewed') pill(chips, '검토 완료');
     const colors = d.transcript ? speakerColorMap(d.transcript) : new Map<string, number>();
+    const avatars = avatarLabels([...fm.attendees, ...[...colors.keys()].filter((k) => k !== UNKNOWN_SPEAKER)]);
+    this.avatars = avatars;
     for (const name of fm.attendees) {
       const chip = chips.createSpan({ cls: 'r2p-person' });
       const c = colors.get(name);
-      chip.createSpan({ cls: c === undefined ? 'r2p-avatar' : `r2p-avatar r2p-c${c}`, text: Array.from(name)[0] ?? '?' });
+      chip.createSpan({ cls: c === undefined ? 'r2p-avatar' : `r2p-avatar r2p-c${c}`, text: avatars.get(name) ?? Array.from(name)[0] ?? '?' });
       chip.createSpan({ text: name });
     }
     if (fm.attendees.length > 0 && fm.attendeesInferred) chips.createSpan({ cls: 'r2p-hint', text: '(AI 추정)' });
@@ -231,9 +259,9 @@ export class MeetingScreen implements Screen {
       this.route = { ...this.route, tab: active };
       this.ctx.navigate(this.route, 'replace');
     }
-    const tabs = this.tabsEl;
-    if (tabs) {
-      tabs.empty();
+    const tabs = body.createDiv({ cls: 'r2p-tabs', attr: { role: 'tablist' } });
+    this.tabsEl = tabs;
+    {
       for (const s of states) {
         const b = tabs.createEl('button', {
           cls: 'r2p-tab',
@@ -248,6 +276,12 @@ export class MeetingScreen implements Screen {
         b.addEventListener('keydown', (e) => this.onTabKey(e, s.tab));
       }
     }
+    this.tabsObserver?.disconnect();
+    this.tabsObserver = new ResizeObserver(() => this.updateHeadVars());
+    this.tabsObserver.observe(tabs);
+    this.flowUnsub?.();
+    this.flowUnsub = this.ctx.host.flows.subscribe(this.route.path, () => this.updateTabDots());
+    this.updateTabDots();
     for (const s of states) {
       const pane = body.createDiv({ cls: 'r2p-tabpane', attr: { 'data-tab': s.tab, role: 'tabpanel' } });
       if (s.tab !== active) pane.setAttr('hidden', '');
@@ -282,8 +316,20 @@ export class MeetingScreen implements Screen {
     } else if (tab === 'transcript') {
       this.transcript = new TranscriptTab(this.ctx, d, {
         onSpeaker: (evt, label) => this.openSpeaker(evt, label),
+        avatars: this.avatars,
       });
       this.transcript.render(pane, { renderAll: (this.scrollPos.get('transcript') ?? 0) > 0 && keep !== null, query: keep?.query });
+    } else if (tab === 'gpt') {
+      this.gpt = new GptTab(this.ctx, d, {
+        getSelection: () => this.transcript?.getSelection() ?? [],
+        onWrite: () => this.noteWrite(),
+        reload: () => void this.load(true),
+        gotoTab: (x) => void this.switchTab(x),
+      });
+      this.gpt.render(pane);
+    } else if (tab === 'ask') {
+      this.ask = new AskTab(this.ctx, d, { onWrite: () => this.noteWrite(), reload: () => void this.load(true) });
+      this.ask.render(pane);
     }
   }
 
@@ -302,7 +348,10 @@ export class MeetingScreen implements Screen {
       b.tabIndex = on ? 0 : -1;
     });
     await this.mountTab(tab);
+    if (tab === 'gpt') this.gpt?.refreshSelection();
+    if (tab === 'ask') this.ask?.onShow();
     this.scroller().scrollTop = this.scrollPos.get(tab) ?? 0;
+    this.updateHeadVars();
   }
 
   private async gotoTimestamp(sec: number): Promise<void> {
@@ -336,7 +385,20 @@ export class MeetingScreen implements Screen {
   }
 
   private busy(): boolean {
-    return this.editing > 0 || (this.transcript?.hasSelection() ?? false);
+    const a = document.activeElement;
+    const typing = a instanceof HTMLElement && this.bodyEl?.contains(a) === true && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT');
+    return this.editing > 0 || (this.transcript?.hasSelection() ?? false) || typing;
+  }
+
+  /** A small dot on the GPT tab while a request runs or a proposal waits for review; on 질문 while a question runs. */
+  private updateTabDots(): void {
+    const f = this.ctx.host.flows;
+    const s = f.get(this.route.path);
+    const dots: Partial<Record<MeetingTab, boolean>> = {
+      gpt: s.advice.phase === 'running' || s.advice.phase === 'ready',
+      ask: s.ask.phase === 'running',
+    };
+    this.tabsEl?.querySelectorAll<HTMLButtonElement>('.r2p-tab').forEach((b) => b.toggleClass('has-dot', dots[b.dataset.tab as MeetingTab] === true));
   }
 
   private showBanner(): void {

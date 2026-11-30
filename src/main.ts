@@ -7,11 +7,13 @@ import { adapterJobIO } from './platform/jobio';
 import { getSecretStore, loadApiKeys, storeApiKeys } from './platform/secret';
 import { obsidianVaultAdapter } from './platform/vault';
 import { R2PSettingTab, TestConnection } from './settings';
+import { migrateSettings } from './settingsMigration';
 import { DEFAULT_SETTINGS, R2PSettings } from './types';
 import { SPEAKER_LABEL_RE } from './vault';
 import { R2PActions } from './ui/actions';
 import { MeetingHeaderActions } from './ui/headerAction';
 import { HubModal } from './ui/HubModal';
+import { FlowStore, realFlowOps } from './ui/logic/flowStore';
 import { keysReady, type HubContext } from './ui/logic/hubActions';
 import { meetingPathFor } from './ui/logic/meetingPath';
 import { HOME, type Route } from './ui/logic/route';
@@ -24,6 +26,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
   settings: R2PSettings = structuredClone(DEFAULT_SETTINGS);
   actions!: R2PActions;
   index!: MeetingIndex;
+  flows!: FlowStore;
   private headerActions: MeetingHeaderActions | null = null;
 
   async onload(): Promise<void> {
@@ -34,6 +37,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
     this.actions = new R2PActions(this);
     this.index = new MeetingIndex(this.app, () => this.settings.rootFolder);
     this.index.attach(this);
+    this.flows = new FlowStore(realFlowOps(() => this.buildDeps()));
     this.registerView(VIEW_TYPE_R2P, (leaf) => new R2PView(leaf, this));
     this.actions.openViewImpl = (r) => void this.openView(r);
     this.actions.openHubImpl = () =>
@@ -189,7 +193,9 @@ export default class R2PPlugin extends Plugin implements ViewHost {
   }
 
   async loadSettings(): Promise<void> {
-    const saved = (await this.loadData()) as Partial<R2PSettings> | null;
+    const raw: unknown = await this.loadData();
+    const saved = migrateSettings(raw);
+    const migrated = saved !== null && (raw as { settingsVersion?: unknown } | null)?.settingsVersion !== saved.settingsVersion;
     const merged: R2PSettings = {
       ...structuredClone(DEFAULT_SETTINGS),
       ...saved,
@@ -198,6 +204,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
       glossary: Array.isArray(saved?.glossary) ? saved.glossary.map(String) : [],
     };
     this.settings = loadApiKeys(getSecretStore(this.app), merged);
+    if (migrated) await this.saveSettings();
   }
 
   async saveSettings(): Promise<void> {

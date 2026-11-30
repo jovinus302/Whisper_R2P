@@ -26,6 +26,8 @@ const SEARCH_DEBOUNCE_MS = 150;
 export interface TranscriptTabHooks {
   /** A speaker name/avatar was pressed (named or unnamed label; not the unknown speaker). */
   onSpeaker(evt: MouseEvent, label: string): void;
+  /** Distinguishing avatar text per speaker name (see avatarLabels); falls back to the plain initial. */
+  avatars?: Map<string, string>;
   /** Audio seams: no behaviour yet. */
   onUtteranceActivate?(row: UtteranceRow): void;
   onTimestampActivate?(row: UtteranceRow): void;
@@ -181,7 +183,7 @@ export class TranscriptTab {
     for (const [name, color] of colors) {
       const unknown = name === UNKNOWN_SPEAKER;
       const chip = legend.createEl(unknown ? 'span' : 'button', { cls: 'r2p-spk-chip', attr: unknown ? {} : { type: 'button', 'aria-label': `${name} 이름 바꾸기` } });
-      chip.createSpan({ cls: `r2p-avatar r2p-c${color}`, text: initialOf(unknown ? null : name) });
+      chip.createSpan({ cls: `r2p-avatar r2p-c${color}`, text: (!unknown && this.hooks.avatars?.get(name)) || initialOf(unknown ? null : name) });
       chip.createSpan({ cls: 'r2p-spk-chip-name', text: name });
       chip.createSpan({ cls: 'r2p-spk-chip-share', text: `${sharePercent(chars.get(name) ?? 0, total)}%` });
       if (!unknown) chip.addEventListener('click', (e) => this.hooks.onSpeaker(e as MouseEvent, name));
@@ -228,7 +230,7 @@ export class TranscriptTab {
     if (this.selected.has(r.index)) el.addClass('is-sel');
     if (this.playing === i) el.addClass('is-playing');
     el.createSpan({ cls: 'r2p-utt-check', attr: { 'aria-hidden': 'true' } });
-    const av = el.createDiv({ cls: `r2p-avatar r2p-c${r.colorIndex}`, text: r.initial, attr: { 'data-act': r.speaker ? 'speaker' : 'none' } });
+    const av = el.createDiv({ cls: `r2p-avatar r2p-c${r.colorIndex}`, text: (r.speaker && this.hooks.avatars?.get(r.speaker)) || r.initial, attr: { 'data-act': r.speaker ? 'speaker' : 'none' } });
     if (r.speaker) av.setAttr('role', 'button');
     const main = el.createDiv({ cls: 'r2p-utt-main' });
     const head = main.createDiv({ cls: 'r2p-utt-head' });

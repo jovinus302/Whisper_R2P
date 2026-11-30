@@ -26,8 +26,9 @@ describe('parseRoute', () => {
 
   it('unknown or not yet enabled tab becomes summary', () => {
     expect(parseRoute({ screen: 'meeting', path: 'a.md', tab: 'bogus' })).toMatchObject({ tab: 'summary' });
-    expect(ENABLED_TABS).toEqual(['summary', 'transcript']);
-    expect(parseRoute({ screen: 'meeting', path: 'a.md', tab: 'gpt' })).toMatchObject({ tab: 'summary' });
+    expect(ENABLED_TABS).toEqual(['summary', 'transcript', 'gpt', 'ask']);
+    expect(parseRoute({ screen: 'meeting', path: 'a.md', tab: 'gpt' })).toMatchObject({ tab: 'gpt' });
+    expect(parseRoute({ screen: 'meeting', path: 'a.md', tab: 'ask' })).toMatchObject({ tab: 'ask' });
     expect(parseRoute({ screen: 'meeting', path: 'a.md', tab: 'transcript' })).toMatchObject({ tab: 'transcript' });
   });
 });
