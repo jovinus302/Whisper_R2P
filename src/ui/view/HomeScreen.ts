@@ -15,6 +15,7 @@ import {
 } from '../logic/meetingRows';
 import type { Route } from '../logic/route';
 import { adapterJobIO } from '../../platform/jobio';
+import { openAssignProject } from './AssignProjectModal';
 import { activateOnKey, emptyState, iconButton, pill, section, textButton } from './dom';
 import type { Screen, ScreenContext } from './types';
 
@@ -130,12 +131,21 @@ export class MeetingList {
     else if (digest.summaryLine) main.createDiv({ cls: 'r2p-row-summary', text: digest.summaryLine });
 
     const badges = row.createDiv({ cls: 'r2p-row-badges' });
-    if (r.project === null || r.project === UNSORTED_PROJECT) pill(badges, '미분류', 'muted');
-    else pill(badges, r.project, 'accent');
+    const unsorted = r.project === null || r.project === UNSORTED_PROJECT;
+    if (unsorted) pill(badges, '미분류', 'muted');
+    else pill(badges, r.project as string, 'accent');
     if (r.reviewed) pill(badges, '검토 완료');
     if (!r.hasTranscript) pill(badges, '전사 없음', 'muted');
     if (digest?.canonical === 'placeholder') pill(badges, '요약 실패', 'error');
     if (digest && digest.openActions > 0) pill(badges, `할 일 ${digest.openActions}`, 'warn');
+    if (unsorted) {
+      const b = badges.createEl('button', { cls: 'r2p-row-assign', text: '프로젝트 지정', attr: { type: 'button' } });
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openAssignProject(host, { meetingPath: r.path, meetingTitle: r.title });
+      });
+      b.addEventListener('keydown', (e) => e.stopPropagation());
+    }
 
     const open = (): void => this.ctx.navigate({ screen: 'meeting', path: r.path, tab: 'summary' }, 'push');
     row.addEventListener('click', open);
@@ -165,6 +175,9 @@ export class HomeScreen implements Screen {
   private unsubscribe: (() => void) | null = null;
   private facetEls: HTMLElement[] = [];
   private jobsEl: HTMLElement | null = null;
+  private projBarEl: HTMLElement | null = null;
+  private inboxEl: HTMLElement | null = null;
+  private projectsEl: HTMLElement | null = null;
   private disposed = false;
 
   constructor(
@@ -198,6 +211,7 @@ export class HomeScreen implements Screen {
         this.route = { ...this.route, query: search.value };
         ctx.navigate(this.route, 'replace');
         this.list?.setFilter(this.currentFilter());
+        this.renderExtras();
       },
       200,
       true,
@@ -222,6 +236,9 @@ export class HomeScreen implements Screen {
     const main = layout.createEl('main', { cls: 'r2p-home-main' });
     this.hero(main);
     this.jobsEl = main.createDiv({ cls: 'r2p-jobs' });
+    this.projBarEl = main.createDiv({ cls: 'r2p-projbar' });
+    this.inboxEl = main.createDiv({ cls: 'r2p-inbox' });
+    this.projectsEl = main.createDiv({ cls: 'r2p-projects' });
     const listEl = main.createDiv({ cls: 'r2p-list' });
 
     this.list = new MeetingList(ctx, listEl, { compact: false, filter: this.currentFilter() });
@@ -247,6 +264,7 @@ export class HomeScreen implements Screen {
   }
 
   private renderFacets(): void {
+    this.renderExtras();
     const facets = projectFacets(this.ctx.host.index.rows());
     // A selected project that no longer exists falls back to the full list without changing the route.
     for (const el of this.facetEls) {
@@ -267,6 +285,72 @@ export class HomeScreen implements Screen {
           this.list?.setFilter(this.currentFilter());
           this.renderFacets();
         });
+      }
+    }
+  }
+
+  /** Project link (real project filter), 미분류 inbox and the projects section; the latter two only on the unfiltered list. */
+  private renderExtras(): void {
+    const { ctx } = this;
+    const { index } = ctx.host;
+    const rows = index.rows();
+    const p = this.route.project;
+    const real = p !== null && p !== UNSORTED_PROJECT ? p : null;
+
+    const bar = this.projBarEl;
+    if (bar) {
+      bar.empty();
+      if (real !== null) {
+        const b = textButton(bar, `‘${real}’ 프로젝트 화면`, () => ctx.navigate({ screen: 'project', name: real }, 'push'), { icon: 'folder-open', cls: 'r2p-projlink' });
+        b.createSpan({ cls: 'r2p-projlink-chev', text: '›' });
+      }
+    }
+
+    const showExtras = p === null && this.route.query.trim() === '';
+    const inbox = this.inboxEl;
+    if (inbox) {
+      inbox.empty();
+      const un = showExtras ? rows.filter((r) => r.project === null || r.project === UNSORTED_PROJECT) : [];
+      if (un.length > 0) {
+        const body = section(inbox, `미분류 회의 ${un.length}`, { icon: 'inbox', cls: 'r2p-inbox-section' });
+        body.createDiv({ cls: 'r2p-hint', text: '프로젝트를 지정하면 이 회의의 결정과 할 일이 프로젝트에 모입니다.' });
+        for (const r of un.slice(0, 3)) {
+          const item = body.createDiv({ cls: 'r2p-inboxrow' });
+          const t = item.createDiv({ cls: 'r2p-inboxrow-text', attr: { role: 'button', tabindex: '0' } });
+          t.createDiv({ cls: 'r2p-row-title', text: r.title });
+          t.createDiv({ cls: 'r2p-row-meta', text: [r.date, rowMetaLine(r)].filter((x) => x !== '').join(' · ') });
+          const open = (): void => ctx.navigate({ screen: 'meeting', path: r.path, tab: 'summary' }, 'push');
+          t.addEventListener('click', open);
+          activateOnKey(t, open);
+          textButton(item, '프로젝트 지정', () => openAssignProject(ctx.host, { meetingPath: r.path, meetingTitle: r.title }), { cls: 'r2p-inbox-assign' });
+        }
+        if (un.length > 3) {
+          const more = textButton(body, `미분류 ${un.length}개 모두 보기 ›`, () => {
+            this.route = { ...this.route, project: UNSORTED_PROJECT };
+            ctx.navigate(this.route, 'replace');
+            this.list?.setFilter(this.currentFilter());
+            this.renderFacets();
+          });
+          more.addClass('r2p-link-btn');
+        }
+      }
+    }
+
+    const projects = this.projectsEl;
+    if (projects) {
+      projects.empty();
+      const facets = showExtras ? projectFacets(rows).filter((f) => f.key !== null && f.key !== UNSORTED_PROJECT) : [];
+      if (facets.length > 0) {
+        const body = section(projects, '프로젝트', { icon: 'folder' });
+        const grid = body.createDiv({ cls: 'r2p-projcards' });
+        for (const f of facets) {
+          const name = f.key as string;
+          const latest = rows.find((r) => r.project === name)?.date ?? '';
+          const c = grid.createEl('button', { cls: 'r2p-projcard', attr: { type: 'button' } });
+          c.createDiv({ cls: 'r2p-projcard-name', text: name });
+          c.createDiv({ cls: 'r2p-projcard-meta', text: `회의 ${f.count}개${latest ? ` · 최근 ${latest.slice(5)}` : ''}` });
+          c.addEventListener('click', () => ctx.navigate({ screen: 'project', name }, 'push'));
+        }
       }
     }
   }

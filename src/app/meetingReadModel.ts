@@ -1,5 +1,7 @@
 import type { Transcript } from '../types';
+import { readProjectContext } from '../context';
 import {
+  contextPackPath,
   firstTextLine,
   listPeople,
   normalizeRoot,
@@ -8,6 +10,7 @@ import {
   type ActionItem,
   type AnalysisEntry,
   type CanonicalRecord,
+  type DecisionLogEntry,
   type MeetingDoc,
   type MeetingSummary,
   type ProjectContext,
@@ -140,5 +143,41 @@ export async function loadMeetingDetail(deps: Pick<AppDeps, 'vault' | 'settings'
     ...splitAnalyses(doc.analyses),
     speakers: transcript ? listSpeakers(transcript, 4) : [],
     people,
+  };
+}
+
+// ---------------------------------------------------------------- M4: project overview
+
+export interface ProjectOverview {
+  context: ProjectContext;
+  /** Open actions in block order. */
+  open: ActionItem[];
+  /** Done actions, newest done date first. */
+  done: ActionItem[];
+  /** Newest first (the context keeps them oldest first). */
+  decisions: DecisionLogEntry[];
+  packPath: string;
+  packExists: boolean;
+}
+
+/** One project note read (+ an existence check of the pack). null when the project note is missing. */
+export async function loadProjectOverview(deps: Pick<AppDeps, 'vault' | 'settings'>, project: string): Promise<ProjectOverview | null> {
+  const root = normalizeRoot(notesConfig(deps.settings).rootFolder);
+  const context = await readProjectContext(deps.vault, root, project);
+  if (!context) return null;
+  const packPath = contextPackPath(root, project);
+  let packExists = false;
+  try {
+    packExists = await deps.vault.exists(packPath);
+  } catch {
+    packExists = false;
+  }
+  return {
+    context,
+    open: context.actions.filter((a) => !a.done),
+    done: context.actions.filter((a) => a.done).sort((a, b) => (b.doneDate ?? '').localeCompare(a.doneDate ?? '')),
+    decisions: [...context.decisions].reverse(),
+    packPath,
+    packExists,
   };
 }

@@ -9,6 +9,7 @@ import { UNKNOWN_SPEAKER, speakerColorMap } from '../logic/transcriptRows';
 import { renderError } from '../util';
 import { emptyState, iconButton, pill, textButton } from './dom';
 import { MeetingList } from './HomeScreen';
+import { openAssignProject } from './AssignProjectModal';
 import { openSpeakerMenu } from './SpeakerMenu';
 import { AskTab } from './tabs/AskTab';
 import { GptTab } from './tabs/GptTab';
@@ -220,8 +221,27 @@ export class MeetingScreen implements Screen {
     meta.createDiv({ cls: 'r2p-detail-when', text: fm.durationMin ? `${when} · ${formatMinutes(fm.durationMin)}` : when });
     const chips = meta.createDiv({ cls: 'r2p-people' });
     const project = fm.project;
-    if (project === null || project === UNSORTED_PROJECT) pill(chips, '미분류', 'muted');
-    else pill(chips, project, 'accent');
+    if (project === null || project === UNSORTED_PROJECT) {
+      pill(chips, '미분류', 'muted');
+      textButton(
+        chips,
+        '프로젝트 지정',
+        () =>
+          openAssignProject(this.ctx.host, {
+            meetingPath: this.route.path,
+            meetingTitle: fm.title,
+            onDone: () => {
+              this.noteWrite();
+              void this.load(true);
+            },
+          }),
+        { icon: 'folder-input', cls: 'r2p-assign-btn' },
+      );
+    } else {
+      const link = chips.createEl('button', { cls: 'r2p-pill is-accent r2p-pill-link', text: project, attr: { type: 'button', title: '프로젝트 화면 열기' } });
+      link.createSpan({ cls: 'r2p-projlink-chev', text: '›' });
+      link.addEventListener('click', () => this.ctx.navigate({ screen: 'project', name: project }, 'push'));
+    }
     if (fm.status === 'reviewed') pill(chips, '검토 완료');
     const colors = d.transcript ? speakerColorMap(d.transcript) : new Map<string, number>();
     const avatars = avatarLabels([...fm.attendees, ...[...colors.keys()].filter((k) => k !== UNKNOWN_SPEAKER)]);

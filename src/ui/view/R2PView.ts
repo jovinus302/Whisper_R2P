@@ -13,6 +13,7 @@ import { HOME, parseRoute, routeKey, sameRoute, type Route } from '../logic/rout
 import { VIEW_TYPE_R2P } from './constants';
 import { HomeScreen } from './HomeScreen';
 import { MeetingScreen } from './MeetingScreen';
+import { ProjectScreen } from './ProjectScreen';
 import type { Screen, ScreenContext, ViewHost } from './types';
 
 const WIDTH_CLASSES: WidthClass[] = ['r2p-w-narrow', 'r2p-w-medium', 'r2p-w-wide'];
@@ -180,9 +181,9 @@ export class R2PView extends ItemView {
     const screen: Screen =
       route.screen === 'meeting'
         ? new MeetingScreen(ctx, route)
-        : route.screen === 'home'
-          ? new HomeScreen(ctx, route)
-          : new HomeScreen(ctx, this.lastHome.screen === 'home' ? this.lastHome : { screen: 'home', query: '', project: null }); // project screen arrives in M4
+        : route.screen === 'project'
+          ? new ProjectScreen(ctx, route)
+          : new HomeScreen(ctx, route);
     this.screen = screen;
     this.renderedKey = routeKey(route);
     try {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { markActionDoneInMeetingText, setActionDone, ACTION_NOT_FOUND } from '../../src/app/meetingEdits';
-import { loadMeetingDetail, mergeActionState, splitAnalyses } from '../../src/app/meetingReadModel';
+import { contextPackText, markActionDoneInMeetingText, setActionDone, ACTION_NOT_FOUND } from '../../src/app/meetingEdits';
+import { loadMeetingDetail, loadProjectOverview, mergeActionState, splitAnalyses } from '../../src/app/meetingReadModel';
 import { applyContextUpdate, ensureProjectNote, readProjectContext } from '../../src/context';
 import { parseMeetingNote, writeMeetingNotes } from '../../src/vault';
 import type { AnalysisEntry } from '../../src/vault';
@@ -156,5 +156,62 @@ describe('loadMeetingDetail / mergeActionState / splitAnalyses', () => {
     const { vault, path } = await seed({ summary: makeSummary({ actionItems: [] }) });
     const detail = await loadMeetingDetail(deps(vault), path);
     expect(detail.actions).toEqual([]);
+  });
+});
+
+describe('contextPackText', () => {
+  it('returns the pack file text and its length', async () => {
+    const s = await seedWithProject();
+    const r = await contextPackText(deps(s.vault), '알파');
+    expect(r.path).toBe(PACK_PATH);
+    expect(r.text).toBe(await s.vault.read(PACK_PATH));
+    expect(r.chars).toBe(r.text.length);
+    expect(r.chars).toBeGreaterThan(0);
+  });
+
+  it('throws for Unsorted and for a missing project', async () => {
+    const s = await seedWithProject();
+    await expect(contextPackText(deps(s.vault), 'Unsorted')).rejects.toThrow();
+    await expect(contextPackText(deps(s.vault), '없는프로젝트')).rejects.toThrow();
+  });
+});
+
+describe('loadProjectOverview', () => {
+  it('orders decisions newest first and splits open from done', async () => {
+    const s = await seedWithProject();
+    const id = s.actions[0].id;
+    for (const [date, text, resolve] of [
+      ['2026-12-01', '첫 번째 결정', [{ id, evidence: '완료' }]],
+      ['2026-12-02', '두 번째 결정', []],
+    ] as const) {
+      await applyContextUpdate(
+        s.vault,
+        CFG,
+        {
+          project: '알파',
+          source: { kind: 'meeting', meetingNote: s.doc.name, meetingDate: date },
+          date,
+          newState: null,
+          addDecisions: [{ text, analysisId: null }],
+          addActions: [],
+          resolveActions: [...resolve],
+          updateActions: [],
+          linkMeeting: null,
+        },
+        NOW,
+      );
+    }
+    const o = await loadProjectOverview(deps(s.vault), '알파');
+    expect(o).not.toBeNull();
+    expect(o!.decisions.map((d) => d.text)).toEqual(['두 번째 결정', '첫 번째 결정']);
+    expect(o!.done.map((a) => a.id)).toEqual([id]);
+    expect(o!.open).toHaveLength(s.actions.length - 1);
+    expect(o!.packPath).toBe(PACK_PATH);
+    expect(o!.packExists).toBe(false);
+  });
+
+  it('is null when the project note is missing', async () => {
+    const s = await seed();
+    expect(await loadProjectOverview(deps(s.vault), '없는프로젝트')).toBeNull();
   });
 });

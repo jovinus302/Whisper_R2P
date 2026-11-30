@@ -129,3 +129,14 @@ export async function setActionDone(
   if (!out.meetingUpdated && !out.projectUpdated && out.warnings.length === 0) out.warnings.push(ACTION_NOT_FOUND);
   return out;
 }
+
+/** Rebuilds the context pack note (existing writer; idempotent) and returns its text for the clipboard. */
+export async function contextPackText(
+  deps: AppDeps,
+  project: string,
+): Promise<{ text: string; chars: number; path: string; written: string[] }> {
+  const r = await writeContextPack(deps.vault, notesConfig(deps.settings), project, deps.now());
+  const text = await deps.vault.read(r.path);
+  if (text === null) throw new NoteNotFoundError(r.path);
+  return { text, chars: text.length, path: r.path, written: r.written };
+}
