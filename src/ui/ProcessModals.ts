@@ -1,5 +1,6 @@
 import { App, Modal, Notice } from 'obsidian';
 import {
+  FinalizeCancelledError,
   processPastedTranscript,
   processRecording,
   titleFromFileName,
@@ -34,6 +35,7 @@ abstract class ProgressModal extends Modal {
   protected statusEl!: HTMLElement;
   protected barEl!: HTMLProgressElement;
   protected buttonsEl!: HTMLElement;
+  protected keepOnEl!: HTMLElement;
   protected closed = false;
 
   constructor(app: App, protected readonly getDeps: () => AppDeps) {
@@ -42,9 +44,14 @@ abstract class ProgressModal extends Modal {
 
   protected buildProgress(parent: HTMLElement): void {
     this.statusEl = parent.createDiv({ cls: 'r2p-status' });
+    this.keepOnEl = parent.createDiv({ cls: 'r2p-hint r2p-hidden', text: '처리 중에는 이 화면을 켜 두세요' });
     this.barEl = parent.createEl('progress', { cls: 'r2p-bar r2p-hidden' });
     this.barEl.max = 1;
-    this.buttonsEl = parent.createDiv({ cls: 'r2p-buttons' });
+    this.buttonsEl = parent.createDiv({ cls: 'r2p-buttons r2p-footer' });
+  }
+
+  protected showKeepOn(show: boolean): void {
+    this.keepOnEl.toggleClass('r2p-hidden', !show);
   }
 
   protected status(text: string, error = false): void {
@@ -116,6 +123,7 @@ export class ProcessRecordingModal extends ProgressModal {
     this.barEl.removeAttribute('value'); // indeterminate until the segment count is known
     this.status('시작하는 중');
     this.setButtons([{ text: '취소', onClick: () => this.cancel() }]);
+    this.showKeepOn(true);
     this.wake = await acquireWakeLock();
 
     let result: ProcessRecordingResult;
@@ -153,6 +161,7 @@ export class ProcessRecordingModal extends ProgressModal {
         return;
       }
       this.barEl.addClass('r2p-hidden');
+      this.showKeepOn(false);
       this.status(`실패: ${errorText(e)}`, true);
       this.form.disable(false);
       this.setButtons([
@@ -168,7 +177,7 @@ export class ProcessRecordingModal extends ProgressModal {
 
   private cancel(): void {
     this.abort?.abort();
-    this.status('취소하는 중 (진행 중인 구간이 끝나면 멈춥니다)');
+    this.status('취소하는 중 (진행 중인 단계가 끝나면 멈춥니다)');
   }
 
   private handle(result: ProcessRecordingResult, opts: { allowGaps?: boolean; allowDuplicate?: boolean }): void {
@@ -183,6 +192,7 @@ export class ProcessRecordingModal extends ProgressModal {
     }
     if (this.closed) return;
     this.barEl.addClass('r2p-hidden');
+    this.showKeepOn(false);
     this.form.disable(false);
     switch (result.status) {
       case 'duplicate':
@@ -202,7 +212,7 @@ export class ProcessRecordingModal extends ProgressModal {
         return;
       }
       case 'cancelled':
-        this.status('취소했습니다. 같은 파일을 다시 처리하면 끝난 구간부터 이어서 진행합니다.');
+        this.status('취소했습니다. 노트는 저장하지 않았습니다. 이어서 처리하면 끝난 전사·요약은 다시 하지 않습니다.');
         this.setButtons([{ text: '이어서 처리', cta: true, onClick: () => void this.run(opts) }]);
         return;
       default:
@@ -222,6 +232,8 @@ export class PasteTranscriptModal extends ProgressModal {
   private form!: MeetingForm;
   private textEl!: HTMLTextAreaElement;
   private running = false;
+  private abort: AbortController | null = null;
+  private wake: WakeLockHandle | null = null;
 
   constructor(app: App, getDeps: () => AppDeps) {
     super(app, getDeps);
@@ -260,13 +272,18 @@ export class PasteTranscriptModal extends ProgressModal {
     this.textEl.disabled = true;
     this.barEl.removeClass('r2p-hidden');
     this.barEl.removeAttribute('value');
-    this.setButtons([]);
+    this.abort = new AbortController();
+    const abort = this.abort;
+    this.showKeepOn(true);
+    this.setButtons([{ text: '취소', onClick: () => this.abort?.abort() }]);
     this.status('회의 내용 정리 중');
+    this.wake = await acquireWakeLock();
     try {
       const r = await processPastedTranscript(
         this.getDeps(),
         { text, title: v.title, project: v.project, attendees: v.attendees, startedAt: v.startedAt },
         (stage) => !this.closed && this.status(stage === 'summarize' ? '회의 내용 정리 중' : stage === 'write' ? '노트 저장 중' : '프로젝트 맥락 갱신 중'),
+        abort.signal,
       );
       new Notice(doneMessage(r.final.warnings.length));
       if (r.final.summaryError) new Notice('요약에 실패해 전사만 저장했습니다. 노트의 안내를 확인하세요.');
@@ -276,6 +293,16 @@ export class PasteTranscriptModal extends ProgressModal {
       }
     } catch (e) {
       this.running = false;
+      if (e instanceof FinalizeCancelledError) {
+        if (this.closed) return;
+        this.barEl.addClass('r2p-hidden');
+        this.showKeepOn(false);
+        this.form.disable(false);
+        this.textEl.disabled = false;
+        this.status('취소했습니다. 노트는 저장하지 않았습니다.');
+        this.setButtons([{ text: '다시 시작', cta: true, onClick: () => void this.run() }]);
+        return;
+      }
       if (this.closed) {
         new Notice(`전사문 정리 실패: ${errorText(e)}`);
         return;
@@ -284,7 +311,17 @@ export class PasteTranscriptModal extends ProgressModal {
       this.form.disable(false);
       this.textEl.disabled = false;
       this.status(`실패: ${errorText(e)}`, true);
+      this.showKeepOn(false);
       this.setButtons([{ text: '다시 시도', cta: true, onClick: () => void this.run() }]);
+    } finally {
+      await this.wake?.release();
+      this.wake = null;
     }
+  }
+
+  onClose(): void {
+    this.abort?.abort();
+    void this.wake?.release();
+    super.onClose();
   }
 }

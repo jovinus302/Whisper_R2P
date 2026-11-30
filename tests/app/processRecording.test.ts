@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { processRecording } from '../../src/app';
 import type { FakeVault } from '../vault/fakeVault';
 import { fixtureSource } from '../audio/helpers';
+import { rawSummaryJson } from '../llm/fixtures';
 import { makeDeps, promptText, routingLlm } from './helpers';
 
 const input = (over: Record<string, unknown> = {}) => ({
@@ -217,5 +218,49 @@ describe('processRecording', () => {
     expect(r.status).toBe('done');
     expect(count.classify).toBe(1);
     if (r.status === 'done') expect(r.final.project).toMatchObject({ project: '알파', method: 'llm' });
+  });
+
+  describe('cancel during finalize stages', () => {
+    const cancelAt = async (when: 'classify' | 'summarize') => {
+      const flag = { aborted: false };
+      const { llm, count } = routingLlm({
+        classify: () => {
+          if (when === 'classify') flag.aborted = true;
+          return { project: '알파', is_new: false, confidence: 'high', reason: '테스트' };
+        },
+        summary: () => {
+          if (when === 'summarize') flag.aborted = true;
+          return rawSummaryJson();
+        },
+      });
+      const { deps, vault } = makeDeps(llm);
+      const r = await processRecording(deps, input({ project: '' }), {
+        signal: flag,
+        // classify is the first step after the 'summarize' stage starts; abort right then
+        onProgress: (p) => {
+          if (when === 'classify' && p.stage === 'summarize') flag.aborted = true;
+        },
+      });
+      return { r, count, deps, vault, flag, llm };
+    };
+
+    it('cancel after classify: no summary call, no note', async () => {
+      const { r, count, vault } = await cancelAt('classify');
+      expect(r.status).toBe('cancelled');
+      expect(count.summary).toBe(0);
+      expect(meetingFiles(vault)).toEqual([]);
+    });
+
+    it('cancel while summarizing: no note; resume reuses transcript and summary', async () => {
+      const { r, count, vault, deps, flag } = await cancelAt('summarize');
+      expect(r.status).toBe('cancelled');
+      expect(meetingFiles(vault)).toEqual([]);
+      flag.aborted = false;
+      const r2 = await processRecording(deps, input({ project: '' }), { signal: flag });
+      expect(r2.status).toBe('done');
+      expect(count.transcribe).toBe(1);
+      expect(count.summary).toBe(1);
+      expect(meetingFiles(vault)).toHaveLength(1);
+    });
   });
 });

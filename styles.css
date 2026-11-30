@@ -89,3 +89,26 @@
   display: block;
   margin: 2px 0;
 }
+
+/* ---- Mobile: long modals scroll, the action row stays above the bottom dock / gesture area. Desktop unchanged. ---- */
+.is-mobile .modal:has(.r2p-footer) {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 56px);
+  max-height: calc(100dvh - 56px - env(safe-area-inset-top, 0px));
+}
+.is-mobile .modal:has(.r2p-footer) .modal-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+}
+.is-mobile .r2p-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  margin-top: 12px;
+  padding: 8px 0 calc(8px + env(safe-area-inset-bottom, 0px));
+  background: var(--modal-background, var(--background-primary));
+}

@@ -32,7 +32,16 @@ import {
   type ProjectChoice,
   type WriteMeetingResult,
 } from '../vault';
+import type { CancelFlag } from '../pipeline/transcribeRecording';
 import { errorMessage, notesConfig, type AppDeps } from './deps';
+
+/** Thrown by `summarizeAndWrite` / `processPastedTranscript` when cancelled before the notes were written. */
+export class FinalizeCancelledError extends Error {
+  constructor() {
+    super('취소했습니다.');
+    this.name = 'FinalizeCancelledError';
+  }
+}
 
 /** What is stored in the job between summarizing and writing. */
 export interface StoredSummary {
@@ -54,6 +63,8 @@ export interface FinalizeInput {
   /** Called with the fresh summary before notes are written. */
   onSummary?: (s: StoredSummary) => Promise<void>;
   onStage?: (stage: FinalizeStage) => void;
+  /** Checked before each stage; in-flight LLM results of a cancelled run are discarded (the summary stays stored). */
+  signal?: CancelFlag;
 }
 
 export interface FinalizeResult {
@@ -147,6 +158,12 @@ export async function summarizeAndWrite(deps: AppDeps, input: FinalizeInput): Pr
   const scaffold = await ensureScaffold(deps);
   if (scaffold.error) warnings.push(`초기 설정(폴더/안내 파일) 생성 실패: ${scaffold.error}`);
 
+  const cancelled = (): boolean => input.signal?.aborted === true;
+  const throwIfCancelled = (): void => {
+    if (cancelled()) throw new FinalizeCancelledError();
+  };
+  throwIfCancelled();
+
   const people = await listPeople(vault, root);
 
   let choice: ProjectChoice;
@@ -162,9 +179,11 @@ export async function summarizeAndWrite(deps: AppDeps, input: FinalizeInput): Pr
     warnings.push(...input.stored.warnings);
     reused = true;
   } else {
+    throwIfCancelled();
     input.onStage?.('summarize');
     const projects = await listProjects(vault, root);
     choice = await chooseProject(deps, cfg, input.meta, input.transcript, projects);
+    throwIfCancelled(); // classify result discarded
     const context = await selectContext(vault, cfg, choice.project);
     try {
       const r = await summarizeMeeting(llm, {
@@ -185,6 +204,8 @@ export async function summarizeAndWrite(deps: AppDeps, input: FinalizeInput): Pr
     }
   }
 
+  // A summary that finished after cancel is already stored (above) so a resume does not pay for it again.
+  throwIfCancelled();
   input.onStage?.('write');
   const meeting = await writeMeetingNotes(vault, root, {
     meta: input.meta,
@@ -205,7 +226,10 @@ export async function summarizeAndWrite(deps: AppDeps, input: FinalizeInput): Pr
   pushUnique(written, meeting.written);
   let contextResult: ContextWriteResult | null = null;
 
-  if (choice.project !== UNSORTED_PROJECT && meeting.summary !== null) {
+  // The note exists now, so a late cancel only skips the optional project-context update.
+  if (cancelled() && choice.project !== UNSORTED_PROJECT && meeting.summary !== null) {
+    warnings.push('취소 요청으로 프로젝트 맥락 갱신을 건너뛰었습니다 (회의 노트는 저장됨).');
+  } else if (choice.project !== UNSORTED_PROJECT && meeting.summary !== null) {
     input.onStage?.('context');
     const ctxWritten: string[] = [];
     try {

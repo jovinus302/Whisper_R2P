@@ -1,6 +1,7 @@
 import { parseClovaTranscriptDetailed } from '../share';
 import type { MeetingMeta } from '../types';
 import { InvalidInputError, localDate } from '../vault';
+import type { CancelFlag } from '../pipeline/transcribeRecording';
 import type { AppDeps } from './deps';
 import { summarizeAndWrite, type FinalizeResult, type FinalizeStage } from './finalize';
 import { hhmm } from './processRecording';
@@ -25,6 +26,7 @@ export async function processPastedTranscript(
   deps: AppDeps,
   input: PastedTranscriptInput,
   onStage?: (stage: FinalizeStage) => void,
+  signal?: CancelFlag,
 ): Promise<ProcessPastedResult> {
   if (input.text.trim() === '') throw new InvalidInputError('전사문이 비어 있습니다.');
   // The parser falls back to one speaker-less utterance when it finds no "화자 / 시간" headers.
@@ -40,6 +42,6 @@ export async function processPastedTranscript(
     project: input.project?.trim() || undefined,
     attendees,
   };
-  const final = await summarizeAndWrite(deps, { meta, transcript: parsed.transcript, onStage });
+  const final = await summarizeAndWrite(deps, { meta, transcript: parsed.transcript, onStage, signal });
   return { notePath: final.meeting.meetingPath, final, parseWarnings: parsed.warnings };
 }

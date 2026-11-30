@@ -20,45 +20,7 @@ export async function writeClipboard(text: string): Promise<boolean> {
   }
 }
 
-export interface WakeLockHandle {
-  release(): Promise<void>;
-}
-
-interface WakeLockSentinelLike {
-  release(): Promise<void>;
-}
-
-/** Keeps the screen on while a long job runs (feature-detected; returns null when unsupported or denied). */
-export async function acquireWakeLock(): Promise<WakeLockHandle | null> {
-  const nav = navigator as Navigator & { wakeLock?: { request(type: 'screen'): Promise<WakeLockSentinelLike> } };
-  if (!nav.wakeLock) return null;
-  let sentinel: WakeLockSentinelLike | null = null;
-  let active = true;
-  const request = async (): Promise<void> => {
-    try {
-      sentinel = await nav.wakeLock!.request('screen');
-    } catch {
-      sentinel = null;
-    }
-  };
-  // The browser drops the lock when the page is hidden; take it again when visible.
-  const onVisible = (): void => {
-    if (active && document.visibilityState === 'visible') void request();
-  };
-  document.addEventListener('visibilitychange', onVisible);
-  await request();
-  return {
-    async release() {
-      active = false;
-      document.removeEventListener('visibilitychange', onVisible);
-      try {
-        await sentinel?.release();
-      } catch {
-        /* already released */
-      }
-    },
-  };
-}
+export { acquireWakeLock, type WakeLockHandle } from '../platform/wakeLock';
 
 export async function openNote(app: App, path: string): Promise<void> {
   const f = app.vault.getAbstractFileByPath(path);

@@ -88,7 +88,8 @@ class AdviceSection {
     redo.disabled = this.applied;
     redo.addEventListener('click', () => void this.revise(input.value));
 
-    const applyBtn = el.createEl('button', { text: '선택한 항목 반영', cls: 'mod-cta' });
+    const footer = el.createDiv({ cls: 'r2p-buttons r2p-footer' });
+    const applyBtn = footer.createEl('button', { text: '선택한 항목 반영', cls: 'mod-cta' });
     applyBtn.disabled = this.checked.size === 0 || this.busy || this.applied;
     applyBtn.addEventListener('click', () => void this.apply());
   }
@@ -175,7 +176,8 @@ export class PasteAnswerModal extends Modal {
     const q = contentEl.createDiv({ cls: 'r2p-field' });
     q.createEl('label', { text: '질문 (선택)' });
     this.questionEl = q.createEl('input', { type: 'text', placeholder: '이 답변을 얻기 위해 물어본 내용' });
-    this.btn = contentEl.createEl('button', { text: '저장하고 분석', cls: 'mod-cta' });
+    const footer = contentEl.createDiv({ cls: 'r2p-buttons r2p-footer' });
+    this.btn = footer.createEl('button', { text: '저장하고 분석', cls: 'mod-cta' });
     this.btn.addEventListener('click', () => void this.run());
     this.resultEl = contentEl.createDiv({ cls: 'r2p-result' });
   }
@@ -252,7 +254,8 @@ export class AskModal extends Modal {
     this.customEl = m.createEl('input', { type: 'text', placeholder: '모델 ID (예: claude-... 또는 gpt-...)' });
     this.customEl.addClass('r2p-hidden');
     this.modelEl.addEventListener('change', () => this.customEl.toggleClass('r2p-hidden', this.modelEl.value !== '__custom__'));
-    this.btn = contentEl.createEl('button', { text: '질문', cls: 'mod-cta' });
+    const footer = contentEl.createDiv({ cls: 'r2p-buttons r2p-footer' });
+    this.btn = footer.createEl('button', { text: '질문', cls: 'mod-cta' });
     this.btn.addEventListener('click', () => void this.run());
     this.resultEl = contentEl.createDiv({ cls: 'r2p-result' });
   }
@@ -364,7 +367,8 @@ export class SpeakersModal extends Modal {
       const input = box.createEl('input', { type: 'text', placeholder: '실제 이름' });
       this.inputs.set(sp.label, input);
     }
-    const save = contentEl.createEl('button', { text: '저장', cls: 'mod-cta' });
+    const footer = contentEl.createDiv({ cls: 'r2p-buttons r2p-footer' });
+    const save = footer.createEl('button', { text: '저장', cls: 'mod-cta' });
     save.addEventListener('click', () => {
       const names: Record<string, string> = {};
       for (const [label, input] of this.inputs) names[label] = input.value;

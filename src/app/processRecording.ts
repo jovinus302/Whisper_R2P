@@ -10,7 +10,7 @@ import {
 import type { AudioSource, MeetingMeta } from '../types';
 import { UNSORTED_PROJECT, localDate, normalizeForCompare, normalizeRoot } from '../vault';
 import { notesConfig, type AppDeps } from './deps';
-import { summarizeAndWrite, type FinalizeResult, type FinalizeStage } from './finalize';
+import { FinalizeCancelledError, summarizeAndWrite, type FinalizeResult, type FinalizeStage } from './finalize';
 import { glossaryTerms, mergeTerms } from './hints';
 
 export interface RecordingInput {
@@ -141,13 +141,20 @@ export async function processRecording(
     fingerprint: info.fingerprint,
   };
 
-  const final = await summarizeAndWrite(deps, {
-    meta,
-    transcript: t.transcript,
-    stored: job.summary,
-    onSummary: (s) => deps.jobs.setSummary(job, s),
-    onStage: (stage) => emit(stage),
-  });
+  let final: FinalizeResult;
+  try {
+    final = await summarizeAndWrite(deps, {
+      meta,
+      transcript: t.transcript,
+      stored: job.summary,
+      onSummary: (s) => deps.jobs.setSummary(job, s),
+      onStage: (stage) => emit(stage),
+      signal: opts.signal,
+    });
+  } catch (e) {
+    if (e instanceof FinalizeCancelledError) return { status: 'cancelled' }; // job keeps transcript (and summary)
+    throw e;
+  }
 
   const notePath = final.meeting.meetingPath;
   await deps.jobs.setNotes(job, final.written);
