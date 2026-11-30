@@ -102,3 +102,67 @@ ${'가'.repeat(5000)}
     expect(r.warnings.some((w) => w.includes('되돌아감'))).toBe(true);
   });
 });
+
+describe('parseClovaTranscript without blank lines', () => {
+  it('splits "이름 mm:ss" turns pasted without blank lines', () => {
+    const t = parseClovaTranscript('박구름 00:01\n안녕하세요\n시작합니다\n김하늘 00:10\n네 좋습니다\n박구름 01:02:03\n마무리합니다\n');
+    expect(t.utterances).toEqual([
+      { startSec: 1, speaker: '박구름', text: '안녕하세요 시작합니다' },
+      { startSec: 10, speaker: '김하늘', text: '네 좋습니다' },
+      { startSec: 3723, speaker: '박구름', text: '마무리합니다' },
+    ]);
+  });
+
+  it('splits "화자N mm:ss" headers', () => {
+    const t = parseClovaTranscript('화자1 00:01\n하나\n화자2 00:05\n둘\n');
+    expect(t.utterances.map((u) => [u.speaker, u.startSec, u.text])).toEqual([
+      ['화자1', 1, '하나'],
+      ['화자2', 5, '둘'],
+    ]);
+  });
+
+  it('parses "[hh:mm:ss] 이름: text"', () => {
+    const t = parseClovaTranscript('[00:00:05] 박구름: 안녕하세요\n[00:00:12] 김하늘: 네\n이어서 말합니다\n');
+    expect(t.utterances).toEqual([
+      { startSec: 5, speaker: '박구름', text: '안녕하세요' },
+      { startSec: 12, speaker: '김하늘', text: '네 이어서 말합니다' },
+    ]);
+  });
+
+  it('parses "이름: text" chats when names repeat', () => {
+    const t = parseClovaTranscript('박구름: 안녕하세요\n김하늘: 네\n박구름: 시작할게요\n계속합니다\n김하늘: 알겠습니다\n이봉우: 저도요\n');
+    expect(t.utterances.map((u) => [u.speaker, u.text])).toEqual([
+      ['박구름', '안녕하세요'],
+      ['김하늘', '네'],
+      ['박구름', '시작할게요 계속합니다'],
+      ['김하늘', '알겠습니다'],
+      ['이봉우', '저도요'],
+    ]);
+  });
+
+  it('does not mistake ordinary colon/time sentences for headers', () => {
+    const t = parseClovaTranscript('이것은 그냥 문장입니다. 비고: 내일 오전 회의는 내일 14:00\n두 번째 줄입니다\n회의는 내일 14:00\n끝');
+    expect(t.utterances).toHaveLength(1);
+    expect(t.utterances[0].speaker).toBeNull();
+  });
+
+  it('keeps a single "이름: 내용" line as plain text', () => {
+    const t = parseClovaTranscript('참고: 이 문서는 예시입니다');
+    expect(t.utterances[0].speaker).toBeNull();
+  });
+});
+
+describe('speaker order', () => {
+  it('lists speakers by first appearance, not by generic label', async () => {
+    const { listSpeakers } = await import('../../src/app');
+    const mk = (speaker: string, startSec: number) => ({ startSec, speaker, text: '충분히 긴 발화 내용입니다' });
+    const r = listSpeakers({
+      utterances: [mk('박구름', 0), mk('화자 2', 5), mk('김하늘', 9), mk('화자 1', 12), mk('박구름', 20)],
+      durationSec: 30,
+      model: '',
+      source: 'import',
+      gaps: [],
+    });
+    expect(r.map((x) => x.label)).toEqual(['박구름', '화자 2', '김하늘', '화자 1']);
+  });
+});

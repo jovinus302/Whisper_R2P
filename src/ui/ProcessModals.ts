@@ -233,10 +233,14 @@ export class PasteTranscriptModal extends ProgressModal {
     const box = contentEl.createDiv({ cls: 'r2p-field' });
     box.createEl('label', { text: '전사문 (예: 클로바노트에서 복사)' });
     this.textEl = box.createEl('textarea', { cls: 'r2p-textarea', attr: { rows: '10', placeholder: '여기에 붙여넣으세요' } });
-    box.createDiv({ cls: 'r2p-hint', text: '"화자 이름 00:00" 형식의 줄이 있으면 화자와 시간을 인식하고, 없으면 일반 텍스트로 처리합니다.' });
-    void readClipboard().then((t) => {
-      if (t && this.textEl.value === '') this.textEl.value = t;
+    const pasteBtn = box.createEl('button', { text: '클립보드에서 붙여넣기' });
+    pasteBtn.addEventListener('click', () => {
+      void readClipboard().then((t) => {
+        if (t) this.textEl.value = t;
+        else this.status('클립보드가 비어 있거나 읽을 수 없습니다. 입력란에 직접 붙여넣어 주세요.', true);
+      });
     });
+    box.createDiv({ cls: 'r2p-hint', text: '인식 형식: 클로바노트 복사본("이름 00:00" 줄 + 내용), "이름: 내용", 일반 텍스트(화자 구분 없이 처리).' });
     this.form = new MeetingForm(this.getDeps(), { title: '', startedAt: new Date() });
     this.form.render(contentEl);
     this.buildProgress(contentEl);

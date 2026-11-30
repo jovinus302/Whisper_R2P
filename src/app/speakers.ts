@@ -4,7 +4,6 @@ import type { Transcript } from '../types';
 import {
   InvalidInputError,
   NotesError,
-  SPEAKER_LABEL_RE,
   ensurePeopleStubs,
   noteNameFromPath,
   normalizeRoot,
@@ -20,7 +19,7 @@ export interface SpeakerInfo {
   samples: { startSec: number; text: string }[];
 }
 
-/** Speaker labels of a transcript with sample utterances (null speakers are skipped). Generic labels come first. */
+/** Speaker labels of a transcript with sample utterances (null speakers are skipped). Ordered by first appearance. */
 export function listSpeakers(t: Transcript, sampleCount = 2): SpeakerInfo[] {
   const by = new Map<string, Transcript['utterances']>();
   for (const u of t.utterances) {
@@ -39,7 +38,7 @@ export function listSpeakers(t: Transcript, sampleCount = 2): SpeakerInfo[] {
       .map((u) => ({ startSec: u.startSec, text: u.text.length > 120 ? `${u.text.slice(0, 120)}…` : u.text }));
     out.push({ label, utterances: list.length, samples });
   }
-  return out.sort((a, b) => Number(SPEAKER_LABEL_RE.test(b.label)) - Number(SPEAKER_LABEL_RE.test(a.label)));
+  return out;
 }
 
 export async function loadSpeakers(deps: AppDeps, meetingPath: string): Promise<SpeakerInfo[]> {

@@ -12,15 +12,26 @@ export interface ClovaParseResult {
 }
 
 const HEADER_RE = /^(.{1,40}?)\s*(?:\/\s*|\s)(\d{1,3}:\d{2}(?::\d{2})?)$/;
+const BRACKET_RE = /^\[(\d{1,3}:\d{2}(?::\d{2})?)\]\s*([^:：]{1,30}?)\s*[:：]\s*(.*)$/;
+const COLON_RE = /^([^\s:：\d][^:：]{0,11}?)\s*[:：]\s+(\S.*)$/;
 const SENTENCE_END_RE = /[.?!,]$/;
+const LABEL_RE = /^(?:화자|참석자|Speaker|SPEAKER_?)\s?\d+$/i;
+const PARTICLE_END_RE = /(?:는|에|까지|부터|쯤)$/;
+
+interface Turn {
+  speaker: string;
+  startSec: number;
+  texts: string[];
+}
 
 interface HeaderMatch {
   speaker: string;
   startSec: number;
+  usesSlash: boolean;
 }
 
-/** Returns the header parts if `line` looks like `<speaker> / <time>` (context rules are checked by the caller). */
-function matchHeader(line: string, hasNextTextLine: boolean): HeaderMatch | null {
+/** Returns the header parts if `line` looks like `<speaker> / <time>` or `<speaker> <time>` (context is checked by the caller). */
+function matchHeader(line: string): HeaderMatch | null {
   const trimmed = line.trim();
   const m = HEADER_RE.exec(trimmed);
   if (!m) return null;
@@ -31,37 +42,113 @@ function matchHeader(line: string, hasNextTextLine: boolean): HeaderMatch | null
   const usesSlash = /\/\s*\d{1,3}:\d{2}(?::\d{2})?$/.test(trimmed);
   // Plain-space separator is ambiguous with prose ending in a time: keep the speaker short.
   if (!usesSlash && speaker.length > 20) return null;
-  // A header with nothing under it is only trusted when the slash makes the intent explicit.
-  if (!hasNextTextLine && !usesSlash) return null;
-  return { speaker, startSec };
+  return { speaker, startSec, usesSlash };
 }
 
-export function parseClovaTranscriptDetailed(text: string): ClovaParseResult {
-  const warnings: string[] = [];
-  const normalized = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
-  const lines = normalized.split('\n');
-  const isBlank = (i: number): boolean => lines[i].trim() === '';
+/** `[hh:mm:ss] name: text` */
+function matchBracket(line: string): { speaker: string; startSec: number; text: string } | null {
+  const m = BRACKET_RE.exec(line.trim());
+  if (!m) return null;
+  const startSec = parseHms(m[1]);
+  const speaker = m[2].trim();
+  if (startSec === null || speaker === '' || SENTENCE_END_RE.test(speaker)) return null;
+  return { speaker, startSec, text: m[3].trim() };
+}
 
-  const turns: { speaker: string; startSec: number; texts: string[] }[] = [];
+/** `name: text` (no time). Only a candidate; the caller requires corroboration. */
+function matchColon(line: string): { speaker: string; text: string } | null {
+  const m = COLON_RE.exec(line.trim());
+  if (!m) return null;
+  const speaker = m[1].trim();
+  if (speaker === '' || SENTENCE_END_RE.test(speaker) || speaker.split(/\s+/).length > 2) return null;
+  return { speaker, text: m[2].trim() };
+}
+
+function parseTurns(lines: string[]): { turns: Turn[]; preamble: string[] } {
+  const isBlank = (i: number): boolean => lines[i].trim() === '';
+  const plainCount = new Map<string, number>();
+  for (let i = 0; i < lines.length; i += 1) {
+    if (isBlank(i)) continue;
+    const h = matchHeader(lines[i]);
+    if (h && !h.usesSlash) plainCount.set(h.speaker, (plainCount.get(h.speaker) ?? 0) + 1);
+  }
+
+  const turns: Turn[] = [];
   const preamble: string[] = [];
-  let current: { speaker: string; startSec: number; texts: string[] } | null = null;
+  const known = new Set<string>();
+  let current: Turn | null = null;
+  const open = (speaker: string, startSec: number, texts: string[]): void => {
+    current = { speaker, startSec, texts };
+    turns.push(current);
+    known.add(speaker);
+  };
 
   for (let i = 0; i < lines.length; i += 1) {
     if (isBlank(i)) continue;
     const atTurnStart = i === 0 || isBlank(i - 1);
-    if (atTurnStart) {
-      const hasNext = i + 1 < lines.length && !isBlank(i + 1);
-      const h = matchHeader(lines[i], hasNext);
-      if (h) {
-        current = { speaker: h.speaker, startSec: h.startSec, texts: [] };
-        turns.push(current);
+    const hasNext = i + 1 < lines.length && !isBlank(i + 1);
+    const br = matchBracket(lines[i]);
+    if (br) {
+      open(br.speaker, br.startSec, br.text === '' ? [] : [br.text]);
+      continue;
+    }
+    const h = matchHeader(lines[i]);
+    if (h) {
+      let ok: boolean;
+      if (h.usesSlash) ok = true;
+      else if (atTurnStart) ok = hasNext;
+      else {
+        const single = !/\s/.test(h.speaker) && h.speaker.length <= 10 && !PARTICLE_END_RE.test(h.speaker);
+        ok =
+          hasNext &&
+          h.speaker.length <= 12 &&
+          (LABEL_RE.test(h.speaker) || known.has(h.speaker) || (plainCount.get(h.speaker) ?? 0) >= 2 || single);
+      }
+      if (ok) {
+        open(h.speaker, h.startSec, []);
         continue;
       }
     }
     const content = lines[i].trim();
-    if (current) current.texts.push(content);
+    if (current) (current as Turn).texts.push(content);
     else preamble.push(content);
   }
+  return { turns, preamble };
+}
+
+/** Fallback for time-less `name: text` chats: a name must repeat (or look like a generic label) to count as a speaker. */
+function parseColonTurns(lines: string[]): { turns: Turn[]; preamble: string[] } {
+  const counts = new Map<string, number>();
+  for (const l of lines) {
+    const c = matchColon(l);
+    if (c) counts.set(c.speaker, (counts.get(c.speaker) ?? 0) + 1);
+  }
+  // A conversation (two or more names that each repeat) also admits one-off names; otherwise only repeats count.
+  const conversation = [...counts.values()].filter((n) => n >= 2).length >= 2;
+  const turns: Turn[] = [];
+  const preamble: string[] = [];
+  let current: Turn | null = null;
+  for (const l of lines) {
+    if (l.trim() === '') continue;
+    const c = matchColon(l);
+    if (c && (conversation || (counts.get(c.speaker) ?? 0) >= 2 || LABEL_RE.test(c.speaker))) {
+      current = { speaker: c.speaker, startSec: 0, texts: [c.text] };
+      turns.push(current);
+      continue;
+    }
+    if (current) (current as Turn).texts.push(l.trim());
+    else preamble.push(l.trim());
+  }
+  return { turns, preamble };
+}
+
+export function parseClovaTranscriptDetailed(text: string): ClovaParseResult {
+  const warnings: string[] = [];
+  const normalized = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const lines = normalized.split('\n');
+
+  let { turns, preamble } = parseTurns(lines);
+  if (turns.length === 0) ({ turns, preamble } = parseColonTurns(lines));
 
   if (turns.length === 0) {
     const whole = normalized.trim();
