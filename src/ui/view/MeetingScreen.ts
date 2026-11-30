@@ -1,86 +1,356 @@
-import { MarkdownRenderer } from 'obsidian';
-import { loadMeeting } from '../../app';
-import { UNSORTED_PROJECT, NoteNotFoundError, unwikilink } from '../../vault';
+import { Menu } from 'obsidian';
+import { loadMeetingDetail, type MeetingDetail } from '../../app/meetingReadModel';
+import { NoteNotFoundError, UNSORTED_PROJECT } from '../../vault';
+import type { WidthClass } from '../logic/layout';
 import { formatMeetingDate, formatMinutes } from '../logic/meetingRows';
-import type { Route } from '../logic/route';
+import { TAB_LABELS, tabStates, type MeetingTab, type Route } from '../logic/route';
+import { speakerColorMap } from '../logic/transcriptRows';
 import { renderError } from '../util';
 import { emptyState, iconButton, pill, textButton } from './dom';
+import { MeetingList } from './HomeScreen';
+import { openSpeakerMenu } from './SpeakerMenu';
+import { SummaryTab } from './tabs/SummaryTab';
+import { TranscriptTab } from './tabs/TranscriptTab';
 import type { Screen, ScreenContext } from './types';
 
 type MeetingRoute = Extract<Route, { screen: 'meeting' }>;
 
-/** M1 preview: header, meeting facts and the rendered 정리본. M2 replaces the body with tabs. */
+/** Meeting detail: header, tab bar, 요약 / 전사 tabs, refresh guard and (on wide containers) the list on the left. */
 export class MeetingScreen implements Screen {
-  private bodyEl: HTMLElement | null = null;
-  private titleEl: HTMLElement | null = null;
+  /** Scroll position of the left list survives navigating between meetings (the screen is rebuilt per route). */
+  private static listScroll = 0;
+
+  private detail: MeetingDetail | null = null;
   private disposed = false;
   private seq = 0;
+  private suppressUntil = 0;
+  private editing = 0;
+
+  private split = false;
+  private paneEl: HTMLElement | null = null;
+  private headerEl: HTMLElement | null = null;
+  private titleEl: HTMLElement | null = null;
+  private tabsEl: HTMLElement | null = null;
+  private bodyEl: HTMLElement | null = null;
+  private bannerEl: HTMLElement | null = null;
+  private panes = new Map<MeetingTab, HTMLElement>();
+  private mounted = new Set<MeetingTab>();
+  private readonly scrollPos = new Map<MeetingTab, number>();
+  private summary: SummaryTab | null = null;
+  private transcript: TranscriptTab | null = null;
+  private list: MeetingList | null = null;
+  private listEl: HTMLElement | null = null;
+  private unsubscribe: (() => void) | null = null;
+  private headObserver: ResizeObserver | null = null;
+  private titleObserver: IntersectionObserver | null = null;
 
   constructor(
     private readonly ctx: ScreenContext,
     private route: MeetingRoute,
   ) {}
 
+  // ---------------------------------------------------------------- frame
+
   async render(): Promise<void> {
-    const { ctx } = this;
-    const header = ctx.root.createDiv({ cls: 'r2p-header' });
-    const top = header.createDiv({ cls: 'r2p-topbar' });
-    iconButton(top, 'arrow-left', '회의 목록', () => ctx.up());
-    this.titleEl = top.createSpan({ cls: 'r2p-topbar-title', text: '회의' });
-    const actions = top.createDiv({ cls: 'r2p-topbar-actions' });
-    iconButton(actions, 'file-text', '노트 열기', () => ctx.host.actions.openNoteFile(this.route.path));
-    this.bodyEl = ctx.root.createDiv({ cls: 'r2p-body r2p-detail' });
-    await this.load();
+    this.buildFrame();
+    await this.load(false);
   }
 
-  private async load(): Promise<void> {
+  private scroller(): HTMLElement {
+    return this.split && this.paneEl ? this.paneEl : this.ctx.scrollEl;
+  }
+
+  private buildFrame(): void {
+    const { ctx } = this;
+    this.teardownFrame();
+    const root = ctx.root;
+    root.empty();
+    this.split = ctx.width() === 'r2p-w-wide';
+    root.toggleClass('r2p-has-split', this.split);
+    let host: HTMLElement = root;
+    if (this.split) {
+      const wrap = root.createDiv({ cls: 'r2p-split' });
+      const left = wrap.createEl('aside', { cls: 'r2p-split-list' });
+      this.listEl = left;
+      host = wrap.createDiv({ cls: 'r2p-split-pane' });
+      const listCtx: ScreenContext = { ...ctx, scrollEl: left };
+      this.list = new MeetingList(listCtx, left, { compact: true, selectedPath: this.route.path, filter: { query: '', project: null } });
+      left.scrollTop = MeetingScreen.listScroll;
+      this.unsubscribe = ctx.host.index.subscribe(() => {
+        if (!this.disposed) this.list?.refresh();
+      });
+      window.requestAnimationFrame(() => {
+        if (this.disposed) return;
+        left.scrollTop = MeetingScreen.listScroll;
+        if (MeetingScreen.listScroll === 0) left.querySelector('.r2p-row.is-selected')?.scrollIntoView({ block: 'nearest' });
+      });
+    }
+    this.paneEl = host;
+    const header = host.createDiv({ cls: 'r2p-header r2p-mhead' });
+    this.headerEl = header;
+    const top = header.createDiv({ cls: 'r2p-topbar' });
+    iconButton(top, 'arrow-left', '목록으로', () => ctx.up());
+    this.titleEl = top.createSpan({ cls: 'r2p-topbar-title' });
+    const actions = top.createDiv({ cls: 'r2p-topbar-actions' });
+    textButton(actions, '노트 열기', () => ctx.host.actions.openNoteFile(this.route.path), { icon: 'file-text', cls: 'r2p-open-note' });
+    iconButton(actions, 'more-vertical', '더 보기', (e) => this.showMore(e));
+    this.tabsEl = header.createDiv({ cls: 'r2p-tabs', attr: { role: 'tablist' } });
+    this.bodyEl = host.createDiv({ cls: 'r2p-body r2p-detail' });
+    this.bannerEl = null;
+
+    this.headObserver = new ResizeObserver(() => host.style.setProperty('--r2p-mhead-h', `${header.offsetHeight}px`));
+    this.headObserver.observe(header);
+  }
+
+  private teardownFrame(): void {
+    if (this.split && this.listEl) MeetingScreen.listScroll = this.listEl.scrollTop;
+    this.headObserver?.disconnect();
+    this.headObserver = null;
+    this.titleObserver?.disconnect();
+    this.titleObserver = null;
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+    this.list?.dispose();
+    this.list = null;
+    this.listEl = null;
+    this.disposeTabs();
+  }
+
+  private disposeTabs(): void {
+    this.transcript?.dispose();
+    this.transcript = null;
+    this.summary = null;
+    this.mounted.clear();
+    this.panes.clear();
+  }
+
+  private showMore(e: MouseEvent): void {
+    const d = this.detail;
+    const m = new Menu();
+    if (d?.doc.transcriptPath) {
+      const p = d.doc.transcriptPath;
+      m.addItem((i) => i.setTitle('전사 노트 열기').setIcon('file-text').onClick(() => this.ctx.host.actions.openNoteFile(p)));
+    }
+    m.addItem((i) => i.setTitle('새로고침').setIcon('refresh-cw').onClick(() => void this.load(true)));
+    m.showAtMouseEvent(e);
+  }
+
+  // ---------------------------------------------------------------- data
+
+  private async load(silent: boolean): Promise<void> {
     const body = this.bodyEl;
     if (!body) return;
     const seq = ++this.seq;
     const { ctx } = this;
-    const path = this.route.path;
-    try {
-      const { doc } = await loadMeeting(ctx.host.buildDeps(), path);
-      if (this.disposed || seq !== this.seq) return;
+    if (!silent) {
       body.empty();
-      const fm = doc.frontmatter;
-      this.titleEl?.setText(fm.title);
-
-      const head = body.createDiv({ cls: 'r2p-detail-head' });
-      head.createEl('h2', { cls: 'r2p-detail-title', text: fm.title });
-      const when = formatMeetingDate(fm.date, fm.start);
-      head.createDiv({ cls: 'r2p-detail-when', text: fm.durationMin ? `${when} · ${formatMinutes(fm.durationMin)}` : when });
-      const people = head.createDiv({ cls: 'r2p-people' });
-      const project = fm.project ? unwikilink(fm.project) : null;
-      if (project === null || project === UNSORTED_PROJECT) pill(people, '미분류', 'muted');
-      else pill(people, project, 'accent');
-      for (const a of fm.attendees) {
-        const name = unwikilink(a);
-        const chip = people.createSpan({ cls: 'r2p-person' });
-        chip.createSpan({ cls: 'r2p-avatar', text: name.slice(0, 1) });
-        chip.createSpan({ text: name });
-      }
-      if (fm.attendees.length > 0 && fm.attendeesInferred) people.createSpan({ cls: 'r2p-hint', text: '(AI 추정)' });
-
-      const c = doc.canonical;
-      const md = body.createDiv({ cls: 'r2p-md markdown-rendered' });
-      if (c === null) {
-        emptyState(md, '정리본이 없습니다.');
-      } else if (c.origin.kind === 'placeholder') {
-        renderError(md, { message: '요약을 만들지 못했습니다.', next: '전사는 저장되어 있습니다. 노트를 열어 안내를 확인해 주세요.', action: 'none', detail: '' });
-      } else {
-        await MarkdownRenderer.render(ctx.host.app, c.markdown, md, path, ctx.component);
-      }
+      for (let i = 0; i < 3; i++) body.createDiv({ cls: 'r2p-skel' });
+    }
+    try {
+      const detail = await loadMeetingDetail(ctx.host.buildDeps(), this.route.path);
+      if (this.disposed || seq !== this.seq) return;
+      const keep = silent && this.detail !== null ? this.captureUiState() : null;
+      this.detail = detail;
+      await this.showDetail(keep);
     } catch (e) {
       if (this.disposed || seq !== this.seq) return;
+      this.detail = null;
+      this.disposeTabs();
       body.empty();
+      this.tabsEl?.empty();
+      this.titleEl?.setText('');
       if (e instanceof NoteNotFoundError) {
-        emptyState(body, '이 회의 노트가 삭제되었거나 옮겨졌습니다.');
+        emptyState(body, '회의 노트를 찾을 수 없습니다.', '삭제되었거나 옮겨졌을 수 있습니다.');
         textButton(body, '목록으로', () => ctx.up());
       } else {
-        renderError(body, e);
+        renderError(body, e, { retry: () => void this.load(false) });
       }
     }
+  }
+
+  private captureUiState(): { scroll: number; query: string } {
+    this.scrollPos.set(this.route.tab, this.scroller().scrollTop);
+    return { scroll: this.scroller().scrollTop, query: this.transcript?.getQuery() ?? '' };
+  }
+
+  // ---------------------------------------------------------------- detail
+
+  private async showDetail(keep: { scroll: number; query: string } | null): Promise<void> {
+    const d = this.detail;
+    const body = this.bodyEl;
+    if (!d || !body) return;
+    const fm = d.doc.frontmatter;
+    this.disposeTabs();
+    this.titleObserver?.disconnect();
+    body.empty();
+    this.bannerEl = null;
+    this.titleEl?.setText(fm.title);
+    this.titleEl?.setAttr('title', fm.title);
+
+    // Meta block (scrolls away; the topbar title fades in once the heading is out of view).
+    const meta = body.createDiv({ cls: 'r2p-meta' });
+    const h = meta.createEl('h2', { cls: 'r2p-detail-title', text: fm.title });
+    const when = formatMeetingDate(fm.date, fm.start);
+    meta.createDiv({ cls: 'r2p-detail-when', text: fm.durationMin ? `${when} · ${formatMinutes(fm.durationMin)}` : when });
+    const chips = meta.createDiv({ cls: 'r2p-people' });
+    const project = fm.project;
+    if (project === null || project === UNSORTED_PROJECT) pill(chips, '미분류', 'muted');
+    else pill(chips, project, 'accent');
+    if (fm.status === 'reviewed') pill(chips, '검토 완료');
+    const colors = d.transcript ? speakerColorMap(d.transcript) : new Map<string, number>();
+    for (const name of fm.attendees) {
+      const chip = chips.createSpan({ cls: 'r2p-person' });
+      const c = colors.get(name);
+      chip.createSpan({ cls: c === undefined ? 'r2p-avatar' : `r2p-avatar r2p-c${c}`, text: Array.from(name)[0] ?? '?' });
+      chip.createSpan({ text: name });
+    }
+    if (fm.attendees.length > 0 && fm.attendeesInferred) chips.createSpan({ cls: 'r2p-hint', text: '(AI 추정)' });
+    const warnings = d.doc.warnings.length;
+    if (warnings > 0) {
+      const w = meta.createEl('details', { cls: 'r2p-warn' });
+      w.createEl('summary', { text: `확인할 점 ${warnings}개` });
+      const ul = w.createEl('ul');
+      for (const t of d.doc.warnings) ul.createEl('li', { text: t });
+    }
+    if (typeof IntersectionObserver !== 'undefined') {
+      this.titleObserver = new IntersectionObserver(
+        (entries) => {
+          const visible = entries.some((e) => e.isIntersecting);
+          this.titleEl?.toggleClass('is-visible', !visible);
+        },
+        { root: this.scroller(), threshold: 0 },
+      );
+      this.titleObserver.observe(h);
+    }
+
+    // Tabs.
+    const states = tabStates({ hasTranscript: d.transcript !== null });
+    const wanted = this.route.tab;
+    const active = states.find((s) => s.tab === wanted && s.enabled)?.tab ?? 'summary';
+    if (active !== wanted) {
+      this.route = { ...this.route, tab: active };
+      this.ctx.navigate(this.route, 'replace');
+    }
+    const tabs = this.tabsEl;
+    if (tabs) {
+      tabs.empty();
+      for (const s of states) {
+        const b = tabs.createEl('button', {
+          cls: 'r2p-tab',
+          text: TAB_LABELS[s.tab],
+          attr: { role: 'tab', type: 'button', 'data-tab': s.tab, 'aria-selected': String(s.tab === active), tabindex: s.tab === active ? '0' : '-1' },
+        });
+        if (!s.enabled) {
+          b.disabled = true;
+          if (s.reason) b.title = s.reason;
+        }
+        b.addEventListener('click', () => void this.switchTab(s.tab));
+        b.addEventListener('keydown', (e) => this.onTabKey(e, s.tab));
+      }
+    }
+    for (const s of states) {
+      const pane = body.createDiv({ cls: 'r2p-tabpane', attr: { 'data-tab': s.tab, role: 'tabpanel' } });
+      if (s.tab !== active) pane.setAttr('hidden', '');
+      this.panes.set(s.tab, pane);
+    }
+    await this.mountTab(active, keep);
+    if (keep && !this.disposed) this.scroller().scrollTop = this.scrollPos.get(active) ?? keep.scroll;
+  }
+
+  private onTabKey(e: KeyboardEvent, tab: MeetingTab): void {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+    const enabled = Array.from(this.tabsEl?.querySelectorAll<HTMLButtonElement>('.r2p-tab:not(:disabled)') ?? []);
+    const at = enabled.findIndex((b) => b.dataset.tab === tab);
+    if (at < 0) return;
+    e.preventDefault();
+    const next = enabled[(at + (e.key === 'ArrowRight' ? 1 : -1) + enabled.length) % enabled.length];
+    next.focus();
+    void this.switchTab(next.dataset.tab as MeetingTab);
+  }
+
+  private async mountTab(tab: MeetingTab, keep: { scroll: number; query: string } | null = null): Promise<void> {
+    const d = this.detail;
+    const pane = this.panes.get(tab);
+    if (!d || !pane || this.mounted.has(tab)) return;
+    this.mounted.add(tab);
+    if (tab === 'summary') {
+      this.summary = new SummaryTab(this.ctx, d, {
+        gotoTimestamp: d.transcript ? (sec) => void this.gotoTimestamp(sec) : null,
+        onWrite: () => this.noteWrite(),
+      });
+      await this.summary.render(pane);
+    } else if (tab === 'transcript') {
+      this.transcript = new TranscriptTab(this.ctx, d, {
+        onSpeaker: (evt, label) => this.openSpeaker(evt, label),
+      });
+      this.transcript.render(pane, { renderAll: (this.scrollPos.get('transcript') ?? 0) > 0 && keep !== null, query: keep?.query });
+    }
+  }
+
+  private async switchTab(tab: MeetingTab): Promise<void> {
+    if (tab === this.route.tab || !this.panes.has(tab)) return;
+    this.scrollPos.set(this.route.tab, this.scroller().scrollTop);
+    this.route = { ...this.route, tab };
+    this.ctx.navigate(this.route, 'replace');
+    for (const [t, pane] of this.panes) {
+      if (t === tab) pane.removeAttribute('hidden');
+      else pane.setAttr('hidden', '');
+    }
+    this.tabsEl?.querySelectorAll<HTMLButtonElement>('.r2p-tab').forEach((b) => {
+      const on = b.dataset.tab === tab;
+      b.setAttr('aria-selected', String(on));
+      b.tabIndex = on ? 0 : -1;
+    });
+    await this.mountTab(tab);
+    this.scroller().scrollTop = this.scrollPos.get(tab) ?? 0;
+  }
+
+  private async gotoTimestamp(sec: number): Promise<void> {
+    await this.switchTab('transcript');
+    window.requestAnimationFrame(() => this.transcript?.scrollToSec(sec));
+  }
+
+  // ---------------------------------------------------------------- edits and refresh guard
+
+  private noteWrite(): void {
+    this.suppressUntil = Date.now() + 2500;
+  }
+
+  private openSpeaker(evt: MouseEvent, label: string): void {
+    const d = this.detail;
+    if (!d) return;
+    openSpeakerMenu(this.ctx, evt, {
+      meetingPath: this.route.path,
+      label,
+      detail: d,
+      onStart: () => {
+        this.editing++;
+        this.noteWrite();
+      },
+      onDone: () => {
+        this.editing = Math.max(0, this.editing - 1);
+        this.noteWrite();
+        void this.load(true);
+      },
+    });
+  }
+
+  private busy(): boolean {
+    return this.editing > 0 || (this.transcript?.hasSelection() ?? false);
+  }
+
+  private showBanner(): void {
+    const body = this.bodyEl;
+    if (!body || this.bannerEl) return;
+    const b = createDiv({ cls: 'r2p-banner' });
+    b.createSpan({ text: '노트가 바뀌었습니다.' });
+    textButton(b, '지금 새로고침', () => {
+      b.remove();
+      this.bannerEl = null;
+      void this.load(true);
+    });
+    body.prepend(b);
+    this.bannerEl = b;
   }
 
   onFilesChanged(changed: Set<string>, deleted: Set<string>, renamed: Map<string, string>): void {
@@ -89,13 +359,37 @@ export class MeetingScreen implements Screen {
     if (moved) {
       this.route = { ...this.route, path: moved };
       this.ctx.navigate(this.route, 'replace');
-      void this.load();
-    } else if (deleted.has(cur) || changed.has(cur)) {
-      void this.load();
+      void this.load(true);
+      return;
+    }
+    if (deleted.has(cur)) {
+      void this.load(false);
+      return;
+    }
+    const tp = this.detail?.doc.transcriptPath ?? null;
+    if (!changed.has(cur) && !(tp !== null && changed.has(tp))) return;
+    if (Date.now() < this.suppressUntil) return;
+    if (this.busy()) this.showBanner();
+    else void this.load(true);
+  }
+
+  onWidthChanged(_w: WidthClass): void {
+    const wantSplit = this.ctx.width() === 'r2p-w-wide';
+    if (wantSplit === this.split || this.disposed) return;
+    const keep = this.detail ? this.captureUiState() : null;
+    this.buildFrame();
+    if (this.detail) {
+      void this.showDetail(keep).then(() => {
+        if (keep && !this.disposed) this.scroller().scrollTop = keep.scroll;
+      });
+    } else {
+      void this.load(false);
     }
   }
 
   dispose(): void {
     this.disposed = true;
+    this.teardownFrame();
+    this.ctx.root.removeClass('r2p-has-split');
   }
 }

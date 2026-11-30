@@ -1,4 +1,20 @@
-import { firstTextLine, parseMeetingNote, stripObsidian, type CanonicalRecord } from '../vault';
+import type { Transcript } from '../types';
+import {
+  firstTextLine,
+  listPeople,
+  normalizeRoot,
+  parseMeetingNote,
+  stripObsidian,
+  type ActionItem,
+  type AnalysisEntry,
+  type CanonicalRecord,
+  type MeetingDoc,
+  type MeetingSummary,
+  type ProjectContext,
+} from '../vault';
+import { notesConfig, type AppDeps } from './deps';
+import { loadMeeting } from './meeting';
+import { listSpeakers, type SpeakerInfo } from './speakers';
 
 /** Read-only helpers for the R2P app view (never writes a note). Imported by path, not through the barrel. */
 export type CanonicalState = 'structured' | 'markdown' | 'placeholder' | 'none';
@@ -52,4 +68,77 @@ export function digestMeetingNote(path: string, text: string): NoteDigest {
   } catch {
     return { summaryLine: null, canonical: 'none', openActions: 0, unreadable: true };
   }
+}
+
+// ---------------------------------------------------------------- M2: meeting detail
+
+export interface MeetingActionView {
+  item: ActionItem;
+  /** item.done || the project note lists it as done. */
+  done: boolean;
+  /** An action with the same id exists in the project note. */
+  inProject: boolean;
+  doneDate: string | null;
+  resolvedIn: string | null;
+}
+
+export interface MeetingDetail {
+  doc: MeetingDoc;
+  transcript: Transcript | null;
+  /** null for Unsorted or a missing project note. */
+  project: ProjectContext | null;
+  canonicalState: CanonicalState;
+  summary: MeetingSummary | null;
+  actions: MeetingActionView[];
+  /** origin.kind === 'pasted', newest first. */
+  saved: AnalysisEntry[];
+  /** origin.kind === 'asked', oldest first (chat order). */
+  qa: AnalysisEntry[];
+  speakers: SpeakerInfo[];
+  /** People notes; [] on error. */
+  people: string[];
+}
+
+export function mergeActionState(items: ActionItem[], project: ProjectContext | null): MeetingActionView[] {
+  const byId = new Map<string, ActionItem>();
+  for (const a of project?.actions ?? []) byId.set(a.id, a);
+  return items.map((item) => {
+    const p = byId.get(item.id);
+    return {
+      item,
+      done: item.done || p?.done === true,
+      inProject: p !== undefined,
+      doneDate: item.doneDate ?? p?.doneDate ?? null,
+      resolvedIn: p?.resolvedIn ?? null,
+    };
+  });
+}
+
+export function splitAnalyses(list: AnalysisEntry[]): { saved: AnalysisEntry[]; qa: AnalysisEntry[] } {
+  const saved = list.filter((a) => a.origin.kind === 'pasted').sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  const qa = list.filter((a) => a.origin.kind === 'asked').sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  return { saved, qa };
+}
+
+/** `loadMeeting` plus everything the detail screen shows. Throws what `loadMeeting` throws. */
+export async function loadMeetingDetail(deps: Pick<AppDeps, 'vault' | 'settings'>, meetingPath: string): Promise<MeetingDetail> {
+  const { doc, transcript, project } = await loadMeeting(deps, meetingPath);
+  const summary = doc.canonical?.summary ?? null;
+  let people: string[] = [];
+  try {
+    people = await listPeople(deps.vault, normalizeRoot(notesConfig(deps.settings).rootFolder));
+  } catch {
+    people = [];
+  }
+  return {
+    doc,
+    transcript,
+    project,
+    canonicalState: canonicalStateOf(doc.canonical),
+    summary,
+    actions: summary ? mergeActionState(summary.actionItems, project) : [],
+    ...splitAnalyses(doc.analyses),
+    speakers: transcript ? listSpeakers(transcript, 4) : [],
+    people,
+  };
 }
