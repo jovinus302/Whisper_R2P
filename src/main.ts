@@ -1,5 +1,5 @@
-import { Notice, Plugin } from 'obsidian';
-import { copyForGpt, ensureScaffold, type AppDeps } from './app';
+import { Plugin, TFile } from 'obsidian';
+import { listSpeakers, loadMeeting, type AppDeps } from './app';
 import { createLlmClient, listModels } from './gateway';
 import { JobStore } from './jobs/store';
 import { obsidianHttpClient } from './platform/http';
@@ -8,25 +8,93 @@ import { getSecretStore, loadApiKeys, storeApiKeys } from './platform/secret';
 import { obsidianVaultAdapter } from './platform/vault';
 import { R2PSettingTab, TestConnection } from './settings';
 import { DEFAULT_SETTINGS, R2PSettings } from './types';
-import { ProcessRecordingModal, PasteTranscriptModal } from './ui/ProcessModals';
-import { AskModal, CopyPartModal, PasteAnswerModal, SpeakersModal } from './ui/ShareModals';
-import { errorText, missingKey, requireMeeting, writeClipboard } from './ui/util';
-import type { ClipboardKind } from './vault';
+import { SPEAKER_LABEL_RE } from './vault';
+import { R2PActions } from './ui/actions';
+import { MeetingHeaderActions } from './ui/headerAction';
+import { HubModal } from './ui/HubModal';
+import { keysReady, type HubContext } from './ui/logic/hubActions';
+import { meetingPathFor } from './ui/logic/meetingPath';
 
 export default class R2PPlugin extends Plugin {
   settings: R2PSettings = structuredClone(DEFAULT_SETTINGS);
+  actions!: R2PActions;
+  private headerActions: MeetingHeaderActions | null = null;
 
   async onload(): Promise<void> {
     await this.loadSettings();
 
     const testConnection: TestConnection = (cfg) => listModels(obsidianHttpClient(), cfg);
     this.addSettingTab(new R2PSettingTab(this.app, this, testConnection));
+    this.actions = new R2PActions(this);
+    this.actions.openHubImpl = () =>
+      new HubModal(
+        this.app,
+        this.actions,
+        () => this.buildHubContext(),
+        (path) => this.countUnnamedSpeakers(path),
+      ).open();
     this.registerCommands();
+    this.registerEntryPoints();
 
     // Housekeeping must never block start-up.
     this.app.workspace.onLayoutReady(() => {
       void this.buildDeps().jobs.cleanup().catch(() => undefined);
+      this.headerActions = new MeetingHeaderActions(
+        this,
+        (p) => meetingPathFor(p, this.settings.rootFolder) !== null,
+        () => this.actions.openHub(),
+      );
+      this.headerActions.register();
     });
+  }
+
+  onunload(): void {
+    this.headerActions?.removeAll();
+  }
+
+  private async buildHubContext(): Promise<HubContext> {
+    const file = this.app.workspace.getActiveFile();
+    const path = file ? meetingPathFor(file.path, this.settings.rootFolder) : null;
+    let meeting: HubContext['meeting'] = null;
+    if (path) {
+      const note = this.app.vault.getAbstractFileByPath(path);
+      const fm = note instanceof TFile ? this.app.metadataCache.getFileCache(note)?.frontmatter : undefined;
+      const title = typeof fm?.title === 'string' && fm.title.trim() !== '' ? fm.title : note instanceof TFile ? note.basename : path;
+      meeting = { path, title, hasTranscript: !!fm?.transcript, unnamedSpeakers: null };
+    }
+    return { keys: keysReady(this.settings), meeting, running: null, unfinished: [], pendingRoundTrip: null };
+  }
+
+  private async countUnnamedSpeakers(path: string): Promise<number> {
+    const { transcript } = await loadMeeting(this.buildDeps(), path);
+    return transcript ? listSpeakers(transcript).filter((s) => SPEAKER_LABEL_RE.test(s.label)).length : 0;
+  }
+
+  private registerEntryPoints(): void {
+    this.addRibbonIcon('mic', 'R2P 회의 메뉴', () => this.actions.openHub());
+
+    this.registerEvent(
+      this.app.workspace.on('file-menu', (menu, file) => {
+        if (!(file instanceof TFile)) return;
+        const path = meetingPathFor(file.path, this.settings.rootFolder);
+        if (!path) return;
+        menu.addItem((i) => i.setTitle('GPT에 보내기').setIcon('send').setSection('action').onClick(() => this.actions.gptSend(path)));
+        menu.addItem((i) =>
+          i.setTitle('GPT 답변 붙여넣기').setIcon('clipboard-paste').setSection('action').onClick(() => this.actions.gptPaste(path)),
+        );
+        menu.addItem((i) => i.setTitle('화자 이름 지정').setIcon('users').setSection('action').onClick(() => this.actions.nameSpeakers(path)));
+      }),
+    );
+
+    this.registerEvent(
+      this.app.workspace.on('editor-menu', (menu, _editor, info) => {
+        const f = info.file;
+        const path = f ? meetingPathFor(f.path, this.settings.rootFolder) : null;
+        if (!path) return;
+        menu.addItem((i) => i.setTitle('R2P 회의 메뉴').setIcon('mic').onClick(() => this.actions.openHub()));
+        menu.addItem((i) => i.setTitle('GPT 답변 붙여넣기').setIcon('clipboard-paste').onClick(() => this.actions.gptPaste(path)));
+      }),
+    );
   }
 
   /** Built per command so changed settings take effect immediately. Two LLM clients only when the endpoints differ. */
@@ -49,87 +117,27 @@ export default class R2PPlugin extends Plugin {
   }
 
   private registerCommands(): void {
-    const getDeps = (): AppDeps => this.buildDeps();
-
-    this.addCommand({
-      id: 'r2p-process-recording',
-      name: '녹음 처리',
-      callback: () => {
-        if (missingKey(this.settings, 'transcribe') || missingKey(this.settings, 'llm')) return;
-        new ProcessRecordingModal(this.app, getDeps).open();
-      },
-    });
-    this.addCommand({
-      id: 'r2p-paste-transcript',
-      name: '전사문 붙여넣어 정리',
-      callback: () => {
-        if (missingKey(this.settings, 'llm')) return;
-        new PasteTranscriptModal(this.app, getDeps).open();
-      },
-    });
-
-    const copyCommand = (id: string, name: string, kind: ClipboardKind, done: string): void => {
-      this.addCommand({
-        id,
-        name,
-        callback: async () => {
-          const path = requireMeeting(this.app, this.settings);
-          if (!path) return;
-          try {
-            const text = await copyForGpt(getDeps(), path, kind);
-            const ok = await writeClipboard(text);
-            new Notice(ok ? `${done} (${text.length.toLocaleString()}자)` : '클립보드에 복사하지 못했습니다.');
-          } catch (e) {
-            new Notice(`복사 실패: ${errorText(e)}`);
-          }
-        },
-      });
+    const a = this.actions;
+    const onMeeting = (fn: (path: string) => void | Promise<void>) => (): void => {
+      const path = a.requireMeeting();
+      if (path) void fn(path);
     };
-    copyCommand('r2p-copy-summary', '정리본 복사', { kind: 'summary' }, '정리본을 복사했습니다');
-    copyCommand('r2p-copy-transcript', '전사 전문 복사', { kind: 'transcript' }, '전사 전문을 복사했습니다');
-    copyCommand('r2p-copy-summary-context', '정리본 + 맥락 복사', { kind: 'summary+context' }, '정리본과 프로젝트 맥락을 복사했습니다');
 
+    this.addCommand({ id: 'r2p-open-hub', name: 'R2P 메뉴 열기', callback: () => a.openHub() });
+    this.addCommand({ id: 'r2p-process-recording', name: '녹음 처리', callback: () => a.processRecording() });
+    this.addCommand({ id: 'r2p-paste-transcript', name: '전사문 붙여넣어 정리', callback: () => a.pasteTranscript() });
+    this.addCommand({ id: 'r2p-copy-summary', name: '정리본 복사', callback: onMeeting((p) => a.copy({ kind: 'summary' }, p)) });
+    this.addCommand({ id: 'r2p-copy-transcript', name: '전사 전문 복사', callback: onMeeting((p) => a.copy({ kind: 'transcript' }, p)) });
     this.addCommand({
-      id: 'r2p-copy-transcript-part',
-      name: '전사 일부 복사',
-      callback: () => {
-        const path = requireMeeting(this.app, this.settings);
-        if (path) new CopyPartModal(this.app, getDeps, path).open();
-      },
+      id: 'r2p-copy-summary-context',
+      name: '정리본 + 맥락 복사',
+      callback: onMeeting((p) => a.copy({ kind: 'summary+context' }, p)),
     });
-    this.addCommand({
-      id: 'r2p-paste-gpt-answer',
-      name: 'GPT 답변 붙여넣기',
-      callback: () => {
-        const path = requireMeeting(this.app, this.settings);
-        if (path && !missingKey(this.settings, 'llm')) new PasteAnswerModal(this.app, getDeps, path).open();
-      },
-    });
-    this.addCommand({
-      id: 'r2p-ask-about-meeting',
-      name: '회의에 대해 질문하기',
-      callback: () => {
-        const path = requireMeeting(this.app, this.settings);
-        if (path && !missingKey(this.settings, 'llm')) new AskModal(this.app, getDeps, path).open();
-      },
-    });
-    this.addCommand({
-      id: 'r2p-assign-speakers',
-      name: '화자 이름 지정',
-      callback: () => {
-        const path = requireMeeting(this.app, this.settings);
-        if (path) new SpeakersModal(this.app, getDeps, path).open();
-      },
-    });
-    this.addCommand({
-      id: 'r2p-setup',
-      name: 'R2P 초기 설정',
-      callback: async () => {
-        const r = await ensureScaffold(getDeps(), true);
-        if (r.error) new Notice(`초기 설정 실패: ${r.error}`);
-        else new Notice(`초기 설정 완료: 새로 만든 파일 ${r.written.length}개, 이미 있어 건너뜀 ${r.skipped.length}개`);
-      },
-    });
+    this.addCommand({ id: 'r2p-copy-transcript-part', name: '전사 일부 복사', callback: onMeeting((p) => a.copyPart(p)) });
+    this.addCommand({ id: 'r2p-paste-gpt-answer', name: 'GPT 답변 붙여넣기', callback: onMeeting((p) => a.gptPaste(p)) });
+    this.addCommand({ id: 'r2p-ask-about-meeting', name: '회의에 대해 질문하기', callback: onMeeting((p) => a.ask(p)) });
+    this.addCommand({ id: 'r2p-assign-speakers', name: '화자 이름 지정', callback: onMeeting((p) => a.nameSpeakers(p)) });
+    this.addCommand({ id: 'r2p-setup', name: 'R2P 초기 설정', callback: () => void a.setup() });
   }
 
   async loadSettings(): Promise<void> {

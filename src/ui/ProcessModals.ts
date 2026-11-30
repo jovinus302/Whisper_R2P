@@ -9,7 +9,8 @@ import {
   type RecordingProgress,
 } from '../app';
 import { MeetingForm } from './MeetingForm';
-import { acquireWakeLock, errorText, openNote, readClipboard, type WakeLockHandle } from './util';
+import { friendlySegmentError, type ErrorAction } from './logic/errors';
+import { acquireWakeLock, errorText, openNote, readClipboard, renderError, type WakeLockHandle } from './util';
 
 const STAGE_TEXT: Record<string, string> = {
   inspect: '파일 분석 중',
@@ -36,14 +37,21 @@ abstract class ProgressModal extends Modal {
   protected barEl!: HTMLProgressElement;
   protected buttonsEl!: HTMLElement;
   protected keepOnEl!: HTMLElement;
+  protected errorEl!: HTMLElement;
   protected closed = false;
 
-  constructor(app: App, protected readonly getDeps: () => AppDeps) {
+  constructor(
+    app: App,
+    protected readonly getDeps: () => AppDeps,
+    protected readonly onOpenSettings?: () => void,
+  ) {
     super(app);
+    this.modalEl.addClass('r2p-modal');
   }
 
   protected buildProgress(parent: HTMLElement): void {
     this.statusEl = parent.createDiv({ cls: 'r2p-status' });
+    this.errorEl = parent.createDiv();
     this.keepOnEl = parent.createDiv({ cls: 'r2p-hint r2p-hidden', text: '처리 중에는 이 화면을 켜 두세요' });
     this.barEl = parent.createEl('progress', { cls: 'r2p-bar r2p-hidden' });
     this.barEl.max = 1;
@@ -54,7 +62,28 @@ abstract class ProgressModal extends Modal {
     this.keepOnEl.toggleClass('r2p-hidden', !show);
   }
 
+  protected settingsHandlers(): Partial<Record<ErrorAction, () => void>> {
+    const open = this.onOpenSettings;
+    return open
+      ? {
+          'open-settings': () => {
+            this.close();
+            open();
+          },
+        }
+      : {};
+  }
+
+  /** Friendly error block (message, next step, action button, details) in place of the status line. */
+  protected showError(e: unknown, handlers: Partial<Record<ErrorAction, () => void>> = {}): void {
+    this.statusEl.setText('');
+    this.statusEl.removeClass('r2p-error');
+    this.errorEl.empty();
+    renderError(this.errorEl, e, { ...this.settingsHandlers(), ...handlers });
+  }
+
   protected status(text: string, error = false): void {
+    this.errorEl.empty();
     this.statusEl.setText(text);
     this.statusEl.toggleClass('r2p-error', error);
   }
@@ -78,11 +107,12 @@ export class ProcessRecordingModal extends ProgressModal {
   private file: File | null = null;
   private form!: MeetingForm;
   private fileInfoEl!: HTMLElement;
+  private fileInput!: HTMLInputElement;
   private abort: AbortController | null = null;
   private wake: WakeLockHandle | null = null;
 
-  constructor(app: App, getDeps: () => AppDeps) {
-    super(app, getDeps);
+  constructor(app: App, getDeps: () => AppDeps, onOpenSettings?: () => void) {
+    super(app, getDeps, onOpenSettings);
   }
 
   onOpen(): void {
@@ -91,6 +121,7 @@ export class ProcessRecordingModal extends ProgressModal {
     const pick = contentEl.createDiv({ cls: 'r2p-field' });
     pick.createEl('label', { text: '녹음 파일 (m4a)' });
     const input = pick.createEl('input', { type: 'file' });
+    this.fileInput = input;
     input.accept = 'audio/*,.m4a';
     this.fileInfoEl = pick.createDiv({ cls: 'r2p-hint', text: '오디오는 볼트에 복사되지 않고 전사 서버로만 전송됩니다.' });
     input.addEventListener('change', () => {
@@ -162,7 +193,7 @@ export class ProcessRecordingModal extends ProgressModal {
       }
       this.barEl.addClass('r2p-hidden');
       this.showKeepOn(false);
-      this.status(`실패: ${errorText(e)}`, true);
+      this.showError(e, { 'pick-file': () => this.fileInput.click() });
       this.form.disable(false);
       this.setButtons([
         { text: '다시 시도 (끝난 구간은 건너뜀)', cta: true, onClick: () => void this.run(opts) },
@@ -204,7 +235,9 @@ export class ProcessRecordingModal extends ProgressModal {
         return;
       case 'partial': {
         const list = result.failed.map((f) => `구간 ${f.index + 1}`).join(', ');
-        this.status(`${result.failed.length}개 구간 실패 (${list}): ${result.failed[0]?.error ?? ''}`, true);
+        this.status(`${result.failed.length}개 구간 실패 (${list})`, true);
+        this.errorEl.empty();
+        renderError(this.errorEl, friendlySegmentError(result.failed[0]?.error ?? ''), this.settingsHandlers());
         this.setButtons([
           { text: '다시 시도', cta: true, onClick: () => void this.run(opts) },
           { text: '빈 구간 표시하고 저장', onClick: () => void this.run({ ...opts, allowGaps: true }) },
@@ -235,8 +268,8 @@ export class PasteTranscriptModal extends ProgressModal {
   private abort: AbortController | null = null;
   private wake: WakeLockHandle | null = null;
 
-  constructor(app: App, getDeps: () => AppDeps) {
-    super(app, getDeps);
+  constructor(app: App, getDeps: () => AppDeps, onOpenSettings?: () => void) {
+    super(app, getDeps, onOpenSettings);
   }
 
   onOpen(): void {
@@ -310,7 +343,7 @@ export class PasteTranscriptModal extends ProgressModal {
       this.barEl.addClass('r2p-hidden');
       this.form.disable(false);
       this.textEl.disabled = false;
-      this.status(`실패: ${errorText(e)}`, true);
+      this.showError(e);
       this.showKeepOn(false);
       this.setButtons([{ text: '다시 시도', cta: true, onClick: () => void this.run() }]);
     } finally {

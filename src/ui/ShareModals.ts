@@ -16,12 +16,19 @@ import {
   type SpeakerInfo,
 } from '../app';
 import { formatHms, type Advice, type AskResult, type AskScope, type ClipboardKind } from '../vault';
-import { errorText, parseTimeInput, readClipboard, writeClipboard } from './util';
+import { friendlyError, friendlySegmentError, type ErrorAction, type FriendlyError } from './logic/errors';
+import { errorText, noticeError, parseTimeInput, readClipboard, renderError, writeClipboard } from './util';
+
+/** Raw error strings from the app layer: gateway kinds get the friendly row, anything else is shown as is. */
+function friendlyFromString(raw: string): FriendlyError {
+  if (raw.startsWith('Gateway ')) return friendlySegmentError(raw);
+  return { message: raw, next: '', action: 'retry', detail: raw };
+}
 
 /** Advice view: prose, proposed changes as checkboxes (all unchecked), follow-up instruction, apply button. */
 class AdviceSection {
   private advice: Advice | null;
-  private adviceError: string | null;
+  private adviceError: FriendlyError | null;
   private readonly checked = new Set<string>();
   private busy = false;
   private applied = false;
@@ -32,9 +39,10 @@ class AdviceSection {
     private readonly meetingPath: string,
     private readonly analysisId: string,
     initial: PasteAnswerResult,
+    private readonly onOpenSettings?: () => void,
   ) {
     this.advice = initial.advice;
-    this.adviceError = initial.adviceError;
+    this.adviceError = initial.adviceError === null ? null : friendlyFromString(initial.adviceError);
     this.render();
   }
 
@@ -43,7 +51,8 @@ class AdviceSection {
     el.empty();
     el.createEl('h4', { text: 'AI 조언' });
     if (this.adviceError || !this.advice) {
-      el.createDiv({ cls: 'r2p-error', text: `분석 실패: ${this.adviceError ?? '알 수 없는 오류'}` });
+      el.createEl('h5', { text: '분석 실패' });
+      renderError(el, this.adviceError ?? friendlyError(new Error('unknown')), this.settingsHandler());
       el.createDiv({ cls: 'r2p-hint', text: '붙여넣은 내용은 회의 노트의 "추가 분석"에 이미 저장되었습니다.' });
       const retry = el.createEl('button', { text: '다시 분석', cls: 'mod-cta' });
       retry.addEventListener('click', () => void this.retry());
@@ -94,6 +103,10 @@ class AdviceSection {
     applyBtn.addEventListener('click', () => void this.apply());
   }
 
+  private settingsHandler(): Partial<Record<ErrorAction, () => void>> {
+    return this.onOpenSettings ? { 'open-settings': this.onOpenSettings } : {};
+  }
+
   private async retry(): Promise<void> {
     this.el.empty();
     this.el.createDiv({ text: '분석 중…' });
@@ -101,7 +114,7 @@ class AdviceSection {
       this.advice = await adviseAttached(this.getDeps(), this.meetingPath, this.analysisId);
       this.adviceError = null;
     } catch (e) {
-      this.adviceError = errorText(e);
+      this.adviceError = friendlyError(e);
     }
     this.render();
   }
@@ -137,7 +150,7 @@ class AdviceSection {
       new Notice(msg);
       this.render(msg);
     } catch (e) {
-      new Notice(`반영 실패: ${errorText(e)}`);
+      noticeError('반영 실패', e);
     } finally {
       this.busy = false;
     }
@@ -151,17 +164,20 @@ export class PasteAnswerModal extends Modal {
   private questionEl!: HTMLInputElement;
   private resultEl!: HTMLElement;
   private btn!: HTMLButtonElement;
+  private footerEl!: HTMLElement;
 
   constructor(
     app: App,
     private readonly getDeps: () => AppDeps,
     private readonly meetingPath: string,
+    private readonly onOpenSettings?: () => void,
   ) {
     super(app);
   }
 
   onOpen(): void {
     const { contentEl } = this;
+    this.modalEl.addClass('r2p-modal');
     this.titleEl.setText('GPT 답변 붙여넣기');
     const box = contentEl.createDiv({ cls: 'r2p-field' });
     box.createEl('label', { text: '붙여넣을 답변' });
@@ -176,8 +192,8 @@ export class PasteAnswerModal extends Modal {
     const q = contentEl.createDiv({ cls: 'r2p-field' });
     q.createEl('label', { text: '질문 (선택)' });
     this.questionEl = q.createEl('input', { type: 'text', placeholder: '이 답변을 얻기 위해 물어본 내용' });
-    const footer = contentEl.createDiv({ cls: 'r2p-buttons r2p-footer' });
-    this.btn = footer.createEl('button', { text: '저장하고 분석', cls: 'mod-cta' });
+    this.footerEl = contentEl.createDiv({ cls: 'r2p-buttons' });
+    this.btn = this.footerEl.createEl('button', { text: '저장하고 분석', cls: 'mod-cta' });
     this.btn.addEventListener('click', () => void this.run());
     this.resultEl = contentEl.createDiv({ cls: 'r2p-result' });
   }
@@ -202,10 +218,12 @@ export class PasteAnswerModal extends Modal {
       });
       new Notice('추가 분석으로 저장했습니다.');
       this.resultEl.empty();
-      new AdviceSection(this.resultEl, this.getDeps, this.meetingPath, r.entry.id, r);
+      this.footerEl.addClass('r2p-hidden');
+      new AdviceSection(this.resultEl, this.getDeps, this.meetingPath, r.entry.id, r, this.onOpenSettings);
     } catch (e) {
       this.resultEl.empty();
-      this.resultEl.createDiv({ cls: 'r2p-error', text: `저장 실패: ${errorText(e)}` });
+      this.resultEl.createEl('h5', { text: '저장 실패' });
+      renderError(this.resultEl, e, this.onOpenSettings ? { 'open-settings': this.onOpenSettings } : {});
       this.btn.disabled = false;
       this.textEl.disabled = false;
     }
@@ -229,12 +247,14 @@ export class AskModal extends Modal {
     app: App,
     private readonly getDeps: () => AppDeps,
     private readonly meetingPath: string,
+    private readonly onOpenSettings?: () => void,
   ) {
     super(app);
   }
 
   onOpen(): void {
     const { contentEl } = this;
+    this.modalEl.addClass('r2p-modal');
     const llm = this.getDeps().settings.llm;
     this.titleEl.setText('회의에 대해 질문하기');
     const q = contentEl.createDiv({ cls: 'r2p-field' });
@@ -288,7 +308,8 @@ export class AskModal extends Modal {
       this.showAnswer(a);
     } catch (e) {
       this.resultEl.empty();
-      this.resultEl.createDiv({ cls: 'r2p-error', text: `질문 실패: ${errorText(e)}` });
+      this.resultEl.createEl('h5', { text: '질문 실패' });
+      renderError(this.resultEl, e, this.onOpenSettings ? { 'open-settings': this.onOpenSettings } : {});
     } finally {
       this.btn.disabled = false;
     }
@@ -311,11 +332,12 @@ export class AskModal extends Modal {
         (r) => {
           adviceEl.empty();
           new Notice('추가 분석으로 저장했습니다.');
-          new AdviceSection(adviceEl, this.getDeps, this.meetingPath, r.entry.id, r);
+          new AdviceSection(adviceEl, this.getDeps, this.meetingPath, r.entry.id, r, this.onOpenSettings);
         },
         (e) => {
           adviceEl.empty();
-          adviceEl.createDiv({ cls: 'r2p-error', text: `저장 실패: ${errorText(e)}` });
+          adviceEl.createEl('h5', { text: '저장 실패' });
+          renderError(adviceEl, e, this.onOpenSettings ? { 'open-settings': this.onOpenSettings } : {});
           attach.disabled = false;
         },
       );
@@ -335,11 +357,13 @@ export class SpeakersModal extends Modal {
     app: App,
     private readonly getDeps: () => AppDeps,
     private readonly meetingPath: string,
+    private readonly onOpenSettings?: () => void,
   ) {
     super(app);
   }
 
   onOpen(): void {
+    this.modalEl.addClass('r2p-modal');
     this.titleEl.setText('화자 이름 지정');
     const { contentEl } = this;
     contentEl.createDiv({ text: '불러오는 중…' });
@@ -347,7 +371,7 @@ export class SpeakersModal extends Modal {
       (speakers) => this.render(speakers),
       (e) => {
         contentEl.empty();
-        contentEl.createDiv({ cls: 'r2p-error', text: errorText(e) });
+        renderError(contentEl, e, this.onOpenSettings ? { 'open-settings': this.onOpenSettings } : {});
       },
     );
   }
@@ -359,7 +383,7 @@ export class SpeakersModal extends Modal {
       contentEl.createDiv({ text: '이름을 지정할 화자가 없습니다.' });
       return;
     }
-    contentEl.createDiv({ cls: 'r2p-hint', text: '비워 두면 그대로 둡니다. 전사 노트만 고치며, 정리본은 바뀌지 않습니다.' });
+    contentEl.createDiv({ cls: 'r2p-hint', text: '저장하면 전사 노트와 회의·프로젝트 노트의 화자 표기가 함께 바뀝니다. 비워 두면 그대로 둡니다.' });
     for (const sp of speakers) {
       const box = contentEl.createDiv({ cls: 'r2p-speaker' });
       box.createEl('strong', { text: `${sp.label} (${sp.utterances}회 발언)` });
@@ -376,11 +400,12 @@ export class SpeakersModal extends Modal {
       void assignSpeakers(this.getDeps(), this.meetingPath, names).then(
         (r) => {
           const n = Object.keys(r.renamed).length;
-          new Notice(n === 0 ? '변경할 이름이 없습니다.' : `화자 ${n}명의 이름을 바꿨습니다.${r.peopleCreated.length ? ` 인물 노트 ${r.peopleCreated.length}개 생성` : ''}`);
+          const base = n === 0 ? '변경할 이름이 없습니다.' : `화자 ${n}명의 이름을 바꿨습니다.${r.peopleCreated.length ? ` 인물 노트 ${r.peopleCreated.length}개 생성` : ''}`;
+          new Notice(r.warnings.length > 0 ? `${base} ${r.warnings.join(' ')}` : base, r.warnings.length > 0 ? 10000 : undefined);
           this.close();
         },
         (e) => {
-          new Notice(`저장 실패: ${errorText(e)}`);
+          noticeError('저장 실패', e);
           save.disabled = false;
         },
       );
@@ -398,11 +423,13 @@ export class CopyPartModal extends Modal {
     app: App,
     private readonly getDeps: () => AppDeps,
     private readonly meetingPath: string,
+    private readonly onOpenSettings?: () => void,
   ) {
     super(app);
   }
 
   onOpen(): void {
+    this.modalEl.addClass('r2p-modal');
     this.titleEl.setText('전사 일부 복사');
     const { contentEl } = this;
     contentEl.createDiv({ text: '불러오는 중…' });
@@ -410,7 +437,7 @@ export class CopyPartModal extends Modal {
       ({ transcript }) => this.render(transcript ? listSpeakers(transcript).map((s) => s.label) : []),
       (e) => {
         contentEl.empty();
-        contentEl.createDiv({ cls: 'r2p-error', text: errorText(e) });
+        renderError(contentEl, e, this.onOpenSettings ? { 'open-settings': this.onOpenSettings } : {});
       },
     );
   }
@@ -470,7 +497,7 @@ export class CopyPartModal extends Modal {
           else btn.disabled = false;
         },
         (e) => {
-          new Notice(`복사 실패: ${errorText(e)}`);
+          noticeError('복사 실패', e);
           btn.disabled = false;
         },
       );

@@ -1,5 +1,7 @@
 import { App, Notice, TFile } from 'obsidian';
-import { meetingNotePath, normalizeRoot, parseHms } from '../vault';
+import { parseHms } from '../vault';
+import { friendlyError, type ErrorAction, type FriendlyError } from './logic/errors';
+import { meetingPathFor } from './logic/meetingPath';
 import type { R2PSettings } from '../types';
 
 export async function readClipboard(): Promise<string | null> {
@@ -30,25 +32,7 @@ export async function openNote(app: App, path: string): Promise<void> {
 
 /** Path of the meeting note for the active file (a meeting note itself, or its transcript note); null otherwise. */
 export function activeMeetingPath(app: App, settings: R2PSettings): string | null {
-  const f = app.workspace.getActiveFile();
-  if (!f || f.extension !== 'md') return null;
-  const root = normalizeRoot(settings.rootFolder);
-  const prefix = root === '' ? '' : `${root}/`;
-  if (f.path.startsWith(`${prefix}Meetings/`)) return f.path;
-  if (f.path.startsWith(`${prefix}Transcripts/`) && f.basename.endsWith(' (transcript)')) {
-    try {
-      return meetingNotePath(root, f.basename.slice(0, -' (transcript)'.length));
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
-export function requireMeeting(app: App, settings: R2PSettings): string | null {
-  const p = activeMeetingPath(app, settings);
-  if (!p) new Notice('R2P 회의 노트(또는 전사 노트)를 연 상태에서 실행해 주세요.');
-  return p;
+  return meetingPathFor(app.workspace.getActiveFile()?.path ?? '', settings.rootFolder);
 }
 
 export function localDateTimeInputValue(d: Date): string {
@@ -76,14 +60,54 @@ export function parseTimeInput(text: string): number | null {
 }
 
 export function errorText(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
+  return friendlyError(e).message;
 }
 
-export function missingKey(settings: R2PSettings, which: 'transcribe' | 'llm'): boolean {
-  const cfg = which === 'transcribe' ? settings.transcribe : settings.llm;
-  if (cfg.apiKey.trim() === '' || cfg.baseUrl.trim() === '') {
-    new Notice(`설정에서 ${which === 'transcribe' ? '전사' : 'LLM'} 엔드포인트와 API 키를 입력해 주세요.`);
-    return true;
+function isFriendly(e: unknown): e is FriendlyError {
+  if (!e || typeof e !== 'object') return false;
+  const o = e as Record<string, unknown>;
+  return typeof o.message === 'string' && typeof o.next === 'string' && typeof o.action === 'string' && typeof o.detail === 'string' && !(e instanceof Error);
+}
+
+const ACTION_LABELS: Record<ErrorAction, string> = {
+  'open-settings': '설정 열기',
+  retry: '다시 시도',
+  'pick-file': '다른 파일 고르기',
+  none: '',
+};
+
+/** Error block: message, next step, optional action button, collapsed detail. */
+export function renderError(el: HTMLElement, e: unknown | FriendlyError, handlers: Partial<Record<ErrorAction, () => void>> = {}): void {
+  const f = isFriendly(e) ? e : friendlyError(e);
+  const box = el.createDiv({ cls: 'r2p-errorbox' });
+  box.createDiv({ cls: 'r2p-errorbox-msg', text: f.message });
+  if (f.next) box.createDiv({ cls: 'r2p-errorbox-next', text: f.next });
+  const handler = handlers[f.action];
+  if (handler && f.action !== 'none') {
+    const actions = box.createDiv({ cls: 'r2p-errorbox-actions' });
+    const btn = actions.createEl('button', { text: ACTION_LABELS[f.action], cls: 'mod-cta' });
+    btn.addEventListener('click', handler);
   }
-  return false;
+  if (f.detail) {
+    const d = box.createEl('details', { cls: 'r2p-details' });
+    d.createEl('summary', { text: '자세히' });
+    d.createEl('pre', { text: f.detail });
+  }
+}
+
+export function noticeError(prefix: string, e: unknown): void {
+  const f = friendlyError(e);
+  new Notice(`${prefix}: ${f.message}${f.next ? ` ${f.next}` : ''}`, 8000);
+}
+
+export function noticeWithAction(text: string, button: string, onClick: () => void, timeoutMs = 8000): Notice {
+  const frag = document.createDocumentFragment();
+  frag.createSpan({ text });
+  const btn = frag.createEl('button', { text: button, cls: 'r2p-notice-btn' });
+  const notice = new Notice(frag, timeoutMs);
+  btn.addEventListener('click', () => {
+    onClick();
+    notice.hide();
+  });
+  return notice;
 }
