@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Node end-to-end runner for src/pipeline/transcribeRecording: m4a -> segments -> gateway -> transcript.
 // Usage:
-//   node scripts/e2e-transcribe.mjs <audio.m4a> <outDir> [--max-seconds 900] [--max-bytes 15000000] [--overlap 8]
+//   node scripts/e2e-transcribe.mjs <audio.m4a> <outDir> [--max-seconds 900] [--max-bytes 15000000] [--overlap 8] [--max-tokens n] [--timeout-ms n]
 //        [--model m] [--glossary a,b] [--attendees x,y] [--allow-gaps] [--fail-segment N] [--restart] [--redo i,j]
+//   --roster-notes, --identity-rule <strict|preferNew>, --temperature <x>, --tail-count <n>   prompt/continuity experiment options (defaults = app defaults).
 // Reads ANTHROPIC_BASE_URL / ANTHROPIC_API_KEY from the repo's .env (which wins over the ambient environment; the key is never printed).
 // Resumable: job state lives in <outDir>/job, so rerunning with the same settings only requests pending/failed segments.
 //   --fail-segment N  makes segment N fail in this run (to test resume); rerun without it.
@@ -104,13 +105,28 @@ function fsJobIO() {
   };
 }
 
+/** Raw audio bytes in a chat request, and its approximate JSON body size (audio goes out as base64: +33%). */
+function audioBytesOf(req) {
+  let n = 0;
+  for (const m of req.messages) if (Array.isArray(m.content)) for (const p of m.content) if (p.type === 'audio') n += p.bytes.length;
+  return n;
+}
+function bodyBytesOf(req) {
+  let n = 300; // JSON envelope, model, params
+  for (const m of req.messages) {
+    if (typeof m.content === 'string') n += Buffer.byteLength(m.content);
+    else for (const p of m.content) n += p.type === 'audio' ? Math.ceil(p.bytes.length / 3) * 4 + 60 : Buffer.byteLength(p.text ?? '') + 40;
+  }
+  return n;
+}
+
 function parseArgs(argv) {
   const pos = [];
   const o = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith('--')) pos.push(a);
-    else if (['allow-gaps', 'restart'].includes(a.slice(2))) o[a.slice(2)] = true;
+    else if (['allow-gaps', 'restart', 'roster-notes'].includes(a.slice(2))) o[a.slice(2)] = true;
     else o[a.slice(2)] = argv[++i];
   }
   return { pos, o };
@@ -149,11 +165,26 @@ async function main() {
   const failSeg = o['fail-segment'] !== undefined ? Number(o['fail-segment']) : null;
   let current = -1;
   const requested = [];
+  const reqLog = []; // per-request size / latency / token usage (no content), written to <outDir>/requests.json
   const llm = {
     async chat(req) {
       requested.push(current);
       if (failSeg !== null && current === failSeg) throw new Error(`simulated failure of segment ${current}`);
-      return realLlm.chat(req);
+      if (o['max-tokens'] && req.maxTokens === undefined) req.maxTokens = Number(o['max-tokens']);
+      if (o['timeout-ms'] && req.timeoutMs === undefined) req.timeoutMs = Number(o['timeout-ms']);
+      const t = Date.now();
+      const rec = { segment: current, audioBytes: audioBytesOf(req), bodyBytes: bodyBytesOf(req), startedAtSec: (t - t0) / 1000 };
+      reqLog.push(rec);
+      try {
+        const r = await realLlm.chat(req);
+        Object.assign(rec, { ok: true, sec: (Date.now() - t) / 1000, usage: r.usage ?? null, textChars: r.text.length });
+        return r;
+      } catch (e) {
+        Object.assign(rec, { ok: false, sec: (Date.now() - t) / 1000, error: String(e?.message ?? e).slice(0, 200), status: e?.status ?? null });
+        throw e;
+      } finally {
+        fs.writeFileSync(path.join(outDir, 'requests.json'), JSON.stringify(reqLog, null, 1), 'utf8');
+      }
     },
   };
   const jobs = new mods.JobStore(fsJobIO(), path.join(outDir, 'job'));
@@ -175,16 +206,20 @@ async function main() {
       console.log(`segment ${i} marked for redo`);
     }
   }
+  const t0 = Date.now();
   const stat = fs.statSync(audioPath);
   const source = { blob: new FileBlob(audioPath), name: path.basename(audioPath), lastModified: stat.mtimeMs };
 
-  const t0 = Date.now();
   let tSeg = t0;
   const result = await mods.transcribeRecording({ llm, jobs, settings }, source, {
     model,
     glossary: list(o.glossary),
     attendees: list(o.attendees),
     allowGaps: !!o['allow-gaps'],
+    rosterNotes: !!o['roster-notes'],
+    identityRule: o['identity-rule'],
+    temperature: o.temperature !== undefined ? Number(o.temperature) : undefined,
+    tailCount: o['tail-count'] !== undefined ? Number(o['tail-count']) : undefined,
     onPlanMismatch: async () => (o.restart ? 'restart' : 'abort'),
     onProgress: (p) => {
       if (p.stage === 'transcribe') {

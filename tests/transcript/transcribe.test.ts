@@ -111,3 +111,94 @@ describe('continuityFrom', () => {
     expect(c.speakers).toEqual(['화자4']);
   });
 });
+
+describe('roster notes and identity rule', () => {
+  const mk = (index: number, utterances: { startSec: number; speaker: string; text: string }[], roster: string[] = []) => ({
+    index,
+    model: 'm',
+    rawText: '',
+    utterances,
+    roster,
+  });
+  const long1 = '가'.repeat(30);
+  const long2 = '나'.repeat(100);
+  const long3 = '다'.repeat(20);
+
+  it('accumulates chars and samples, keeps samples of silent speakers, converts to global time', () => {
+    const a = continuityFrom(
+      mk(0, [
+        { startSec: 5, speaker: '화자1', text: long1 },
+        { startSec: 40, speaker: '화자1', text: long2 },
+        { startSec: 50, speaker: '화자1', text: long3 },
+        { startSec: 60, speaker: '화자2', text: '짧음' },
+      ]),
+      undefined,
+      6,
+      0,
+    );
+    const n1 = a.notes!.find((n) => n.label === '화자1')!;
+    expect(n1.chars).toBe(150);
+    expect(n1.lastHeardSec).toBe(50);
+    expect(n1.samples).toEqual(['나'.repeat(80) + '…', long1]);
+    expect(a.notes!.find((n) => n.label === '화자2')!.samples).toEqual([]);
+
+    const b = continuityFrom(mk(1, [{ startSec: 10, speaker: '화자2', text: '이것은 충분히 긴 문장입니다 정말로' }]), a, 6, 292);
+    const m1 = b.notes!.find((n) => n.label === '화자1')!;
+    expect(m1).toEqual(n1); // silent speaker unchanged
+    const m2 = b.notes!.find((n) => n.label === '화자2')!;
+    expect(m2.chars).toBe(2 + '이것은 충분히 긴 문장입니다 정말로'.length);
+    expect(m2.lastHeardSec).toBe(302);
+    expect(m2.samples).toEqual(['이것은 충분히 긴 문장입니다 정말로']);
+  });
+
+  it('renders one line per speaker with notes and the next unused label', async () => {
+    const { llm, reqs } = fakeLlm('[00:00] 화자1: x');
+    const previous = {
+      tailUtterances: [],
+      speakers: ['화자1 — 진행자', '화자3'],
+      notes: [{ label: '화자1', chars: 120, lastHeardSec: 75, samples: ['첫 샘플', '둘째 샘플'] }],
+    };
+    await transcribeSegment(llm, segment(1, 3), { model: 'm', language: 'ko', previous, rosterNotes: true, identityRule: 'preferNew' });
+    const p = promptOf(reqs[0]);
+    expect(p).toContain('- 화자1 — 진행자 (about 120 chars so far, last heard at 01:15 of the meeting, sample lines: "첫 샘플" / "둘째 샘플")');
+    expect(p.split('\n').filter((l) => l.startsWith('- 화자3'))).toEqual(['- 화자3']);
+    expect(p).toContain('The next unused label is 화자4.');
+    expect(p).toContain('when in doubt use a new label');
+    expect(p).not.toContain('Never renumber existing speakers');
+  });
+
+  it('default prompt with previous is unchanged (no notes, strict rule)', async () => {
+    const { llm, reqs } = fakeLlm('[00:00] 화자1: x');
+    const previous = {
+      tailUtterances: [{ startSec: 90, speaker: '화자2', text: '마지막' }],
+      speakers: ['화자1 — 진행자', '화자2'],
+      notes: [{ label: '화자1', chars: 120, lastHeardSec: 75, samples: ['샘플'] }],
+    };
+    await transcribeSegment(llm, segment(1, 3), { model: 'm', language: 'ko', previous });
+    const expected = [
+      'Transcribe this Korean meeting audio verbatim in Korean, with speaker diarization.',
+      '',
+      'Output format, one speaker turn per line:',
+      '[mm:ss] 화자N: text',
+      '- mm:ss is the time the turn starts, counted from the very beginning of THIS audio clip ([00:00] is the first second of the clip).',
+      '- Start a new line whenever the speaker changes. Inside a long monologue start a new line with a fresh timestamp about every 30 seconds.',
+      '- Label speakers 화자1, 화자2, ... in order of first appearance. One label per distinct voice.',
+      '- Keep English words and product names as spoken. Do not translate, summarize, omit or invent anything.',
+      '- Output only the transcript lines (no commentary, no markdown).',
+      '',
+      'This clip is the continuation of a longer meeting. Its first 3 seconds repeat the end of the previous part: transcribe them too, they are there so you can recognise the voices that were speaking at that point.',
+      'Speakers identified so far (voice/role notes in parentheses are only to help you recognise them):',
+      '- 화자1 — 진행자',
+      '- 화자2',
+      'The last lines of the previous part (the speech at the very end of these lines is what you hear in the first seconds of this clip):',
+      '화자2: 마지막',
+      'Speaker rules: the same voice must keep the same label as in the list above. Never renumber existing speakers. Only when you hear a voice that matches none of the listed speakers, give it the next unused number. Never reuse a number for a different voice.',
+      '',
+      'For any other word or name you cannot identify with confidence, write it the way it sounds. Never swap it for a different, better-known word that you merely guess was meant, and never invent a name.',
+      '',
+      'After the last transcript line, add a line containing only ===ROSTER=== and then one line for every speaker heard so far in the whole meeting (including the ones listed above):',
+      '화자N — a short description (role, voice, what they talked about)',
+    ].join('\n');
+    expect(promptOf(reqs[0])).toBe(expected);
+  });
+});

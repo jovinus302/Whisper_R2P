@@ -1,5 +1,6 @@
 import { inspectAudio, planSegments, readSegment, releaseAudio } from '../audio';
 import { continuityFrom, stitchTranscript, transcribeSegment } from '../transcript';
+import type { PreviousHints } from '../transcript';
 import { pendingSegments, planMatches } from '../jobs/store';
 import type { JobState, JobStore } from '../jobs/store';
 import type { AudioInfo, AudioSource, LlmClient, R2PSettings, SegmentPlan, SegmentTranscript, Transcript, Utterance } from '../types';
@@ -41,6 +42,10 @@ export interface TranscribeRecordingOptions {
   tailCount?: number;
   temperature?: number;
   timeoutMs?: number;
+  /** Per-speaker notes and next unused label in the continuation prompt (default false). */
+  rosterNotes?: boolean;
+  /** Speaker-rule wording for continuation segments (default 'strict'). */
+  identityRule?: 'strict' | 'preferNew';
 }
 
 export interface FailedSegment {
@@ -54,7 +59,7 @@ export type TranscribeRecordingResult =
   | { status: 'cancelled'; info: AudioInfo; job: JobState }
   | { status: 'aborted'; info: AudioInfo };
 
-type Previous = { tailUtterances: Utterance[]; speakers: string[] };
+type Previous = PreviousHints;
 
 function errMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -107,7 +112,7 @@ export async function transcribeRecording(
       if (!state) continue;
       if (!todo.has(item.index)) {
         if (state.result) {
-          hint = continuityFrom(state.result, hint, tailCount);
+          hint = continuityFrom(state.result, hint, tailCount, item.startSec - item.leadOverlapSec);
           contiguous = true;
         }
         continue;
@@ -117,7 +122,7 @@ export async function transcribeRecording(
 
       // A missing previous segment means its tail is not adjacent audio: keep the roster, drop the tail.
       const previous: Previous | undefined = hint
-        ? { speakers: hint.speakers, tailUtterances: contiguous ? hint.tailUtterances : [] }
+        ? { speakers: hint.speakers, notes: hint.notes, tailUtterances: contiguous ? hint.tailUtterances : [] }
         : undefined;
       try {
         const segment = await readSegment(source, info, item);
@@ -127,11 +132,13 @@ export async function transcribeRecording(
           glossary: opts.glossary,
           attendees: opts.attendees,
           previous,
+          rosterNotes: opts.rosterNotes,
+          identityRule: opts.identityRule,
           temperature: opts.temperature,
           timeoutMs: opts.timeoutMs,
         });
         await jobs.saveSegmentResult(job, result);
-        hint = continuityFrom(result, hint, tailCount);
+        hint = continuityFrom(result, hint, tailCount, item.startSec - item.leadOverlapSec);
         contiguous = true;
       } catch (e) {
         await jobs.markFailed(job, item.index, errMessage(e));

@@ -12,11 +12,32 @@ export interface TranscribeHints {
   language: string;
   glossary?: string[];
   attendees?: string[];
-  previous?: { tailUtterances: Utterance[]; speakers: string[] };
+  previous?: PreviousHints;
+  /** Render per-speaker notes (size, last heard, sample lines) and the next unused label in the prompt. Default false. */
+  rosterNotes?: boolean;
+  /** Wording of the speaker rules when `previous` is given: 'strict' (default, keep listed labels) or 'preferNew' (new label when unsure). */
+  identityRule?: 'strict' | 'preferNew';
   /** Optional extras (not part of the minimal contract). */
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
+}
+
+/** Per-speaker bookkeeping accumulated over earlier segments (see `continuityFrom`). */
+export interface SpeakerNote {
+  label: string;
+  /** Characters spoken so far. */
+  chars: number;
+  /** Meeting time (global seconds) of the last utterance heard. */
+  lastHeardSec: number;
+  /** Up to two long utterances, cut for the prompt. */
+  samples: string[];
+}
+
+export interface PreviousHints {
+  tailUtterances: Utterance[];
+  speakers: string[];
+  notes?: SpeakerNote[];
 }
 
 /** SegmentTranscript plus the bookkeeping the pipeline needs for the next segment (structurally a SegmentTranscript). */
@@ -46,6 +67,44 @@ function cleanTerms(xs: string[] | undefined): string[] {
   return out;
 }
 
+const STRICT_RULE =
+  'Speaker rules: the same voice must keep the same label as in the list above. Never renumber existing speakers. ' +
+  'Only when you hear a voice that matches none of the listed speakers, give it the next unused number. ' +
+  'Never reuse a number for a different voice.';
+
+const PREFER_NEW_RULE =
+  'Speaker rules: you cannot hear the earlier parts of the meeting; you know the listed speakers only from the notes and sample lines above and from the repeated first seconds of this clip. ' +
+  'Keep a listed label for a voice only when there is evidence it is the same person: it is the voice speaking in the repeated first seconds under that label, or the person clearly continues their own earlier role ' +
+  '(they are addressed with the same name or title, continue the topic they presented, or answer what they were asked). ' +
+  'A voice that is not clearly one of the listed speakers is a new speaker: give it the next unused label. ' +
+  'Never give a new voice the label of a listed speaker just because that speaker is silent in this clip. ' +
+  'An extra label can be merged by the user later, a wrongly shared label cannot be undone, so when in doubt use a new label. ' +
+  'Within this clip keep exactly one label per voice.';
+
+const mmss = (sec: number) => {
+  const s = Math.max(0, Math.floor(sec));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+};
+
+function noteSuffix(n: SpeakerNote | undefined): string {
+  if (!n) return '';
+  const parts = [`about ${n.chars} chars so far`, `last heard at ${mmss(n.lastHeardSec)} of the meeting`];
+  if (n.samples.length > 0) parts.push(`sample lines: ${n.samples.map((x) => `"${x}"`).join(' / ')}`);
+  return ` (${parts.join(', ')})`;
+}
+
+/** Highest label number seen in the roster or notes, plus one. */
+function nextLabelNumber(prev: PreviousHints): number {
+  const num = (label: string) => {
+    const n = labelNum(label);
+    return n === Number.MAX_SAFE_INTEGER ? 0 : n;
+  };
+  let max = 0;
+  for (const s of prev.speakers) max = Math.max(max, num(labelOf(s)));
+  for (const n of prev.notes ?? []) max = Math.max(max, num(n.label));
+  return max + 1;
+}
+
 /** Builds the transcription prompt. Exported for tests and for the evaluation script. */
 export function buildTranscriptionPrompt(hints: Omit<TranscribeHints, 'model'>, leadOverlapSec: number): string {
   const lang = LANGUAGE_NAMES[hints.language] ?? hints.language;
@@ -73,17 +132,15 @@ export function buildTranscriptionPrompt(hints: Omit<TranscribeHints, 'model'>, 
     }
     if (prev.speakers.length > 0) {
       L.push('Speakers identified so far (voice/role notes in parentheses are only to help you recognise them):');
-      for (const s of prev.speakers) L.push(`- ${s}`);
+      const notes = hints.rosterNotes ? new Map((prev.notes ?? []).map((n) => [n.label, n])) : undefined;
+      for (const s of prev.speakers) L.push(`- ${s}${notes ? noteSuffix(notes.get(labelOf(s))) : ''}`);
+      if (notes) L.push(`The next unused label is 화자${nextLabelNumber(prev)}.`);
     }
     if (prev.tailUtterances.length > 0) {
       L.push('The last lines of the previous part (the speech at the very end of these lines is what you hear in the first seconds of this clip):');
       for (const u of prev.tailUtterances) L.push(`${u.speaker ?? '화자?'}: ${u.text}`);
     }
-    L.push(
-      'Speaker rules: the same voice must keep the same label as in the list above. Never renumber existing speakers. ' +
-        'Only when you hear a voice that matches none of the listed speakers, give it the next unused number. ' +
-        'Never reuse a number for a different voice.',
-    );
+    L.push(hints.identityRule === 'preferNew' ? PREFER_NEW_RULE : STRICT_RULE);
   }
 
   const attendees = cleanTerms(hints.attendees);
@@ -155,17 +212,39 @@ const labelOf = (line: string) => line.match(/^(\S+?)(?:\s*[—–-]|$)/)?.[1] ?
 /**
  * Builds `hints.previous` for the next segment from the segment just transcribed. The roster accumulates: labels
  * from `prior` that the model did not repeat are kept, labels used in utterances but missing from the roster are added.
+ * `notes` accumulate per label (chars, last heard in meeting time, two long samples); `offsetSec` is the meeting time of
+ * the first second of `prev`'s audio.
  */
 export function continuityFrom(
   prev: SegmentTranscript & { roster?: string[] },
-  prior?: { speakers: string[] },
+  prior?: { speakers: string[]; notes?: SpeakerNote[] },
   tailCount = 6,
-): { tailUtterances: Utterance[]; speakers: string[] } {
+  offsetSec = 0,
+): PreviousHints {
   const byLabel = new Map<string, string>();
   for (const s of prior?.speakers ?? []) byLabel.set(labelOf(s), s);
   for (const s of prev.roster ?? []) byLabel.set(labelOf(s), s);
   for (const u of prev.utterances) if (u.speaker && !byLabel.has(u.speaker)) byLabel.set(u.speaker, u.speaker);
   const speakers = [...byLabel.entries()].sort((a, b) => labelNum(a[0]) - labelNum(b[0])).map(([, v]) => v);
   const tailUtterances = prev.utterances.slice(-tailCount).map((u) => ({ ...u }));
-  return { tailUtterances, speakers };
+
+  const notes = new Map<string, SpeakerNote>();
+  for (const n of prior?.notes ?? []) notes.set(n.label, { ...n, samples: [...n.samples] });
+  const heard = new Map<string, Utterance[]>();
+  for (const u of prev.utterances) if (u.speaker) heard.set(u.speaker, [...(heard.get(u.speaker) ?? []), u]);
+  for (const [label, us] of heard) {
+    const old = notes.get(label);
+    const long = us
+      .filter((u) => u.text.length >= 15)
+      .sort((a, b) => b.text.length - a.text.length)
+      .slice(0, 2)
+      .map((u) => (u.text.length > 80 ? u.text.slice(0, 80) + '…' : u.text));
+    notes.set(label, {
+      label,
+      chars: (old?.chars ?? 0) + us.reduce((n, u) => n + u.text.length, 0),
+      lastHeardSec: offsetSec + Math.max(...us.map((u) => u.startSec)),
+      samples: long.length > 0 ? long : (old?.samples ?? []),
+    });
+  }
+  return { tailUtterances, speakers, notes: [...notes.values()].sort((a, b) => labelNum(a.label) - labelNum(b.label)) };
 }
