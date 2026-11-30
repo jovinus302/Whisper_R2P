@@ -123,6 +123,7 @@ export function rawChange(over: Partial<AdviceChangeJson>): AdviceChangeJson {
     due: null,
     action_id: null,
     new_state: null,
+    corrections: null,
     ...over,
   };
 }

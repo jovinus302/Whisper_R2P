@@ -61,7 +61,7 @@ import {
   versionedTranscriptNoteName,
   withCollisionSuffix,
 } from './paths';
-import { normalizeSummary, renderCanonicalBody } from './summaryMarkdown';
+import { normalizeSummary, parseCanonicalBody, renderCanonicalBody } from './summaryMarkdown';
 import { parseTranscriptNote, renderTranscriptNote, sameTranscript } from './transcriptNote';
 import { compactDate, localDate, localDateTime } from './time';
 import { parseFrontmatter, patchFrontmatter } from './yaml';
@@ -602,4 +602,81 @@ export async function promoteAnalysisToCanonical(
   const next = patchFrontmatter(replaced.text, [['summary_model', model]]);
   await commitMeetingNote(vault, meetingPath, next, text);
   return { meetingPath, historyId: replaced.historyId, written: [meetingPath] };
+}
+
+// ---------------------------------------------------------------- targeted canonical correction
+
+export interface CorrectionOutcome {
+  markdown: string;
+  /** Occurrences replaced per input correction (same order); 0 = fragment not found. */
+  counts: number[];
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Whitespace-tolerant matcher for a fragment copied from the summary (a whitespace run matches any whitespace run). */
+function fragmentRegex(find: string): RegExp | null {
+  const parts = find.trim().split(/\s+/).filter((p) => p !== '');
+  if (parts.length === 0) return null;
+  return new RegExp(parts.map(escapeRegExp).join('\\s+'), 'g');
+}
+
+const BLOCK_ID_MARK = /\^[\w-]+/;
+
+/**
+ * Pure: replaces every occurrence of each `find` with `replace` in the canonical markdown, in order.
+ * Block ids ("^a-...") are never altered: a correction that mentions one is counted as not found.
+ */
+export function applyCorrectionsToMarkdown(
+  markdown: string,
+  corrections: { find: string; replace: string }[],
+): CorrectionOutcome {
+  let out = markdown;
+  const counts: number[] = [];
+  for (const c of corrections) {
+    const re = fragmentRegex(c.find);
+    let n = 0;
+    if (re && !BLOCK_ID_MARK.test(c.find) && !BLOCK_ID_MARK.test(c.replace)) {
+      out = out.replace(re, () => {
+        n++;
+        return c.replace;
+      });
+    }
+    counts.push(n);
+  }
+  return { markdown: out, counts };
+}
+
+/**
+ * Writes a corrected canonical summary (targeted find/replace on the current one). The previous canonical goes to
+ * the history block (reason 'correct'); everything outside the canonical and history blocks is untouched.
+ * Throws InvalidInputError when the canonical is absent/placeholder, a fragment is not found, or nothing changes.
+ */
+export async function correctCanonicalSummary(
+  vault: VaultAdapter,
+  meetingPath: string,
+  corrections: { find: string; replace: string }[],
+  now: Date,
+): Promise<{ meetingPath: string; historyId: string | null; replacedCount: number; written: string[] }> {
+  const text = await readText(vault, meetingPath);
+  const doc = parseMeetingNote(meetingPath, text);
+  assertCanonicalParseable(meetingPath, text, doc);
+  const canon = doc.canonical;
+  if (!isSubstantive(canon)) throw new InvalidInputError(`정리본이 없거나 자리표시자라 수정할 수 없음: ${meetingPath}`);
+  if (corrections.length === 0) throw new InvalidInputError('수정할 내용이 없음');
+  const r = applyCorrectionsToMarkdown(canon.markdown, corrections);
+  const missing = corrections.filter((_, i) => r.counts[i] === 0).map((c) => `"${c.find}"`);
+  if (missing.length > 0) throw new InvalidInputError(`정리본에서 찾지 못한 문구: ${missing.join(', ')}`);
+  if (r.markdown === canon.markdown) throw new InvalidInputError('수정 결과가 현재 정리본과 같음');
+  const record: CanonicalRecord = {
+    origin: canon.origin,
+    format: canon.format,
+    markdown: r.markdown,
+    summary: canon.format === 'structured' ? parseCanonicalBody(r.markdown) : null,
+  };
+  const replaced = replaceCanonicalInText(text, canon, record, 'correct', now);
+  await commitMeetingNote(vault, meetingPath, replaced.text, text);
+  return { meetingPath, historyId: replaced.historyId, replacedCount: r.counts.reduce((a, b) => a + b, 0), written: [meetingPath] };
 }

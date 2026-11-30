@@ -6,6 +6,7 @@ import type { Transcript } from '../types';
 import type {
   ActionItem,
   Advice,
+  CanonicalRecord,
   ChangeKind,
   ContextUpdate,
   DroppedChange,
@@ -15,6 +16,8 @@ import type {
 } from '../vault';
 import {
   CHANGE_KIND_LABELS,
+  applyCorrectionsToMarkdown,
+  stripObsidian,
   cleanPersonName,
   firstTextLine,
   compactDate,
@@ -37,6 +40,8 @@ export interface AdviceChangeJson {
   due: string | null;
   action_id: string | null;
   new_state: string | null;
+  /** correct_summary only: targeted find/replace pairs against the canonical summary. */
+  corrections?: { find: string; replace: string }[] | null;
 }
 
 const PREVIEW_CHARS = 40;
@@ -92,6 +97,11 @@ export function labelForChange(c: Omit<ProposedChange, 'label'>): string {
     case 'update_state':
       detail = preview(firstTextLine(str('newState')));
       break;
+    case 'correct_summary': {
+      const cs = Array.isArray(x.corrections) ? (x.corrections as { find: string; replace: string }[]) : [];
+      detail = cs.length > 0 ? `${preview(cs[0].find)} → ${preview(cs[0].replace)}${cs.length > 1 ? ` 외 ${cs.length - 1}건` : ''}` : '';
+      break;
+    }
     case 'promote_to_canonical':
       detail = str('analysisId');
       break;
@@ -110,7 +120,8 @@ function nonEmpty(s: string | null | undefined): string | null {
 
 /** Compact one-line description of what a raw model entry proposed (for dropped-change messages). */
 function rawSummary(r: AdviceChangeJson): string {
-  const pick = [r.text, r.task, r.new_state, r.action_id].find((v) => typeof v === 'string' && v.trim() !== '');
+  const first = Array.isArray(r.corrections) && r.corrections[0] ? r.corrections[0].find : null;
+  const pick = [r.text, r.task, r.new_state, r.action_id, first].find((v) => typeof v === 'string' && v.trim() !== '');
   return typeof pick === 'string' ? preview(pick) : '';
 }
 
@@ -151,7 +162,14 @@ function findOpenAction(
 
 export function mapAdviceChanges(
   raw: AdviceChangeJson[],
-  ctx: { revision: number; analysisId: string; project: ProjectContext | null; transcript: Transcript | null },
+  ctx: {
+    revision: number;
+    analysisId: string;
+    project: ProjectContext | null;
+    transcript: Transcript | null;
+    /** Current canonical summary of the meeting (needed to validate correct_summary). */
+    canonical?: CanonicalRecord | null;
+  },
 ): { changes: ProposedChange[]; dropped: DroppedChange[]; warnings: string[] } {
   const changes: ProposedChange[] = [];
   const dropped: DroppedChange[] = [];
@@ -164,6 +182,7 @@ export function mapAdviceChanges(
   let seenState = false;
   let seenPromote = false;
   let seenKeep = false;
+  let seenCorrect = false;
 
   const drop = (r: AdviceChangeJson, reason: string): void => {
     dropped.push({ kind: String(r.kind), reason, raw: r });
@@ -301,6 +320,65 @@ export function mapAdviceChanges(
         if (seenPromote) continue; // a repeated promote is the same proposal, not a rejected one
         seenPromote = true;
         change = { ...base, kind: 'promote_to_canonical', analysisId: ctx.analysisId } as Omit<ProposedChange, 'label'>;
+        break;
+      }
+      case 'correct_summary': {
+        const canon = ctx.canonical ?? null;
+        if (!canon || canon.origin.kind === 'placeholder' || canon.markdown.trim() === '') {
+          drop(r, '기준 정리본이 없거나 자리표시자라 수정할 수 없음');
+          continue;
+        }
+        if (seenCorrect) {
+          drop(r, '정리본 수정은 한 번에 하나만 허용 (수정 항목은 corrections 하나에 모아야 함)');
+          continue;
+        }
+        const list = (Array.isArray(r.corrections) ? r.corrections : []).filter(
+          (c) => c && typeof c.find === 'string' && typeof c.replace === 'string',
+        );
+        if (list.length === 0) {
+          drop(r, '수정 항목(corrections)이 비어 있음');
+          continue;
+        }
+        const strippedCanon = normalizeForCompare(stripObsidian(canon.markdown));
+        let bad: string | null = null;
+        let working = canon.markdown;
+        const done: { find: string; replace: string; occurrences: number }[] = [];
+        for (const c of list) {
+          const find = c.find.trim();
+          const replace = c.replace.trim();
+          if (find === '') {
+            bad = '수정할 원문(find)이 비어 있음';
+            break;
+          }
+          if (find.replace(/\s+/g, ' ') === replace.replace(/\s+/g, ' ')) {
+            bad = `"${preview(find)}": find와 replace가 같아 바뀌는 것이 없음`;
+            break;
+          }
+          const out = applyCorrectionsToMarkdown(working, [{ find, replace }]);
+          if (out.counts[0] === 0) {
+            const inStripped = normalizeForCompare(find) !== '' && strippedCanon.includes(normalizeForCompare(find));
+            bad = inStripped
+              ? `"${preview(find)}": 서식(링크·굵게·블록 id)에 걸쳐 있어 정리본 원문에서 그대로 찾을 수 없음 — 서식이 없는 더 짧은 구간을 인용해야 함`
+              : `정리본에서 "${preview(find)}"을(를) 찾지 못함 — 정리본 문구를 그대로 인용해야 함`;
+            break;
+          }
+          working = out.markdown;
+          done.push({ find, replace, occurrences: out.counts[0] });
+        }
+        if (bad !== null) {
+          drop(r, bad);
+          continue;
+        }
+        seenCorrect = true;
+        const multi = done.filter((d) => d.occurrences > 1);
+        const notes = [
+          ...(multi.length > 0
+            ? [`${multi.map((d) => `"${preview(d.find)}" ${d.occurrences}곳`).join(', ')}에 나오므로 모두 바꿈`]
+            : []),
+          '정리본 문구만 수정하며 프로젝트 노트의 결정·액션은 바뀌지 않음(필요하면 별도 제안을 승인)',
+        ];
+        base.rationale = `${base.rationale} (${notes.join('; ')})`.trim();
+        change = { ...base, kind: 'correct_summary', corrections: done } as Omit<ProposedChange, 'label'>;
         break;
       }
       case 'keep_as_analysis': {

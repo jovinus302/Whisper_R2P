@@ -175,7 +175,7 @@ export interface CanonicalRecord {
   summary: MeetingSummary | null;
 }
 
-export type HistoryReason = 'reprocess' | 'promote';
+export type HistoryReason = 'reprocess' | 'promote' | 'correct';
 
 export interface HistoryEntry {
   /** 'h-YYYYMMDD-N', unique within the meeting note. */
@@ -390,6 +390,7 @@ export type ChangeKind =
   | 'update_action'
   | 'update_state'
   | 'promote_to_canonical'
+  | 'correct_summary'
   | 'keep_as_analysis';
 
 export const CHANGE_KIND_LABELS: Record<ChangeKind, string> = {
@@ -399,6 +400,7 @@ export const CHANGE_KIND_LABELS: Record<ChangeKind, string> = {
   update_action: '액션 수정',
   update_state: '현재 상태 갱신',
   promote_to_canonical: '기준 정리본으로 승격',
+  correct_summary: '정리본 수정',
   keep_as_analysis: '추가 분석으로만 보관',
 };
 
@@ -426,7 +428,16 @@ export type ProposedChange =
     })
   | (ChangeBase & { kind: 'update_state'; newState: string; previousState: string })
   | (ChangeBase & { kind: 'promote_to_canonical'; analysisId: string })
+  | (ChangeBase & { kind: 'correct_summary'; corrections: SummaryCorrection[] })
   | (ChangeBase & { kind: 'keep_as_analysis'; analysisId: string });
+
+/** A targeted fix of the canonical summary: `find` is copied from it, `replace` is the corrected wording. */
+export interface SummaryCorrection {
+  find: string;
+  replace: string;
+  /** How many places `find` occurs in the canonical (all are replaced). */
+  occurrences: number;
+}
 
 export interface DroppedChange {
   kind: string;

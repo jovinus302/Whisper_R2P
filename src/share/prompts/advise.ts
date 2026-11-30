@@ -57,6 +57,17 @@ rationale rather than staying silent. Kinds:
   replaced canonical stays in the note history, so promoting is safe and reversible: when such a corrected
   full summary is in front of you, propose promote_to_canonical rather than only describing the fix, and
   additionally record a wrongly logged decision as a "변경:" add_decision.
+- correct_summary (corrections): the pasted text corrects specific facts in <canonical_summary> (a wrong date,
+  number, owner or name, or wording that changes the meaning) but is NOT itself a complete replacement
+  summary (e.g. a short note "출시는 1월 둘째 주가 아니라 셋째 주입니다"). corrections is a list of
+  {find, replace}: find is copied VERBATIM from <canonical_summary>, as short as possible but unique enough
+  to hit the intended place (include a few neighbouring words; avoid markup such as links, bold or ^ids);
+  replace is the corrected wording. Every occurrence of find is replaced. Do not use it for rephrasing or
+  style, and do not use it when the pasted text is a complete corrected summary (then promote_to_canonical).
+  Use ONE correct_summary change for all corrections. It edits only the canonical summary, not the project
+  log or open actions: when the correction also changes a recorded decision, add a separate "변경:"
+  add_decision; for an action also propose update_action. Give the transcript or user sentence as evidence
+  when it concerns what was said.
 - keep_as_analysis: the text is already stored as an additional analysis; use this kind only to say
   explicitly that nothing else should be filed. Do not add it next to other changes.
 Ground every change in the pasted text. Compare <pasted_text> with <canonical_summary>, <decision_log> and
@@ -73,7 +84,7 @@ be copied verbatim from ONE transcript line's text only: do not include the "[hh
 "speaker:" prefix (put the time in timestamp as "hh:mm:ss"), and do not merge several lines into one quote
 (use several evidence items). Unused fields must be null.
 Never use an action_id that is not listed in <open_actions>. If the meeting has no project, propose only
-promote_to_canonical or keep_as_analysis.
+promote_to_canonical, correct_summary or keep_as_analysis.
 
 Revision turns: the user may reply with an instruction (e.g. "그건 결정이 아니라 의견이야", "이 부분만 맥락에
 넣어줘"). Re-evaluate and return the COMPLETE new JSON (prose and full change list), not a diff. Follow the
@@ -123,6 +134,7 @@ export const ADVICE_SCHEMA: JsonSchema = {
           'due',
           'action_id',
           'new_state',
+          'corrections',
         ],
         properties: {
           kind: {
@@ -134,6 +146,7 @@ export const ADVICE_SCHEMA: JsonSchema = {
               'update_action',
               'update_state',
               'promote_to_canonical',
+              'correct_summary',
               'keep_as_analysis',
             ],
           },
@@ -154,6 +167,15 @@ export const ADVICE_SCHEMA: JsonSchema = {
           due: nullableString,
           action_id: nullableString,
           new_state: nullableString,
+          corrections: {
+            type: ['array', 'null'],
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['find', 'replace'],
+              properties: { find: { type: 'string' }, replace: { type: 'string' } },
+            },
+          },
         },
       },
     },

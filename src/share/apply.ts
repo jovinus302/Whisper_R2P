@@ -6,11 +6,13 @@ import type { VaultAdapter } from '../types';
 import type { ActionItem, Advice, ApplyResult, NotesConfig, ProposedChange } from '../vault';
 import {
   ApprovalError,
+  InvalidInputError,
   NoteNotFoundError,
   UNSORTED_PROJECT,
   VaultWriteError,
   normalizeForCompare,
   normalizeRoot,
+  correctCanonicalSummary,
   promoteAnalysisToCanonical,
   readMeetingDoc,
 } from '../vault';
@@ -46,6 +48,7 @@ export async function applyApprovedChanges(
   };
 
   const promote = approved.find((c) => c.kind === 'promote_to_canonical');
+  const correct = approved.find((c) => c.kind === 'correct_summary');
   const keeps = approved.filter((c) => c.kind === 'keep_as_analysis');
   let contextChanges = approved.filter(isContextChange);
 
@@ -62,6 +65,11 @@ export async function applyApprovedChanges(
     if (analysisExists) promoteOk = true;
     else skip(promote, '대상 분석 또는 회의 노트를 찾을 수 없음');
   }
+
+  if (correct && promote) {
+    skip(correct, '기준 정리본으로 승격과 함께 적용할 수 없음 (승격이 정리본 전체를 교체함)');
+  }
+  const correctWanted = correct && !promote ? correct : undefined;
 
   let projectCtx = null as Awaited<ReturnType<typeof readProjectContext>>;
   if (contextChanges.length > 0) {
@@ -113,6 +121,19 @@ export async function applyApprovedChanges(
       appliedIds.add(promote.id);
     } catch (e) {
       fail(e);
+    }
+  }
+
+  if (correctWanted && correctWanted.kind === 'correct_summary') {
+    try {
+      const r = await correctCanonicalSummary(vault, advice.meetingPath, correctWanted.corrections, now);
+      written.push(...r.written);
+      promoted = true;
+      appliedIds.add(correctWanted.id);
+    } catch (e) {
+      if (e instanceof InvalidInputError) skip(correctWanted, e.message);
+      else if (e instanceof NoteNotFoundError) skip(correctWanted, '회의 노트를 찾을 수 없음');
+      else fail(e);
     }
   }
 

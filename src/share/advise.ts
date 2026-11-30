@@ -53,6 +53,7 @@ async function runAdvice(
     analysisId: input.analysis.id,
     project: input.project,
     transcript: input.transcript,
+    canonical: input.meeting.canonical,
   });
   return { json: res.value, rawText: res.rawText, changes: mapped.changes, dropped: mapped.dropped };
 }

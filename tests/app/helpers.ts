@@ -54,6 +54,7 @@ export function adviceChange(over: Record<string, unknown>): Record<string, unkn
     due: null,
     action_id: null,
     new_state: null,
+    corrections: null,
     ...over,
   };
 }

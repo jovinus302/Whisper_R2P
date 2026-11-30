@@ -18,6 +18,7 @@ function change(over: Record<string, unknown>): Record<string, unknown> {
     due: null,
     action_id: null,
     new_state: null,
+    corrections: null,
     ...over,
   };
 }

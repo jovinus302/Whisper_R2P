@@ -133,6 +133,7 @@ export function rawChange(over: Partial<AdviceChangeJson>): AdviceChangeJson {
     due: null,
     action_id: null,
     new_state: null,
+    corrections: null,
     ...over,
   };
 }
@@ -141,7 +142,7 @@ export function rawChange(over: Partial<AdviceChangeJson>): AdviceChangeJson {
 export async function makeAdvice(fx: Fixture, raws: AdviceChangeJson[], revision = 0): Promise<Advice> {
   const doc = await readMeetingDoc(fx.vault, fx.meetingPath);
   const project = fx.project === 'Unsorted' ? null : await readProjectContext(fx.vault, ROOT, fx.project);
-  const { changes, dropped } = mapAdviceChanges(raws, { revision, analysisId: fx.analysisId, project, transcript });
+  const { changes, dropped } = mapAdviceChanges(raws, { revision, analysisId: fx.analysisId, project, transcript, canonical: doc.canonical });
   return {
     id: 'adv-20261130150000',
     revision,

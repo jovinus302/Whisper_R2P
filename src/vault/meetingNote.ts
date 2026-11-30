@@ -148,7 +148,7 @@ export function renderHistoryEntry(entry: HistoryEntry): string {
       previousFormat: entry.previous.format,
     },
     `> [!quote]- 이전 기준 정리본 · ${canonicalOriginLabel(entry.previous.origin)} · ${shortDateTime(entry.replacedAt)} 교체 (${
-      entry.reason === 'promote' ? '승격' : '재정리'
+      entry.reason === 'promote' ? '승격' : entry.reason === 'correct' ? '수정' : '재정리'
     })`,
     [],
     entry.previous.markdown,
@@ -270,7 +270,8 @@ export function parseMeetingNote(path: string, text: string): MeetingDoc {
     const r = parseEntries(hb.content, 0);
     for (const e of r.entries) {
       const m = e.meta as Record<string, unknown>;
-      const reason: HistoryReason | null = m.reason === 'promote' ? 'promote' : m.reason === 'reprocess' ? 'reprocess' : null;
+      const reason: HistoryReason | null =
+        m.reason === 'promote' ? 'promote' : m.reason === 'reprocess' ? 'reprocess' : m.reason === 'correct' ? 'correct' : null;
       if (!isCanonicalOrigin(m.previousOrigin) || (m.previousFormat !== 'structured' && m.previousFormat !== 'markdown') || reason === null || typeof m.replacedAt !== 'string') {
         warnings.push(`history entry ${e.meta.id} has invalid metadata; skipped`);
         continue;
