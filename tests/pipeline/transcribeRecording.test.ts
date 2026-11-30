@@ -195,7 +195,8 @@ describe('transcribeRecording', () => {
     expect(r.status).toBe('partial');
     if (r.status !== 'partial') return;
     expect(r.failed.map((x) => x.index)).toEqual([1]);
-    expect(r.failed[0].error).toContain('죄송합니다');
+    expect(r.failed[0].error).toContain('전사 응답 형식 오류');
+    expect(r.failed[0].error).not.toContain('죄송합니다'); // no fragment of the reply in the message
     const again = fakeLlm();
     const r2 = await transcribeRecording({ llm: again.llm, jobs: new JobStore(io, 'plugin'), settings: settings(8) }, source);
     expect(again.requested).toEqual([1]);

@@ -7,6 +7,8 @@
 // Reads ANTHROPIC_BASE_URL / ANTHROPIC_API_KEY from the repo's .env (which wins over the ambient environment; the key is never printed).
 // Resumable: job state lives in <outDir>/job, so rerunning with the same settings only requests pending/failed segments.
 //   --fail-segment N  makes segment N fail in this run (to test resume); rerun without it.
+//   --fake-413-over B makes the wrapper refuse (as a 413 too_large, without calling the gateway) every request whose audio is above B bytes,
+//                     to exercise the size fallback (split + learned ceiling) for free.
 //   --restart         on a plan mismatch restart instead of aborting (default: abort).
 //   --redo i,j        marks the stored segments i,j as failed before running, so only those are requested again
 //                     (continuity for them is rebuilt from the stored earlier segments). Needs an existing job in <outDir>/job.
@@ -163,6 +165,7 @@ async function main() {
 
   const realLlm = mods.createLlmClient(fetchHttpClient(), { baseUrl: env.ANTHROPIC_BASE_URL, apiKey: env.ANTHROPIC_API_KEY });
   const failSeg = o['fail-segment'] !== undefined ? Number(o['fail-segment']) : null;
+  const fake413 = o['fake-413-over'] !== undefined ? Number(o['fake-413-over']) : null;
   let current = -1;
   const requested = [];
   const reqLog = []; // per-request size / latency / token usage (no content), written to <outDir>/requests.json
@@ -170,6 +173,10 @@ async function main() {
     async chat(req) {
       requested.push(current);
       if (failSeg !== null && current === failSeg) throw new Error(`simulated failure of segment ${current}`);
+      if (fake413 !== null && audioBytesOf(req) > fake413) {
+        reqLog.push({ segment: current, audioBytes: audioBytesOf(req), ok: false, error: 'simulated 413', status: 413 });
+        throw new mods.GatewayError('too_large', { status: 413, detail: 'request_too_large (simulated)' });
+      }
       if (o['max-tokens'] && req.maxTokens === undefined) req.maxTokens = Number(o['max-tokens']);
       if (o['timeout-ms'] && req.timeoutMs === undefined) req.timeoutMs = Number(o['timeout-ms']);
       const t = Date.now();
@@ -219,6 +226,8 @@ async function main() {
     rosterNotes: !!o['roster-notes'],
     identityRule: o['identity-rule'],
     temperature: o.temperature !== undefined ? Number(o.temperature) : undefined,
+    maxTokens: o['max-tokens'] ? Number(o['max-tokens']) : undefined,
+    timeoutMs: o['timeout-ms'] ? Number(o['timeout-ms']) : undefined,
     tailCount: o['tail-count'] !== undefined ? Number(o['tail-count']) : undefined,
     onPlanMismatch: async () => (o.restart ? 'restart' : 'abort'),
     onProgress: (p) => {
@@ -255,6 +264,8 @@ async function main() {
   );
   const speakers = new Set(t.utterances.map((u) => u.speaker).filter(Boolean));
   const last = t.utterances.length ? t.utterances[t.utterances.length - 1].startSec : 0;
+  if (result.warnings?.length) console.log('warnings: ' + result.warnings.map((w) => `${w.startSec.toFixed(0)}-${w.endSec.toFixed(0)}s ${w.flags.join('+')}`).join('; '));
+  if (job.basePlan) console.log(`split job: ${job.basePlan.items.length} planned -> ${job.plan.items.length} segments; learnedMaxBytes ${job.learnedMaxBytes ?? '-'}`);
   console.log(`utterances ${t.utterances.length}, speakers ${speakers.size} [${[...speakers].join(', ')}], gaps ${t.gaps.length}, last timestamp ${hms(last)} of ${hms(t.durationSec)}`);
   console.log(`wrote ${path.join(outDir, 'transcript.json')} and transcript.md`);
 }

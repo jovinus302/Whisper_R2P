@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { continuityFrom, transcribeSegment } from '../../src/transcript';
+import { buildTranscriptionPrompt, continuityFrom, transcribeSegment } from '../../src/transcript';
 import type { AudioSegment, ChatRequest, LlmClient } from '../../src/types';
 
 const segment = (index: number, lead: number): AudioSegment => ({
@@ -167,6 +167,14 @@ describe('roster notes and identity rule', () => {
     expect(p).not.toContain('Never renumber existing speakers');
   });
 
+  it('tells the model to output no utterances for a clip without intelligible speech', () => {
+    for (const previous of [undefined, { tailUtterances: [], speakers: ['화자1'] }]) {
+      const p = buildTranscriptionPrompt({ language: 'ko', previous }, 0);
+      expect(p).toContain('no intelligible speech');
+      expect(p).toContain('never invent speech or continue it from any notes');
+    }
+  });
+
   it('default prompt with previous is unchanged (no notes, strict rule)', async () => {
     const { llm, reqs } = fakeLlm('[00:00] 화자1: x');
     const previous = {
@@ -185,6 +193,7 @@ describe('roster notes and identity rule', () => {
       '- Label speakers 화자1, 화자2, ... in order of first appearance. One label per distinct voice.',
       '- Keep English words and product names as spoken. Do not translate, summarize, omit or invent anything.',
       '- Output only the transcript lines (no commentary, no markdown).',
+      '- If the clip contains no intelligible speech (silence or noise only), output no transcript lines at all (at most the ===ROSTER=== line below); never invent speech or continue it from any notes.',
       '',
       'This clip is the continuation of a longer meeting. Its first 3 seconds repeat the end of the previous part: transcribe them too, they are there so you can recognise the voices that were speaking at that point.',
       'Speakers identified so far (voice/role notes in parentheses are only to help you recognise them):',

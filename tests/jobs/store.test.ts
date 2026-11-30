@@ -156,3 +156,91 @@ describe('JobStore', () => {
     expect(await new JobStore(io, 'plug').isProcessed('fp2')).toBe('R2P/b.md');
   });
 });
+
+describe('JobStore.splitSegment', () => {
+  /** Splits item `index` of a 100-frame-per-segment plan into two halves of 50 frames. */
+  const halves = (p: SegmentPlan, index: number) => {
+    const it = p.items[index];
+    const mid = (it.firstFrame + it.lastFrame) / 2;
+    return [
+      { ...it, endSec: it.startSec + 450, lastFrame: mid, splitDepth: 1 },
+      { ...it, startSec: it.startSec + 450, leadOverlapSec: 3, firstFrame: mid - 3, lastFrame: it.lastFrame, splitDepth: 1 },
+    ];
+  };
+
+  it('renumbers items and later results, sets basePlan once and clears the stitched transcript', async () => {
+    const io = new FakeIO();
+    const store = new JobStore(io, 'plug');
+    const p = plan(3);
+    const job = await store.createJob('fp', 'a.m4a', p);
+    await store.saveSegmentResult(job, tr(0));
+    await store.saveSegmentResult(job, tr(2));
+    await store.setStitched(job, { utterances: [], durationSec: 1, model: 'm', source: 'gateway', gaps: [] });
+    await store.completeJob(job);
+
+    await store.splitSegment(job, 1, halves(p, 1), 'size');
+    expect(job.plan.items.map((i) => i.index)).toEqual([0, 1, 2, 3]);
+    expect(job.segments.map((s) => s.index)).toEqual([0, 1, 2, 3]);
+    expect(job.segments.map((s) => s.status)).toEqual(['done', 'pending', 'pending', 'done']);
+    expect(job.segments[1].splitFrom).toEqual({ index: 1, reason: 'size' });
+    expect(job.segments[3].result?.index).toBe(3);
+    expect(job.segments[3].result?.rawText).toBe('t2');
+    expect(job.stitched).toBeNull();
+    expect(job.completedAt).toBeUndefined();
+    expect(job.basePlan).toEqual(p);
+
+    // a second split keeps the first basePlan
+    await store.splitSegment(job, 3, halves(job.plan, 3), 'timeout');
+    expect(job.basePlan).toEqual(p);
+    expect(job.plan.items).toHaveLength(5);
+    const reloaded = (await store.loadJob('fp'))!;
+    expect(reloaded.plan).toEqual(job.plan);
+    expect(reloaded.segments.map((s) => s.index)).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  it('planMatches compares with the base plan after a split, so a resume still matches', async () => {
+    const store = new JobStore(new FakeIO(), 'plug');
+    const p = plan(3);
+    const job = await store.createJob('fp', 'a.m4a', p);
+    expect(planMatches(job, p)).toBe(true);
+    await store.splitSegment(job, 0, halves(p, 0), 'size');
+    expect(planMatches(job, p)).toBe(true);
+    expect(planMatches(job, plan(3, 800))).toBe(false);
+  });
+
+  it('rejects sub-items that do not tile the original range', async () => {
+    const store = new JobStore(new FakeIO(), 'plug');
+    const p = plan(2);
+    const job = await store.createJob('fp', 'a.m4a', p);
+    const [a, b] = halves(p, 0);
+    await expect(store.splitSegment(job, 0, [a], 'size')).rejects.toThrow();
+    await expect(store.splitSegment(job, 0, [{ ...a, firstFrame: 5 }, b], 'size')).rejects.toThrow();
+    await expect(store.splitSegment(job, 0, [a, { ...b, lastFrame: 99 }], 'size')).rejects.toThrow();
+    await expect(store.splitSegment(job, 0, [a, { ...b, startSec: a.startSec }], 'size')).rejects.toThrow();
+    await expect(store.splitSegment(job, 7, [a, b], 'size')).rejects.toThrow();
+    expect(job.plan.items).toHaveLength(2); // nothing changed
+    expect(job.basePlan).toBeUndefined();
+  });
+
+  it('keepFirstResult stores the first sub-segment as done with its new index', async () => {
+    const store = new JobStore(new FakeIO(), 'plug');
+    const p = plan(3);
+    const job = await store.createJob('fp', 'a.m4a', p);
+    await store.splitSegment(job, 1, halves(p, 1), 'salvage', tr(1));
+    expect(job.segments[1]).toMatchObject({ status: 'done', splitFrom: { index: 1, reason: 'salvage' } });
+    expect(job.segments[1].result?.index).toBe(1);
+    expect(job.segments[2]).toMatchObject({ status: 'pending', index: 2 });
+    expect(pendingSegments(job)).toEqual([0, 2, 3]);
+  });
+
+  it('keeps learnedMaxBytes as the smallest value and caps the history at 10 entries', async () => {
+    const store = new JobStore(new FakeIO(), 'plug');
+    const job = await store.createJob('fp', 'a.m4a', plan(1));
+    await store.setLearnedMaxBytes(job, 9000.7);
+    await store.setLearnedMaxBytes(job, 12000);
+    expect(job.learnedMaxBytes).toBe(9000);
+    for (let i = 0; i < 12; i++) await store.noteHistory(job, 0, `o${i}`, i === 11 ? ['collapsed'] : undefined);
+    expect(job.segments[0].history).toHaveLength(10);
+    expect(job.segments[0].history?.at(-1)).toMatchObject({ outcome: 'o11', flags: ['collapsed'] });
+  });
+});

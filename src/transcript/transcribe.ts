@@ -1,5 +1,6 @@
 import type { AudioSegment, LlmClient, SegmentTranscript, Utterance } from '../types';
 import { parseSegmentReply } from './parse';
+import { SegmentReplyError } from './replyError';
 import { postprocessUtterances } from './postprocess';
 
 /**
@@ -38,6 +39,20 @@ export interface PreviousHints {
   tailUtterances: Utterance[];
   speakers: string[];
   notes?: SpeakerNote[];
+}
+
+/**
+ * Output token limit and request timeout for a clip of `clipSec` seconds. Measured replies need at most about 380
+ * completion tokens per minute; the limit leaves about 4x headroom plus 8k for thinking (counted in the output budget), so
+ * a repetition loop ends at a bounded cost with finish reason `length`. The timeout is about 5x the slowest request seen
+ * (92 s for a 15-minute clip), within 3 to 15 minutes.
+ */
+export function transcriptionBudget(clipSec: number): { maxTokens: number; timeoutMs: number } {
+  const sec = Math.max(0, clipSec);
+  return {
+    maxTokens: Math.min(65536, 8192 + Math.ceil((sec / 60) * 1600)),
+    timeoutMs: Math.round(Math.min(900_000, Math.max(180_000, 120_000 + sec * 400))),
+  };
 }
 
 /** SegmentTranscript plus the bookkeeping the pipeline needs for the next segment (structurally a SegmentTranscript). */
@@ -118,6 +133,7 @@ export function buildTranscriptionPrompt(hints: Omit<TranscribeHints, 'model'>, 
   L.push('- Label speakers 화자1, 화자2, ... in order of first appearance. One label per distinct voice.');
   L.push('- Keep English words and product names as spoken. Do not translate, summarize, omit or invent anything.');
   L.push('- Output only the transcript lines (no commentary, no markdown).');
+  L.push('- If the clip contains no intelligible speech (silence or noise only), output no transcript lines at all (at most the ===ROSTER=== line below); never invent speech or continue it from any notes.');
 
   const prev = hints.previous;
   if (prev) {
@@ -176,6 +192,7 @@ export function buildTranscriptionPrompt(hints: Omit<TranscribeHints, 'model'>, 
 /** Transcribes one segment with the given LLM client. */
 export async function transcribeSegment(llm: LlmClient, segment: AudioSegment, hints: TranscribeHints): Promise<TranscribedSegment> {
   const prompt = buildTranscriptionPrompt(hints, segment.plan.leadOverlapSec);
+  const budget = transcriptionBudget(segment.plan.endSec - segment.plan.startSec + segment.plan.leadOverlapSec);
   const t0 = Date.now();
   const res = await llm.chat({
     model: hints.model,
@@ -189,15 +206,20 @@ export async function transcribeSegment(llm: LlmClient, segment: AudioSegment, h
       },
     ],
     temperature: hints.temperature,
-    maxTokens: hints.maxTokens,
-    timeoutMs: hints.timeoutMs,
+    maxTokens: hints.maxTokens ?? budget.maxTokens,
+    timeoutMs: hints.timeoutMs ?? budget.timeoutMs,
+    // two timeouts at most: three timeouts of a long clip would take longer than splitting it (429/5xx/network keep 3 tries)
+    maxTimeoutAttempts: 2,
+    // a silent clip may come back as an empty string: that is no speech, not a failure
+    allowEmpty: true,
   });
   const latencyMs = Date.now() - t0;
   const parsed = parseSegmentReply(res.text);
   // Prose (a refusal, an apology, a description of the audio) is not a transcript: fail the segment so it can be redone
   // instead of storing the sentence as speech. An empty reply or a bare roster trailer is a silent segment, not a failure.
   if (!parsed.structured && res.text.trim() !== '') {
-    throw new Error(`전사 응답 형식 오류 (segment ${segment.plan.index}): ${res.text.trim().replace(/\s+/g, ' ').slice(0, 80)}`);
+    // No fragment of the reply in the message: it is meeting content and the message reaches the UI and the logs.
+    throw new SegmentReplyError(`전사 응답 형식 오류 (segment ${segment.plan.index}): 타임스탬프 없는 응답 (${res.text.trim().length}자)`);
   }
   let utterances = postprocessUtterances(parsed.utterances);
   if (segment.plan.leadOverlapSec <= 0) utterances = dropTailEcho(utterances, hints.previous?.tailUtterances ?? []);
@@ -209,6 +231,7 @@ export async function transcribeSegment(llm: LlmClient, segment: AudioSegment, h
     roster: parsed.roster,
     usage: res.usage,
     latencyMs,
+    ...(res.finishReason !== undefined ? { finishReason: res.finishReason } : {}),
   };
 }
 

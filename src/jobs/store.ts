@@ -1,4 +1,4 @@
-import type { SegmentPlan, SegmentTranscript, Transcript } from '../types';
+import type { SegmentPlan, SegmentPlanItem, SegmentTranscript, Transcript } from '../types';
 
 /** Minimal text-file IO used by the job store (Obsidian adapter in prod, in-memory fake in tests). */
 export interface JobFileIO {
@@ -14,12 +14,21 @@ export interface JobFileIO {
 
 export type SegmentStatus = 'pending' | 'done' | 'failed';
 
+export type SplitReason = 'size' | 'timeout' | 'quality' | 'salvage';
+
+/** Max entries kept in `SegmentState.history`. */
+const HISTORY_MAX = 10;
+
 export interface SegmentState {
   index: number;
   status: SegmentStatus;
   attempts: number;
   result?: SegmentTranscript;
   error?: string;
+  /** Set on sub-segments made by `splitSegment`: the index (at split time) of the segment they came from. */
+  splitFrom?: { index: number; reason: SplitReason };
+  /** Decisions taken for this segment (retry, split, accepted-flagged), newest last, for diagnostics. */
+  history?: Array<{ outcome: string; flags?: string[]; at: number }>;
 }
 
 export interface JobState {
@@ -27,6 +36,10 @@ export interface JobState {
   fingerprint: string;
   fileName: string;
   plan: SegmentPlan;
+  /** The plan as first computed; set on the first split so a fresh plan from the same settings still matches. */
+  basePlan?: SegmentPlan;
+  /** Largest request size (bytes) believed to be accepted, learned from a refused upload (Fallback A). */
+  learnedMaxBytes?: number;
   segments: SegmentState[];
   stitched: Transcript | null;
   summary: unknown;
@@ -39,9 +52,9 @@ export interface JobState {
 export const COMPLETED_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
 export const FAILED_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
 
-/** True when the stored plan equals the freshly computed one (same segmentation). */
+/** True when the freshly computed plan equals the stored one, or the one it started from before any split. */
 export function planMatches(job: JobState, plan: SegmentPlan): boolean {
-  return JSON.stringify(job.plan) === JSON.stringify(plan);
+  return JSON.stringify(job.basePlan ?? job.plan) === JSON.stringify(plan);
 }
 
 /** Indexes of segments that still need transcription (pending or failed). */
@@ -139,6 +152,78 @@ export class JobStore {
     seg.status = 'failed';
     seg.attempts += 1;
     seg.error = error;
+    await this.persist(job);
+  }
+
+  /** Appends a diagnostic entry to a segment's history (kept to the last 10) and persists. */
+  async noteHistory(job: JobState, index: number, outcome: string, flags?: string[]): Promise<void> {
+    const seg = this.segment(job, index);
+    const h = seg.history ?? [];
+    h.push({ outcome, ...(flags && flags.length > 0 ? { flags } : {}), at: this.now() });
+    seg.history = h.slice(-HISTORY_MAX);
+    await this.persist(job);
+  }
+
+  /** Records the learned request-size ceiling (kept as the smallest value seen) and persists. */
+  async setLearnedMaxBytes(job: JobState, bytes: number): Promise<void> {
+    job.learnedMaxBytes = Math.min(job.learnedMaxBytes ?? Infinity, Math.floor(bytes));
+    await this.persist(job);
+  }
+
+  /**
+   * Replaces the plan item at `index` by `subItems` (same frame range, in order) in one atomic persist. Items and segment
+   * states after it are renumbered. With `keepFirstResult` the first sub-segment is stored as done (salvaged prefix).
+   * The plan as first computed is kept once as `basePlan`, so resuming with a freshly planned recording still matches.
+   */
+  async splitSegment(
+    job: JobState,
+    index: number,
+    subItems: SegmentPlanItem[],
+    reason: SplitReason,
+    keepFirstResult?: SegmentTranscript,
+  ): Promise<void> {
+    const pos = job.plan.items.findIndex((it) => it.index === index);
+    if (pos < 0) throw new Error(`Unknown segment index ${index}`);
+    const item = job.plan.items[pos];
+    if (subItems.length < 2) throw new Error('A split needs at least two sub-segments');
+    if (subItems[0].firstFrame !== item.firstFrame || subItems[subItems.length - 1].lastFrame !== item.lastFrame) {
+      throw new Error('Sub-segments must cover the original frame range');
+    }
+    for (let k = 0; k < subItems.length; k++) {
+      const s = subItems[k];
+      if (!(s.firstFrame < s.lastFrame)) throw new Error('Empty sub-segment');
+      if (k > 0 && !(s.startSec > subItems[k - 1].startSec)) throw new Error('Sub-segment starts must increase');
+    }
+    const stateAt = job.segments.findIndex((s) => s.index === index);
+    if (stateAt < 0) throw new Error(`Unknown segment index ${index}`);
+
+    job.basePlan ??= structuredClone(job.plan);
+    const shift = subItems.length - 1;
+    const items = [...job.plan.items.slice(0, pos), ...subItems, ...job.plan.items.slice(pos + 1)].map((it) => ({ ...it }));
+    items.forEach((it, i) => (it.index = i));
+    const subStates: SegmentState[] = subItems.map((_, k) => ({
+      index: pos + k,
+      status: 'pending',
+      attempts: 0,
+      splitFrom: { index, reason },
+    }));
+    if (keepFirstResult) {
+      subStates[0] = {
+        ...subStates[0],
+        status: 'done',
+        attempts: 1,
+        result: { ...keepFirstResult, index: pos },
+      };
+    }
+    const after = job.segments.slice(stateAt + 1).map((s) => ({
+      ...s,
+      index: s.index + shift,
+      ...(s.result ? { result: { ...s.result, index: s.result.index + shift } } : {}),
+    }));
+    job.plan = { ...job.plan, items };
+    job.segments = [...job.segments.slice(0, stateAt), ...subStates, ...after];
+    job.stitched = null;
+    delete job.completedAt;
     await this.persist(job);
   }
 

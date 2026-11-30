@@ -26,6 +26,13 @@ export { AudioFormatError } from './mp4';
 const FRAME_SAMPLES = 1024;
 const FINGERPRINT_EDGE = 1024 * 1024;
 const SEARCH_RADIUS_SEC = 30;
+/**
+ * Largest segment size (bytes of raw audio per request, before the 0.8 planning factor) the gateway has been measured to
+ * accept: 0.8 x 24 MB = 19.2 MB raw = about 25.6 MB request body, below the 32.8 MB measured as accepted.
+ */
+export const GATEWAY_MAX_SEGMENT_BYTES = 24_000_000;
+/** A last segment shorter than this is merged into the one before it when that does not stretch it by more than 10 %. */
+const MIN_LAST_SEGMENT_SEC = 60;
 /** A window must be at least this much (relative) below the mean window size to count as "quiet". */
 const FLAT_THRESHOLD = 0.05;
 /** Max bytes fetched per slice() call in readSegment (bounds temporary memory). */
@@ -88,6 +95,32 @@ export async function inspectAudio(source: AudioSource): Promise<AudioInfo> {
   };
 }
 
+/**
+ * The quietest 1 s window (summed frame sizes) with its centre frame in [lo, hi]; ties go to the frame nearest the target.
+ * A flat range (no window clearly quieter than the average) yields the target clamped into [lo, hi]. Requires `hi >= lo`.
+ */
+export function findQuietCut(sizes: ArrayLike<number>, targetFrame: number, lo: number, hi: number, windowFrames: number): number {
+  const half = Math.floor(windowFrames / 2);
+  const sums: number[] = [];
+  let sum = 0;
+  for (let i = lo - half; i < lo - half + windowFrames; i++) sum += sizes[i];
+  let bestSum = Infinity;
+  let bestFrame = lo;
+  let total = 0;
+  for (let c = lo; c <= hi; c++) {
+    if (c > lo) sum += sizes[c - half + windowFrames - 1] - sizes[c - half - 1];
+    sums.push(sum);
+    total += sum;
+    if (sum < bestSum || (sum === bestSum && Math.abs(c - targetFrame) < Math.abs(bestFrame - targetFrame))) {
+      bestSum = sum;
+      bestFrame = c;
+    }
+  }
+  const mean = total / sums.length;
+  const flat = mean === 0 || bestSum >= mean * (1 - FLAT_THRESHOLD);
+  return flat ? Math.min(Math.max(targetFrame, lo), hi) : bestFrame;
+}
+
 export interface PlanOptions {
   maxSegmentSeconds: number;
   maxSegmentBytes: number;
@@ -111,42 +144,33 @@ export function planSegments(info: AudioInfo, opts: PlanOptions): SegmentPlan {
     overlapSeconds: opts.overlapSeconds,
   });
 
-  if (duration <= segLen) {
+  let segCount = Math.ceil(duration / segLen);
+  let targetLen = segLen;
+  // Avoid a tiny last segment: use one segment fewer, evenly stretched, when that stays within 10 % of the target length.
+  // A byte-limited plan (segLen == byBytes) is never stretched past the byte budget.
+  if (
+    segCount > 1 &&
+    duration - (segCount - 1) * segLen < MIN_LAST_SEGMENT_SEC &&
+    segLen < byBytes &&
+    duration / (segCount - 1) <= Math.min(1.1 * segLen, byBytes)
+  ) {
+    segCount -= 1;
+    targetLen = duration / segCount;
+  }
+  if (segCount <= 1) {
     return plan([{ index: 0, startSec: 0, endSec: duration, leadOverlapSec: 0, firstFrame: 0, lastFrame: n }]);
   }
 
   const windowFrames = Math.max(1, Math.round(1 / fd));
   const half = Math.floor(windowFrames / 2);
-  const radius = Math.min(SEARCH_RADIUS_SEC, segLen / 4);
-  const segCount = Math.ceil(duration / segLen);
+  const radius = Math.min(SEARCH_RADIUS_SEC, targetLen / 4);
   const cuts: number[] = [0]; // cut frame indices
   for (let k = 1; k < segCount; k++) {
-    const target = k * segLen;
+    const target = k * targetLen;
     const targetFrame = Math.round(target / fd);
     const lo = Math.max(half, Math.ceil((target - radius) / fd), cuts[k - 1] + 1);
     const hi = Math.min(n - (windowFrames - half), Math.floor((target + radius) / fd));
-    let cut = Math.min(Math.max(targetFrame, 1), n - 1);
-    if (hi >= lo) {
-      const sums: number[] = [];
-      let sum = 0;
-      for (let i = lo - half; i < lo - half + windowFrames; i++) sum += sizes[i];
-      let bestSum = Infinity;
-      let bestFrame = lo;
-      let total = 0;
-      for (let c = lo; c <= hi; c++) {
-        if (c > lo) sum += sizes[c - half + windowFrames - 1] - sizes[c - half - 1];
-        sums.push(sum);
-        total += sum;
-        if (sum < bestSum || (sum === bestSum && Math.abs(c - targetFrame) < Math.abs(bestFrame - targetFrame))) {
-          bestSum = sum;
-          bestFrame = c;
-        }
-      }
-      const mean = total / sums.length;
-      const flat = mean === 0 || bestSum >= mean * (1 - FLAT_THRESHOLD);
-      if (!flat) cut = bestFrame;
-      else cut = Math.min(Math.max(targetFrame, lo), hi);
-    }
+    const cut = hi >= lo ? findQuietCut(sizes, targetFrame, lo, hi, windowFrames) : Math.min(Math.max(targetFrame, 1), n - 1);
     cuts.push(cut);
   }
   cuts.push(n);
@@ -166,6 +190,118 @@ export function planSegments(info: AudioInfo, opts: PlanOptions): SegmentPlan {
     });
   }
   return plan(items);
+}
+
+/** Bytes of ADTS audio a plan item would upload (frame payloads plus 7-byte headers); needs no file read. */
+export function segmentByteLength(info: AudioInfo, item: SegmentPlanItem): number {
+  const { sizes } = getTable(info);
+  let total = 0;
+  for (let i = item.firstFrame; i < item.lastFrame; i++) total += sizes[i] + 7;
+  return total;
+}
+
+/**
+ * Splits one plan item at the quiet spots nearest `cutTargetsSec` (global seconds, ascending), searched within
+ * +-`radiusSec` and kept at least min(30 s, a quarter of the item) away from the item's edges. The first sub-item keeps the
+ * item's start and lead; later ones start at their cut with `overlapSeconds` of lead (not reaching back past the previous
+ * sub-item's start). Sub-items tile [firstFrame, lastFrame) of the item; `index` is a placeholder for the job store.
+ * A target whose cut would not move strictly past the previous one is dropped, so the result may have fewer pieces
+ * (the item itself is returned when no cut is possible).
+ */
+export function splitPlanItem(
+  info: AudioInfo,
+  item: SegmentPlanItem,
+  cutTargetsSec: number[],
+  overlapSeconds: number,
+  radiusSec: number,
+): SegmentPlanItem[] {
+  const { sizes } = getTable(info);
+  const fd = FRAME_SAMPLES / info.sampleRate;
+  const windowFrames = Math.max(1, Math.round(1 / fd));
+  const half = Math.floor(windowFrames / 2);
+  const itemStart = item.firstFrame + Math.round(item.leadOverlapSec / fd);
+  const itemEnd = item.lastFrame;
+  const margin = Math.max(1, Math.round(Math.min(30, ((itemEnd - itemStart) * fd) / 4) / fd));
+  const leadFrames = Math.ceil(overlapSeconds / fd);
+
+  const cuts: number[] = [];
+  let prev = itemStart;
+  for (const target of cutTargetsSec) {
+    const targetFrame = Math.round(target / fd);
+    const edgeLo = prev + margin;
+    const edgeHi = itemEnd - margin;
+    const lo = Math.max(half, edgeLo, Math.ceil((target - radiusSec) / fd));
+    const hi = Math.min(sizes.length - (windowFrames - half), edgeHi, Math.floor((target + radiusSec) / fd));
+    const cut = hi >= lo ? findQuietCut(sizes, targetFrame, lo, hi, windowFrames) : Math.min(Math.max(targetFrame, edgeLo), edgeHi);
+    if (cut <= prev || cut >= itemEnd) continue;
+    cuts.push(cut);
+    prev = cut;
+  }
+  if (cuts.length === 0) return [{ ...item }];
+
+  const depth = (item.splitDepth ?? 0) + 1;
+  const bounds = [itemStart, ...cuts, itemEnd];
+  const out: SegmentPlanItem[] = [];
+  for (let k = 0; k < bounds.length - 1; k++) {
+    const start = bounds[k];
+    const end = bounds[k + 1];
+    const first = k === 0 ? item.firstFrame : Math.max(bounds[k - 1], start - leadFrames);
+    out.push({
+      index: item.index,
+      startSec: k === 0 ? item.startSec : start * fd,
+      endSec: k === bounds.length - 2 ? item.endSec : end * fd,
+      leadOverlapSec: k === 0 ? item.leadOverlapSec : (start - first) * fd,
+      firstFrame: first,
+      lastFrame: end,
+      splitDepth: depth,
+    });
+  }
+  return out;
+}
+
+/** Summed frame sizes of consecutive, non-overlapping 1 s windows of the whole recording. */
+function windowSums(info: AudioInfo): { sums: number[]; windowSec: number } {
+  const { sizes } = getTable(info);
+  const fd = FRAME_SAMPLES / info.sampleRate;
+  const w = Math.max(1, Math.round(1 / fd));
+  const sums: number[] = [];
+  for (let i = 0; i + w <= sizes.length; i += w) {
+    let s = 0;
+    for (let j = i; j < i + w; j++) s += sizes[j];
+    sums.push(s);
+  }
+  return { sums, windowSec: w * fd };
+}
+
+/** True when the recording has no contrast between loud and quiet seconds (the quietest 1 s window is within 5 % of the mean). */
+export function isFlatRecording(info: AudioInfo): boolean {
+  const { sums } = windowSums(info);
+  if (sums.length === 0) return true;
+  let min = Infinity;
+  let total = 0;
+  for (const v of sums) {
+    total += v;
+    if (v < min) min = v;
+  }
+  const mean = total / sums.length;
+  return mean === 0 || min >= mean * (1 - FLAT_THRESHOLD);
+}
+
+/**
+ * Share (0..1) of the 1 s windows in [fromSec, toSec) whose summed frame size is below 0.6 x the recording's median window,
+ * i.e. how much of that range is quiet. 0 for an empty range.
+ */
+export function quietShare(info: AudioInfo, fromSec: number, toSec: number): number {
+  const { sums, windowSec } = windowSums(info);
+  if (sums.length === 0) return 0;
+  const sorted = [...sums].sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)];
+  const a = Math.max(0, Math.floor(fromSec / windowSec));
+  const b = Math.min(sums.length, Math.ceil(toSec / windowSec));
+  if (b <= a) return 0;
+  let quiet = 0;
+  for (let i = a; i < b; i++) if (sums[i] < 0.6 * median) quiet++;
+  return quiet / (b - a);
 }
 
 /**

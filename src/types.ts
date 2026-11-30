@@ -32,6 +32,8 @@ export interface SegmentPlanItem {
   leadOverlapSec: number;
   firstFrame: number;
   lastFrame: number;
+  /** Set only on items made by splitting a planned item (1 = split once). The planner never sets it. */
+  splitDepth?: number;
 }
 
 /** Full segmentation plan for one recording. */
@@ -56,12 +58,30 @@ export interface Utterance {
   text: string;
 }
 
+/** Quality problems detected in a transcribed segment (see transcript/quality). */
+export type QualityFlag = 'truncated' | 'collapsed';
+
+/** Metrics and flags of one transcribed segment. A clean result has `flags: []`. */
+export interface SegmentQuality {
+  flags: QualityFlag[];
+  finishReason?: string;
+  /** Seconds between the start of the last utterance and the end of the clip (the clip length when there is none). */
+  tailGapSec: number;
+  utterancesPerMin: number;
+  charsPerMin: number;
+  /** Share (0..1) of all characters held by the longest utterance. */
+  maxUtteranceShare: number;
+}
+
 /** Transcription result of one segment. */
 export interface SegmentTranscript {
   index: number;
   utterances: Utterance[];
   rawText: string;
   model: string;
+  /** Provider finish reason of the reply (`length` = cut off at the token limit). */
+  finishReason?: string;
+  quality?: SegmentQuality;
 }
 
 /** A time range for which no transcript is available. */
@@ -118,6 +138,10 @@ export interface ChatRequest {
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
+  /** Cap on HTTP attempts that end in a timeout (other retryable errors keep the client's attempt limit). */
+  maxTimeoutAttempts?: number;
+  /** Return an empty completion with a normal finish reason as an empty `text` instead of a retryable error. */
+  allowEmpty?: boolean;
 }
 
 /** Chat completion result. */
@@ -125,6 +149,8 @@ export interface ChatResult {
   text: string;
   json?: unknown;
   usage?: { promptTokens: number; completionTokens: number };
+  /** Provider finish reason of the first choice (`stop`, `length`, ...), when reported. */
+  finishReason?: string;
 }
 
 /** LLM client abstraction. */
@@ -176,6 +202,9 @@ export interface R2PSettings {
   glossary: string[];
   /** Set after the vault folder structure was created once (scaffoldVault is create-only, so rerunning is harmless). */
   scaffolded: boolean;
+  /** Schema version of the saved settings (see settingsMigration). */
+  /** Stamped by `migrateSettings` only; absent in DEFAULT_SETTINGS. */
+  settingsVersion?: number;
 }
 
 /** Default settings. */
@@ -194,8 +223,8 @@ export const DEFAULT_SETTINGS: R2PSettings = {
   },
   language: 'ko',
   outputLanguage: 'ko',
-  maxSegmentSeconds: 300,
-  maxSegmentBytes: 15_000_000,
+  maxSegmentSeconds: 900,
+  maxSegmentBytes: 20_000_000,
   overlapSeconds: 8,
   rootFolder: 'R2P',
   recentMeetings: 3,

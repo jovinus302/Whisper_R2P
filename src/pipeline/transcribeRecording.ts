@@ -1,9 +1,33 @@
-import { inspectAudio, planSegments, readSegment, releaseAudio } from '../audio';
+import {
+  GATEWAY_MAX_SEGMENT_BYTES,
+  inspectAudio,
+  isFlatRecording,
+  planSegments,
+  quietShare,
+  readSegment,
+  releaseAudio,
+  segmentByteLength,
+  splitPlanItem,
+} from '../audio';
+import { GatewayError } from '../gateway/errors';
 import { continuityFrom, stitchTranscript, transcribeSegment } from '../transcript';
-import type { PreviousHints } from '../transcript';
-import { pendingSegments, planMatches } from '../jobs/store';
-import type { JobState, JobStore } from '../jobs/store';
-import type { AudioInfo, AudioSource, LlmClient, R2PSettings, SegmentPlan, SegmentTranscript, Transcript, Utterance } from '../types';
+import type { PreviousHints, TranscribedSegment } from '../transcript';
+import { assessSegment, clipSeconds } from '../transcript/quality';
+import { planMatches } from '../jobs/store';
+import type { JobState, JobStore, SplitReason } from '../jobs/store';
+import type {
+  AudioInfo,
+  AudioSource,
+  LlmClient,
+  QualityFlag,
+  R2PSettings,
+  SegmentPlan,
+  SegmentPlanItem,
+  SegmentQuality,
+  SegmentTranscript,
+  Transcript,
+} from '../types';
+import { classifySegmentFailure } from './segmentFailure';
 
 /** Everything the pipeline needs from the outside; all injectable so tests can use fakes. */
 export interface PipelineDeps {
@@ -18,8 +42,10 @@ export interface PipelineProgress {
   stage: PipelineStage;
   /** Index of the segment being processed (0 outside the transcribe stage). */
   segmentIndex: number;
-  /** Number of segments in the plan (0 before planning). */
+  /** Number of segments in the plan (0 before planning); it grows when a segment is split. */
   segmentCount: number;
+  /** Why this segment is being requested again: 'retry' (same audio again) or 'split' (a smaller piece after a split). */
+  note?: 'retry' | 'split';
 }
 
 /** Cooperative cancellation flag; an `AbortSignal` satisfies this. */
@@ -42,6 +68,8 @@ export interface TranscribeRecordingOptions {
   tailCount?: number;
   temperature?: number;
   timeoutMs?: number;
+  /** Overrides the token limit derived from the clip length (see transcriptionBudget). */
+  maxTokens?: number;
   /** Per-speaker notes and next unused label in the continuation prompt (default false). */
   rosterNotes?: boolean;
   /** Speaker-rule wording for continuation segments (default 'strict'). */
@@ -53,8 +81,15 @@ export interface FailedSegment {
   error: string;
 }
 
+/** A part of the recording whose transcript was accepted although a quality check flagged it (see transcript/quality). */
+export interface SegmentWarning {
+  startSec: number;
+  endSec: number;
+  flags: QualityFlag[];
+}
+
 export type TranscribeRecordingResult =
-  | { status: 'done'; transcript: Transcript; info: AudioInfo; job: JobState }
+  | { status: 'done'; transcript: Transcript; info: AudioInfo; job: JobState; warnings?: SegmentWarning[] }
   | { status: 'partial'; failed: FailedSegment[]; info: AudioInfo; job: JobState }
   | { status: 'cancelled'; info: AudioInfo; job: JobState }
   | { status: 'aborted'; info: AudioInfo };
@@ -65,9 +100,33 @@ function errMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+const clamp = (v: number, lo: number, hi: number) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : v);
+
+/** Code limits on the segmentation settings (the settings screen is not validated). */
+const MIN_SEGMENT_SECONDS = 5;
+const MAX_SEGMENT_SECONDS = 1800;
+const MIN_SEGMENT_BYTES = 1_000_000;
+/** Segments shorter than this are never split. */
+const MIN_SPLIT_SEC = 120;
+/** A segment is size/timeout/quality split at most this many times in a row (4 pieces at most). */
+const MAX_SPLIT_DEPTH = 2;
+/** Safety cap on chained salvage splits of one stretch of audio. */
+const MAX_SALVAGE_DEPTH = 6;
+/** A truncated reply is salvaged when its last utterance starts after this share of the clip. */
+const SALVAGE_MIN_SHARE = 0.25;
+/** Expected text (in characters per second of audio) lost for each quality flag, for scoring attempts. */
+const FLAG_PENALTY_CHARS_PER_SEC = 2.5;
+
 /**
  * Recording -> transcript. Resumable: results are saved to the job after every segment, and a rerun only requests
  * segments that are still pending or failed. The audio table is always released before returning.
+ *
+ * Fallbacks (the plan of a job can grow while it runs; position in `job.plan` is the segment index):
+ *  - A: a request refused for its size splits that segment in half (at most two levels) and remembers a byte ceiling for
+ *    the job so later large segments are split before they are sent.
+ *  - B: a truncated reply keeps its good prefix and only the rest is requested again; a collapsed or unusable reply is
+ *    requested once more and then split in half; a timeout splits right away. Extra audio per run is capped at the length
+ *    of the recording. A result that is still flagged is kept, with a gap entry and a warning.
  */
 export async function transcribeRecording(
   deps: PipelineDeps,
@@ -75,19 +134,18 @@ export async function transcribeRecording(
   opts: TranscribeRecordingOptions = {},
 ): Promise<TranscribeRecordingResult> {
   const { llm, jobs, settings } = deps;
-  const emit = (stage: PipelineStage, segmentIndex = 0, segmentCount = 0) =>
-    opts.onProgress?.({ stage, segmentIndex, segmentCount });
+  const emit = (stage: PipelineStage, segmentIndex = 0, segmentCount = 0, note?: PipelineProgress['note']) =>
+    opts.onProgress?.({ stage, segmentIndex, segmentCount, ...(note ? { note } : {}) });
 
   emit('inspect');
   const info = await inspectAudio(source);
   try {
     const plan: SegmentPlan = planSegments(info, {
-      maxSegmentSeconds: settings.maxSegmentSeconds,
-      maxSegmentBytes: settings.maxSegmentBytes,
+      maxSegmentSeconds: clamp(settings.maxSegmentSeconds, MIN_SEGMENT_SECONDS, MAX_SEGMENT_SECONDS),
+      maxSegmentBytes: clamp(settings.maxSegmentBytes, MIN_SEGMENT_BYTES, GATEWAY_MAX_SEGMENT_BYTES),
       overlapSeconds: settings.overlapSeconds,
     });
-    const count = plan.items.length;
-    emit('plan', 0, count);
+    emit('plan', 0, plan.items.length);
 
     let job = await jobs.loadJob(info.fingerprint);
     if (job && !planMatches(job, plan)) {
@@ -99,18 +157,21 @@ export async function transcribeRecording(
 
     const model = opts.model ?? settings.transcribe.model;
     const tailCount = opts.tailCount ?? 6;
-    // allowGaps accepts a failure that is already recorded as a gap instead of requesting that segment again.
-    const stored = job;
-    const todo = new Set(
-      pendingSegments(job).filter((i) => !opts.allowGaps || stored.segments.find((s) => s.index === i)?.status !== 'failed'),
-    );
+    const flat = isFlatRecording(info);
     let hint: Previous | undefined; // roster + tail accumulated from earlier segments
     let contiguous = true; // false when the immediately preceding segment has no result
+    let extraAudioSec = 0; // audio requested again in this run, capped at one more recording
+    const canSpend = (sec: number) => extraAudioSec + sec <= info.durationSec;
+    let note: PipelineProgress['note'];
 
-    for (const item of plan.items) {
-      const state = job.segments.find((s) => s.index === item.index);
+    // Forward-only walk over the live plan: a split replaces the item at `pos`, so the same position is visited again.
+    for (let pos = 0; pos < job.plan.items.length; pos++) {
+      const item = job.plan.items[pos];
+      const state = job.segments[pos];
       if (!state) continue;
-      if (!todo.has(item.index)) {
+      // allowGaps accepts a failure that is already recorded as a gap instead of requesting that segment again.
+      const todo = state.status === 'pending' || (state.status === 'failed' && !opts.allowGaps);
+      if (!todo) {
         if (state.result) {
           hint = continuityFrom(state.result, hint, tailCount, item.startSec - item.leadOverlapSec);
           contiguous = true;
@@ -118,32 +179,184 @@ export async function transcribeRecording(
         continue;
       }
       if (opts.signal?.aborted) return { status: 'cancelled', info, job };
-      emit('transcribe', item.index, count);
+      emit('transcribe', pos, job.plan.items.length, note);
+      note = undefined;
+
+      const depth = item.splitDepth ?? 0;
+      const len = item.endSec - item.startSec;
+      const clip = clipSeconds(item);
+      const offset = item.startSec - item.leadOverlapSec;
+      const splitAllowed = len >= MIN_SPLIT_SEC && depth < MAX_SPLIT_DEPTH;
+      const reasonSoFar = state.splitFrom?.reason;
+      const qualitySplitAllowed = splitAllowed && reasonSoFar !== 'quality' && reasonSoFar !== 'timeout';
+
+      const halve = async (reason: SplitReason): Promise<boolean> => {
+        const subs = splitPlanItem(info, item, [item.startSec + len / 2], settings.overlapSeconds, Math.min(30, len / 8));
+        if (subs.length < 2) return false;
+        await jobs.splitSegment(job!, item.index, subs, reason);
+        await jobs.noteHistory(job!, pos, `split:${reason}`);
+        note = 'split';
+        return true;
+      };
+
+      // Fallback A, pre-split: do not upload what is known to be refused.
+      if (splitAllowed && job.learnedMaxBytes !== undefined && segmentByteLength(info, item) > job.learnedMaxBytes) {
+        if (await halve('size')) {
+          pos--;
+          continue;
+        }
+      }
 
       // A missing previous segment means its tail is not adjacent audio: keep the roster, drop the tail.
       const previous: Previous | undefined = hint
         ? { speakers: hint.speakers, notes: hint.notes, tailUtterances: contiguous ? hint.tailUtterances : [] }
         : undefined;
-      try {
-        const segment = await readSegment(source, info, item);
-        const result = await transcribeSegment(llm, segment, {
-          model,
-          language: settings.language,
-          glossary: opts.glossary,
-          attendees: opts.attendees,
-          previous,
-          rosterNotes: opts.rosterNotes,
-          identityRule: opts.identityRule,
-          temperature: opts.temperature,
-          timeoutMs: opts.timeoutMs,
-        });
-        await jobs.saveSegmentResult(job, result);
-        hint = continuityFrom(result, hint, tailCount, item.startSec - item.leadOverlapSec);
-        contiguous = true;
-      } catch (e) {
-        await jobs.markFailed(job, item.index, errMessage(e));
-        contiguous = false;
+
+      const assess = (r: TranscribedSegment): SegmentQuality => {
+        const us = r.utterances;
+        const lastGlobal = us.length > 0 ? offset + Math.max(...us.map((u) => u.startSec)) : item.startSec;
+        const tailQuiet = !flat && quietShare(info, lastGlobal + 15, item.endSec) >= 0.7;
+        const clipQuiet = !flat && quietShare(info, item.startSec, item.endSec) >= 0.7;
+        return assessSegment(r, item, { tailQuiet, clipQuiet, flat });
+      };
+
+      interface Attempt {
+        result?: TranscribedSegment;
+        quality?: SegmentQuality;
+        error?: unknown;
+        bytes?: number;
       }
+      const attempt = async (): Promise<Attempt> => {
+        let bytes: number | undefined;
+        try {
+          const segment = await readSegment(source, info, item);
+          bytes = segment.bytes.length;
+          const result = await transcribeSegment(llm, segment, {
+            model,
+            language: settings.language,
+            glossary: opts.glossary,
+            attendees: opts.attendees,
+            previous,
+            rosterNotes: opts.rosterNotes,
+            identityRule: opts.identityRule,
+            temperature: opts.temperature,
+            timeoutMs: opts.timeoutMs,
+            maxTokens: opts.maxTokens,
+          });
+          return { result, quality: assess(result), bytes };
+        } catch (e) {
+          return { error: e, bytes };
+        }
+      };
+      const accept = async (r: TranscribedSegment, q: SegmentQuality): Promise<void> => {
+        await jobs.saveSegmentResult(job!, { ...r, quality: q });
+        if (q.flags.length > 0) await jobs.noteHistory(job!, pos, 'accepted-flagged', q.flags);
+        hint = continuityFrom(r, hint, tailCount, offset);
+        contiguous = true;
+      };
+      const fail = async (message: string): Promise<void> => {
+        await jobs.markFailed(job!, pos, message);
+        contiguous = false;
+      };
+
+      const first = await attempt();
+
+      if (first.error !== undefined) {
+        const { kind } = classifySegmentFailure(first.error);
+        if (kind === 'size') {
+          // Fallback A: halve; remember what size was refused so later segments are split before they are sent.
+          if (splitAllowed) {
+            // Only a real 413 says anything about the size limit; a message-matched refusal may split but teaches no ceiling.
+            if (first.error instanceof GatewayError && first.error.kind === 'too_large') {
+              await jobs.setLearnedMaxBytes(job, 0.8 * (first.bytes ?? segmentByteLength(info, item)));
+            }
+            if (await halve('size')) {
+              pos--;
+              continue;
+            }
+          }
+          await fail(first.error instanceof GatewayError ? first.error.userMessage : errMessage(first.error));
+          continue;
+        }
+        if (kind === 'timeout') {
+          if (qualitySplitAllowed && canSpend(clip) && (await halve('timeout'))) {
+            extraAudioSec += clip;
+            pos--;
+            continue;
+          }
+          await fail(errMessage(first.error));
+          continue;
+        }
+        if (kind === 'fatal') {
+          await fail(errMessage(first.error));
+          continue;
+        }
+        // 'reply' / 'truncated' without any text: handled with the collapsed case below
+      }
+
+      if (first.result && first.quality && first.quality.flags.length === 0) {
+        await accept(first.result, first.quality);
+        continue;
+      }
+
+      // Fallback B, salvage: a truncated reply with a usable prefix keeps it, only the rest is requested again.
+      if (first.result && first.quality && first.quality.flags.includes('truncated') && !first.quality.flags.includes('collapsed')) {
+        const us = first.result.utterances;
+        const lastLocal = us.length > 0 ? Math.max(...us.map((u) => u.startSec)) : 0;
+        const usable = us.length > 0 && (lastLocal >= SALVAGE_MIN_SHARE * clip || (first.result.finishReason === 'length' && lastLocal >= 30));
+        if (usable && depth < MAX_SALVAGE_DEPTH) {
+          const subs = splitPlanItem(info, item, [offset + lastLocal - 10], settings.overlapSeconds, 10);
+          if (subs.length >= 2) {
+            const cutSec = subs[1].startSec;
+            const extra = item.endSec - cutSec + subs[1].leadOverlapSec;
+            if (canSpend(extra)) {
+              const keep: SegmentTranscript = {
+                ...first.result,
+                utterances: us.filter((u) => offset + u.startSec < cutSec),
+                quality: { ...first.quality, flags: [] },
+              };
+              await jobs.splitSegment(job, item.index, subs, 'salvage', keep);
+              await jobs.noteHistory(job, pos, 'salvage', first.quality.flags);
+              extraAudioSec += extra;
+              note = 'split';
+              pos--;
+              continue;
+            }
+          }
+        }
+      }
+
+      // Fallback B, collapsed / unusable: one more try with the same hints, then halves.
+      const attempts: Attempt[] = [first];
+      if (canSpend(clip)) {
+        extraAudioSec += clip;
+        await jobs.noteHistory(job, pos, 'retry', first.quality?.flags);
+        emit('transcribe', pos, job.plan.items.length, 'retry');
+        attempts.push(await attempt());
+      }
+      const scored = attempts
+        .filter((a): a is Attempt & { result: TranscribedSegment; quality: SegmentQuality } => !!a.result && !!a.quality)
+        .map((a) => ({
+          a,
+          score: a.result.utterances.reduce((n, u) => n + u.text.length, 0) - a.quality.flags.length * FLAG_PENALTY_CHARS_PER_SEC * clip,
+        }))
+        .sort((x, y) => y.score - x.score);
+      const best = scored[0]?.a;
+      if (best && best.quality.flags.length === 0) {
+        await accept(best.result, best.quality);
+        continue;
+      }
+      if (qualitySplitAllowed && canSpend(clip) && (await halve('quality'))) {
+        extraAudioSec += clip;
+        pos--;
+        continue;
+      }
+      if (best) {
+        await accept(best.result, best.quality);
+        continue;
+      }
+      const lastError = [...attempts].reverse().find((a) => a.error !== undefined)?.error;
+      await fail(errMessage(lastError));
     }
 
     const failed: FailedSegment[] = job.segments
@@ -151,14 +364,43 @@ export async function transcribeRecording(
       .map((s) => ({ index: s.index, error: s.error ?? 'not transcribed' }));
     if (failed.length > 0 && !opts.allowGaps) return { status: 'partial', failed, info, job };
 
-    emit('stitch', 0, count);
+    emit('stitch', 0, job.plan.items.length);
     const parts: SegmentTranscript[] = job.segments.flatMap((s) => (s.status === 'done' && s.result ? [s.result] : []));
-    const transcript = stitchTranscript(parts, plan, info.durationSec);
+    const transcript = stitchTranscript(parts, job.plan, info.durationSec);
     if (!transcript.model) transcript.model = model;
+    const warnings = flaggedParts(job, transcript);
     await jobs.setStitched(job, transcript);
-    emit('done', 0, count);
-    return { status: 'done', transcript, info, job };
+    emit('done', 0, job.plan.items.length);
+    return { status: 'done', transcript, info, job, ...(warnings.length > 0 ? { warnings } : {}) };
   } finally {
     releaseAudio(info);
   }
+}
+
+const GAP_TRUNCATED = '이 구간의 전사가 중간에 끊겼을 수 있습니다';
+const GAP_COLLAPSED = '이 구간의 전사 형식이 깨져 일부가 빠졌을 수 있습니다';
+
+/** Adds a gap entry for every accepted-but-flagged segment and returns the matching warnings. */
+function flaggedParts(job: JobState, transcript: Transcript): SegmentWarning[] {
+  const warnings: SegmentWarning[] = [];
+  for (const s of job.segments) {
+    const flags = s.status === 'done' ? s.result?.quality?.flags : undefined;
+    const item: SegmentPlanItem | undefined = job.plan.items[s.index];
+    if (!s.result || !flags || flags.length === 0 || !item) continue;
+    const us = s.result.utterances;
+    const lastGlobal = us.length > 0 ? item.startSec - item.leadOverlapSec + Math.max(...us.map((u) => u.startSec)) : item.startSec;
+    let from = item.endSec;
+    if (flags.includes('collapsed')) {
+      from = item.startSec;
+      transcript.gaps.push({ startSec: item.startSec, endSec: item.endSec, reason: GAP_COLLAPSED });
+    }
+    if (flags.includes('truncated')) {
+      const start = Math.min(Math.max(lastGlobal, item.startSec), item.endSec);
+      from = Math.min(from, start);
+      transcript.gaps.push({ startSec: start, endSec: item.endSec, reason: GAP_TRUNCATED });
+    }
+    warnings.push({ startSec: from, endSec: item.endSec, flags: [...flags] });
+  }
+  transcript.gaps.sort((a, b) => a.startSec - b.startSec);
+  return warnings;
 }

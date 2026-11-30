@@ -80,15 +80,26 @@ class Transport {
   }
 
   /** One HTTP exchange with retry; resolves with a 2xx response or throws GatewayError. */
-  async send<T>(method: 'GET' | 'POST', path: string, body: string | undefined, timeoutMs: number, parse: (res: HttpResponse) => T): Promise<T> {
+  async send<T>(
+    method: 'GET' | 'POST',
+    path: string,
+    body: string | undefined,
+    timeoutMs: number,
+    parse: (res: HttpResponse) => T,
+    maxTimeoutAttempts?: number,
+  ): Promise<T> {
     let last: GatewayError | undefined;
-    for (let attempt = 1; attempt <= this.maxAttempts; attempt++) {
+    const attempts = this.maxAttempts;
+    let timeouts = 0;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
       try {
         return parse(await this.once(method, path, body, timeoutMs));
       } catch (e) {
         const err = classifyThrown(e);
         last = err;
-        if (!err.retryable || attempt === this.maxAttempts) throw err;
+        if (err.kind === 'timeout') timeouts++;
+        if (!err.retryable || attempt === attempts) throw err;
+        if (err.kind === 'timeout' && maxTimeoutAttempts !== undefined && timeouts >= Math.max(1, maxTimeoutAttempts)) throw err;
         const exp = Math.min(this.baseDelayMs * 2 ** (attempt - 1), MAX_BACKOFF_MS);
         const jittered = exp * (0.5 + this.random() * 0.5);
         const wait = Math.max(jittered, Math.min(err.retryAfterMs ?? 0, 30000));
@@ -109,7 +120,8 @@ class Transport {
           ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         },
         body,
-        timeoutMs,
+        // timers and AbortSignal.timeout() accept whole milliseconds only
+        timeoutMs: Number.isFinite(timeoutMs) ? Math.max(1, Math.round(timeoutMs)) : timeoutMs,
       });
     } catch (e) {
       throw classifyThrown(e);
@@ -130,7 +142,10 @@ function extractContent(content: unknown): string | null {
   return null;
 }
 
-function parseChatResponse(res: HttpResponse): ChatResult {
+/** Finish reasons that mean the model ended normally (an empty answer then means it had nothing to say). */
+const NORMAL_FINISH = new Set(['stop', 'end_turn', 'eos']);
+
+function parseChatResponse(res: HttpResponse, allowEmpty = false): ChatResult {
   let j: any;
   try {
     j = JSON.parse(res.text);
@@ -138,10 +153,18 @@ function parseChatResponse(res: HttpResponse): ChatResult {
     throw new GatewayError('invalid_response', { status: res.status, detail: 'body is not JSON' });
   }
   const text = extractContent(j?.choices?.[0]?.message?.content);
+  const rawFinish = j?.choices?.[0]?.finish_reason;
+  const finishReason = typeof rawFinish === 'string' && rawFinish !== '' ? rawFinish : undefined;
   if (text === null || text === '') {
-    throw new GatewayError('invalid_response', { status: res.status, detail: 'empty completion', retryable: true });
+    // Cut at the token limit before any text: retrying the same request would hit the same limit.
+    // Only the transcription caller (allowEmpty) treats it as final; other callers keep the retried "empty completion".
+    if (finishReason === 'length' && allowEmpty) throw new GatewayError('invalid_response', { status: res.status, detail: 'length', retryable: false });
+    if (!(allowEmpty && (finishReason === undefined || NORMAL_FINISH.has(finishReason.toLowerCase())))) {
+      throw new GatewayError('invalid_response', { status: res.status, detail: 'empty completion', retryable: true });
+    }
   }
-  const result: ChatResult = { text };
+  const result: ChatResult = { text: text ?? '' };
+  if (finishReason !== undefined) result.finishReason = finishReason;
   const u = j?.usage;
   if (u && (typeof u.prompt_tokens === 'number' || typeof u.completion_tokens === 'number')) {
     result.usage = { promptTokens: Number(u.prompt_tokens ?? 0), completionTokens: Number(u.completion_tokens ?? 0) };
@@ -156,7 +179,14 @@ export function createLlmClient(http: HttpClient, cfg: EndpointConfig, opts: Gat
   const schemaUnsupported = new Set<string>();
 
   async function call(req: ChatRequest, mode: JsonMode): Promise<ChatResult> {
-    return transport.send('POST', '/v1/chat/completions', buildBody(req, mode), req.timeoutMs ?? transport.defaultTimeoutMs, parseChatResponse);
+    return transport.send(
+      'POST',
+      '/v1/chat/completions',
+      buildBody(req, mode),
+      req.timeoutMs ?? transport.defaultTimeoutMs,
+      (res) => parseChatResponse(res, req.allowEmpty === true),
+      req.maxTimeoutAttempts,
+    );
   }
 
   return {

@@ -1,0 +1,51 @@
+import { describe, expect, it } from 'vitest';
+import { SETTINGS_VERSION, migrateSettings } from '../src/settingsMigration';
+import { DEFAULT_SETTINGS } from '../src/types';
+
+describe('migrateSettings', () => {
+  it('drops the version-1 default segment values so the new defaults apply', () => {
+    const out = migrateSettings({ language: 'en', maxSegmentSeconds: 300, maxSegmentBytes: 15_000_000 });
+    expect(out).toEqual({ language: 'en', settingsVersion: 2 });
+    expect('maxSegmentSeconds' in out!).toBe(false);
+    expect('maxSegmentBytes' in out!).toBe(false);
+  });
+
+  it('keeps values the user changed', () => {
+    const out = migrateSettings({ maxSegmentSeconds: 600, maxSegmentBytes: 10_000_000 });
+    expect(out).toEqual({ maxSegmentSeconds: 600, maxSegmentBytes: 10_000_000, settingsVersion: 2 });
+  });
+
+  it('drops only the value that equals an old default', () => {
+    expect(migrateSettings({ maxSegmentSeconds: 300, maxSegmentBytes: 10_000_000 })).toEqual({
+      maxSegmentBytes: 10_000_000,
+      settingsVersion: 2,
+    });
+  });
+
+  it('leaves version-2 data untouched', () => {
+    const saved = { settingsVersion: 2, maxSegmentSeconds: 300, maxSegmentBytes: 15_000_000 };
+    expect(migrateSettings(saved)).toEqual(saved);
+  });
+
+  it('does not downgrade data written by a newer build, but still stamps old data', () => {
+    expect(migrateSettings({ settingsVersion: SETTINGS_VERSION + 3, language: 'en' })?.settingsVersion).toBe(SETTINGS_VERSION + 3);
+    expect(migrateSettings({ language: 'en' })?.settingsVersion).toBe(SETTINGS_VERSION);
+  });
+
+  it('new defaults apply after the merge: old default values are dropped, chosen ones win', () => {
+    const merged = (saved: object) => ({ ...DEFAULT_SETTINGS, ...migrateSettings(saved) });
+    expect(merged({ maxSegmentSeconds: 300, maxSegmentBytes: 15_000_000 })).toMatchObject({ maxSegmentSeconds: 900, maxSegmentBytes: 20_000_000 });
+    expect(merged({ maxSegmentSeconds: 450 }).maxSegmentSeconds).toBe(450);
+  });
+
+  it('returns null for missing or non-object data', () => {
+    for (const bad of [null, undefined, 'x', 5, true, []]) expect(migrateSettings(bad)).toBeNull();
+  });
+
+  it('sets the current version and does not mutate its input', () => {
+    const saved = { maxSegmentSeconds: 300 };
+    const out = migrateSettings(saved);
+    expect(out?.settingsVersion).toBe(SETTINGS_VERSION);
+    expect(saved).toEqual({ maxSegmentSeconds: 300 });
+  });
+});

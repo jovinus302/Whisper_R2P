@@ -32,6 +32,8 @@ export class GatewayError extends Error {
   readonly userMessage: string;
   /** Server-suggested wait before retrying (Retry-After), if any. */
   readonly retryAfterMs: number | undefined;
+  /** Short reason (server message or client-side cause such as `length`), without secrets. */
+  readonly detail: string | undefined;
 
   private readonly forceRetry: boolean | undefined;
 
@@ -43,6 +45,7 @@ export class GatewayError extends Error {
     this.status = opts.status;
     this.userMessage = USER_MESSAGES[kind];
     this.retryAfterMs = opts.retryAfterMs;
+    this.detail = opts.detail ? opts.detail.slice(0, 200) : undefined;
     this.forceRetry = opts.retryable;
   }
 
@@ -98,7 +101,7 @@ function parseRetryAfter(v: string | undefined): number | undefined {
   return undefined;
 }
 
-/** Maps an exception thrown by the injected HttpClient (timeout/network). */
+/** Maps an exception thrown by the injected HttpClient (timeout/network). Rethrows programming errors (TypeError/RangeError that are no fetch failure). */
 export function classifyThrown(e: unknown): GatewayError {
   if (e instanceof GatewayError) return e;
   const name = e instanceof Error ? e.name : '';
@@ -106,5 +109,10 @@ export function classifyThrown(e: unknown): GatewayError {
   if (name === 'AbortError' || name === 'TimeoutError' || msg.startsWith('요청 시간 초과') || /time(d)? ?out|ETIMEDOUT/i.test(msg)) {
     return new GatewayError('timeout');
   }
+  // A bug in our own code (bad argument, out-of-range value) is not a connectivity problem: let it surface as it is.
+  if ((e instanceof TypeError || e instanceof RangeError) && !FETCH_FAILURE.test(msg)) throw e;
   return new GatewayError('network');
 }
+
+/** Messages of the TypeErrors that fetch implementations raise for connection failures. */
+const FETCH_FAILURE = /fetch|network|socket|ECONN|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|certificate|ssl|tls|load failed|failed to/i;

@@ -1,0 +1,23 @@
+import type { R2PSettings } from './types';
+
+export const SETTINGS_VERSION = 2;
+
+/** Defaults of settings version 1. A saved value equal to one of these was never chosen by the user. */
+const V1_DEFAULT_SEGMENT_SECONDS = 300;
+const V1_DEFAULT_SEGMENT_BYTES = 15_000_000;
+
+/**
+ * Upgrades saved plugin data before it is merged over DEFAULT_SETTINGS. Values equal to an older default are dropped so
+ * the new default applies; values the user changed are kept. Pure (no Obsidian imports).
+ */
+export function migrateSettings(saved: unknown): Partial<R2PSettings> | null {
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return null;
+  const s: Record<string, unknown> = { ...(saved as Record<string, unknown>) };
+  const v = typeof s.settingsVersion === 'number' ? s.settingsVersion : 1;
+  if (v < 2) {
+    if (s.maxSegmentSeconds === V1_DEFAULT_SEGMENT_SECONDS) delete s.maxSegmentSeconds;
+    if (s.maxSegmentBytes === V1_DEFAULT_SEGMENT_BYTES) delete s.maxSegmentBytes;
+  }
+  s.settingsVersion = Math.max(v, SETTINGS_VERSION); // data written by a newer build keeps its version
+  return s as Partial<R2PSettings>;
+}

@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { inspectAudio, planSegments, releaseAudio } from '../../src/audio';
+import {
+  GATEWAY_MAX_SEGMENT_BYTES,
+  findQuietCut,
+  inspectAudio,
+  isFlatRecording,
+  planSegments,
+  quietShare,
+  releaseAudio,
+  segmentByteLength,
+  splitPlanItem,
+} from '../../src/audio';
 import type { AudioInfo, AudioSource } from '../../src/types';
 import { TONE_SILENCES, buildMp4, fixtureSource } from './helpers';
 
@@ -66,6 +76,26 @@ describe('planSegments', () => {
     const plan = planSegments(info, { maxSegmentSeconds: 900, maxSegmentBytes, overlapSeconds: 3 });
     expect(plan.items).toHaveLength(Math.ceil(info.durationSec / segLen));
     expect(Math.abs(plan.items[1].startSec - segLen)).toBeLessThanOrEqual(FD);
+  });
+
+  it('never stretches a byte-limited plan past the byte budget, even to fold a tiny last segment', async () => {
+    const maxSegmentBytes = 500_000;
+    const probe = buildMp4({ frameSizes: new Array<number>(Math.round((100 * 48000) / 1024)).fill(333), constantStsz: true });
+    const bps = (await inspectAudio(src(probe.blob))).bytesPerSecond;
+    const byBytes = Math.floor((0.8 * maxSegmentBytes) / bps);
+    // duration = 3 full segments + 20 s: the last one is tiny and stretching the others by 20 s / 3 would exceed byBytes
+    const n = Math.round(((3 * byBytes + 20) * 48000) / 1024);
+    const info = await inspectAudio(src(buildMp4({ frameSizes: new Array<number>(n).fill(333), constantStsz: true }).blob));
+    const plan = planSegments(info, { maxSegmentSeconds: 900, maxSegmentBytes, overlapSeconds: 3 });
+    expect(plan.items).toHaveLength(4);
+    for (const it of plan.items) expect((it.endSec - it.startSec) * bps).toBeLessThanOrEqual(0.8 * maxSegmentBytes + 2 * bps * FD);
+  });
+
+  it('still folds a tiny last segment when the plan is limited by seconds and the stretch stays within 10 %', async () => {
+    const n = Math.round(((3 * 100 + 20) * 48000) / 1024);
+    const info = await inspectAudio(src(buildMp4({ frameSizes: new Array<number>(n).fill(333), constantStsz: true }).blob));
+    const plan = planSegments(info, { maxSegmentSeconds: 100, ...BIG, overlapSeconds: 3 });
+    expect(plan.items).toHaveLength(3);
   });
 
   it('keeps first/last frames consistent and preserves the total frame count', async () => {
@@ -139,5 +169,123 @@ describe('planSegments', () => {
       const bytes = (it.lastFrame - it.firstFrame) * (341 + 7);
       expect(bytes).toBeLessThan(15_000_000);
     }
+  });
+});
+
+/** A recording of the given length whose frame sizes follow `sizeAt(second)`. */
+async function recording(seconds: number, sizeAt: (t: number) => number): Promise<AudioInfo> {
+  const n = Math.round((seconds * 48000) / 1024);
+  const m = buildMp4({ frameSizes: Array.from({ length: n }, (_, i) => sizeAt(i * FD) + ((i * 37) % 11)) });
+  return inspectAudio(src(m.blob, Math.floor(Math.random() * 1e9)));
+}
+
+describe('planSegments: last segment and limits', () => {
+  it('avoids a tiny last segment (905 s at 900 s gives one, 1000 s gives two)', async () => {
+    const opts = { maxSegmentSeconds: 900, maxSegmentBytes: 1e12, overlapSeconds: 3 };
+    const a = await recording(905, () => 300);
+    expect(planSegments(a, opts).items).toHaveLength(1);
+    const b = await recording(1000, () => 300);
+    expect(planSegments(b, opts).items).toHaveLength(2);
+    const c = await recording(1800 + 50, () => 300);
+    const items = planSegments(c, opts).items;
+    expect(items).toHaveLength(2);
+    expect(items.at(-1)!.endSec - items.at(-1)!.startSec).toBeLessThanOrEqual(1.1 * 900 + 2);
+  });
+
+  it('keeps the count when folding the last segment would stretch it by more than 10 %', async () => {
+    const opts = { maxSegmentSeconds: 100, maxSegmentBytes: 1e12, overlapSeconds: 3 };
+    const info = await recording(215, () => 300); // 100 + 100 + 15: 107.5 per segment would be +7.5 %
+    expect(planSegments(info, opts).items).toHaveLength(2);
+    const info2 = await recording(255, () => 300); // 100 + 100 + 55 -> 127.5 per segment is too long
+    expect(planSegments(info2, opts).items).toHaveLength(3);
+  });
+
+  it('exposes the gateway byte clamp used by the pipeline', () => {
+    expect(GATEWAY_MAX_SEGMENT_BYTES).toBe(24_000_000);
+  });
+});
+
+describe('findQuietCut', () => {
+  it('picks the quiet window and falls back to the target for flat data', () => {
+    const sizes = Array.from({ length: 400 }, (_, i) => (i >= 200 && i < 260 ? 5 : 300));
+    const cut = findQuietCut(sizes, 150, 100, 300, 47);
+    expect(cut).toBeGreaterThanOrEqual(215);
+    expect(cut).toBeLessThanOrEqual(245);
+    expect(findQuietCut(new Array(400).fill(300), 150, 100, 300, 47)).toBe(150);
+    expect(findQuietCut(new Array(400).fill(300), 50, 100, 300, 47)).toBe(100);
+  });
+});
+
+describe('splitPlanItem and segmentByteLength', () => {
+  it('halves a segment near a quiet spot, tiles the frame range and keeps the first lead', async () => {
+    // loud everywhere, quiet around 480 s
+    const info = await recording(900, (t) => (t >= 477 && t < 483 ? 5 : 300));
+    const [seg0, seg1] = planSegments(info, { maxSegmentSeconds: 450, maxSegmentBytes: 1e12, overlapSeconds: 8 }).items;
+    expect(seg1.leadOverlapSec).toBeGreaterThan(0);
+    const mid = (seg1.startSec + seg1.endSec) / 2;
+    const subs = splitPlanItem(info, seg1, [mid], 8, 50);
+    expect(subs).toHaveLength(2);
+    expect(subs[0]).toMatchObject({ startSec: seg1.startSec, leadOverlapSec: seg1.leadOverlapSec, firstFrame: seg1.firstFrame, splitDepth: 1 });
+    expect(subs[1].lastFrame).toBe(seg1.lastFrame);
+    expect(subs[1].endSec).toBe(seg1.endSec);
+    expect(subs[0].lastFrame).toBe(Math.round(subs[1].startSec / FD));
+    expect(subs[1].startSec).toBeCloseTo(mid, -2);
+    expect(subs[1].leadOverlapSec).toBeCloseTo(8, 0);
+    expect(subs[1].firstFrame).toBe(subs[0].lastFrame - Math.ceil(8 / FD));
+    expect(seg0.lastFrame).toBeLessThan(seg1.lastFrame);
+    // a second level carries the depth
+    const deeper = splitPlanItem(info, subs[0], [(subs[0].startSec + subs[0].endSec) / 2], 8, 20);
+    expect(deeper.every((d) => d.splitDepth === 2)).toBe(true);
+  });
+
+  it('snaps the cut into a quiet region', async () => {
+    const info = await recording(600, (t) => (t >= 300 && t < 306 ? 5 : 300));
+    const item = planSegments(info, { maxSegmentSeconds: 900, maxSegmentBytes: 1e12, overlapSeconds: 8 }).items[0];
+    const [, b] = splitPlanItem(info, item, [290], 8, 30);
+    expect(b.startSec).toBeGreaterThan(299);
+    expect(b.startSec).toBeLessThan(307);
+  });
+
+  it('supports several cuts, keeps them inside the item and returns the item when none is possible', async () => {
+    const info = await recording(300, () => 300);
+    const item = planSegments(info, { maxSegmentSeconds: 900, maxSegmentBytes: 1e12, overlapSeconds: 8 }).items[0];
+    const subs = splitPlanItem(info, item, [100, 200], 8, 10);
+    expect(subs).toHaveLength(3);
+    expect(subs.map((s) => s.startSec)).toEqual([...subs.map((s) => s.startSec)].sort((a, b) => a - b));
+    expect(subs[0].firstFrame).toBe(0);
+    expect(subs[2].lastFrame).toBe(item.lastFrame);
+    // a target at the very edge is pushed in by the margin; a duplicate target is dropped
+    const edge = splitPlanItem(info, item, [1, 1.5], 8, 10);
+    expect(edge).toHaveLength(3); // the second target is pushed 30 s past the first cut
+    expect(edge[1].startSec).toBeGreaterThanOrEqual(30 - 2 * FD);
+    expect(edge[2].startSec).toBeGreaterThanOrEqual(edge[1].startSec + 30 - 2 * FD);
+    expect(splitPlanItem(info, item, [100, 100], 8, 10)).toHaveLength(3);
+    const one = { ...item, endSec: FD, firstFrame: 0, lastFrame: 1, leadOverlapSec: 0 };
+    expect(splitPlanItem(info, one, [FD / 2], 8, 1)).toEqual([one]);
+  });
+
+  it('measures the upload size of an item including ADTS headers', async () => {
+    const info = await recording(60, () => 300);
+    const item = planSegments(info, { maxSegmentSeconds: 900, maxSegmentBytes: 1e12, overlapSeconds: 8 }).items[0];
+    const frames = item.lastFrame - item.firstFrame;
+    expect(segmentByteLength(info, item)).toBeGreaterThanOrEqual(frames * 307);
+    expect(segmentByteLength(info, item)).toBeLessThanOrEqual(frames * 318);
+  });
+});
+
+describe('quietShare and isFlatRecording', () => {
+  it('reports a quiet tail and a loud middle', async () => {
+    const info = await recording(300, (t) => (t >= 250 ? 5 : 300));
+    expect(quietShare(info, 255, 300)).toBeGreaterThanOrEqual(0.9);
+    expect(quietShare(info, 20, 200)).toBe(0);
+    expect(quietShare(info, 10, 10)).toBe(0);
+    expect(isFlatRecording(info)).toBe(false);
+  });
+
+  it('flat recordings are flat and have no quiet share', async () => {
+    const m = buildMp4({ frameSizes: new Array<number>(Math.round((120 * 48000) / 1024)).fill(300), constantStsz: true });
+    const info = await inspectAudio(src(m.blob, 777));
+    expect(isFlatRecording(info)).toBe(true);
+    expect(quietShare(info, 0, 120)).toBe(0);
   });
 });

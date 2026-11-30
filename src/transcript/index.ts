@@ -1,4 +1,5 @@
-export { transcribeSegment, continuityFrom, buildTranscriptionPrompt } from './transcribe';
+export { transcribeSegment, continuityFrom, buildTranscriptionPrompt, transcriptionBudget } from './transcribe';
+export { SegmentReplyError } from './replyError';
 export type { TranscribeHints, TranscribedSegment, PreviousHints, SpeakerNote } from './transcribe';
 export { stitchTranscript, normalizeText, textCoverage, findAnchor } from './stitch';
 export type { StitchOptions } from './stitch';
