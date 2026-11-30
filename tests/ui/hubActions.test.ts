@@ -59,6 +59,11 @@ describe('hubActions', () => {
     expect(jobs[0]).toMatchObject({ fingerprint: 'f1', enabled: true });
   });
 
+  it('open-view is the first item of the new section', () => {
+    expect(hubActions(base()).filter((a) => a.section === 'new').map((a) => a.id)).toEqual(['open-view', 'process-recording', 'paste-transcript']);
+    expect(find(base(), 'open-view')).toMatchObject({ label: '회의 화면 열기', enabled: true });
+  });
+
   it('recording is primary only on an empty hub', () => {
     expect(find(base(), 'process-recording')?.primary).toBe(true);
   });

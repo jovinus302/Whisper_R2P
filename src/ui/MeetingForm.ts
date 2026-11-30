@@ -39,7 +39,7 @@ export class MeetingForm {
 
     const pr = row('프로젝트');
     this.projectEl = pr.createEl('select');
-    this.projectEl.createEl('option', { value: AUTO, text: '자동 (전사 내용으로 판단)' });
+    this.projectEl.createEl('option', { value: AUTO, text: '자동 (기존 프로젝트 중에서만, 없으면 미분류)' });
     this.projectEl.createEl('option', { value: NEW, text: '새 프로젝트…' });
     this.newProjectEl = pr.createEl('input', { type: 'text', placeholder: '새 프로젝트 이름' });
     this.newProjectEl.addClass('r2p-hidden');

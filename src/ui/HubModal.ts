@@ -89,6 +89,9 @@ export class HubModal extends Modal {
     this.close();
     const path = this.ctx?.meeting?.path ?? null;
     switch (a.id) {
+      case 'open-view':
+        this.actions.openView();
+        return;
       case 'open-settings':
         this.actions.openSettings();
         return;

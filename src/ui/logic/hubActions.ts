@@ -1,4 +1,5 @@
 export type HubActionId =
+  | 'open-view'
   | 'open-settings'
   | 'show-progress'
   | 'resume-job'
@@ -159,6 +160,14 @@ export function hubActions(ctx: HubContext): HubAction[] {
     });
   }
 
+  out.push({
+    id: 'open-view',
+    section: 'new',
+    label: '회의 화면 열기',
+    desc: '회의 목록·요약·전사를 한 화면에서 봅니다',
+    icon: 'layout-list',
+    enabled: true,
+  });
   const recEnabled = both && !running;
   out.push({
     id: 'process-recording',

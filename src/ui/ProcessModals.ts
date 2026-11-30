@@ -10,6 +10,7 @@ import {
 } from '../app';
 import { MeetingForm } from './MeetingForm';
 import { friendlySegmentError, type ErrorAction } from './logic/errors';
+import { DUPLICATE_MESSAGE, LOCKED_MESSAGE, duplicateChoices, lockedChoices, type RunOptions } from './logic/reprocess';
 import { acquireWakeLock, errorText, openNote, readClipboard, renderError, type WakeLockHandle } from './util';
 
 const STAGE_TEXT: Record<string, string> = {
@@ -32,6 +33,11 @@ function doneMessage(warnings: number, extra = ''): string {
 }
 
 /** Modal base: a status line, a progress bar and a button row that can be rebuilt per state. */
+export interface ModalDoneOptions {
+  /** Called with the meeting note path instead of opening the note. */
+  onDone?: (notePath: string) => void;
+}
+
 abstract class ProgressModal extends Modal {
   protected statusEl!: HTMLElement;
   protected barEl!: HTMLProgressElement;
@@ -44,9 +50,16 @@ abstract class ProgressModal extends Modal {
     app: App,
     protected readonly getDeps: () => AppDeps,
     protected readonly onOpenSettings?: () => void,
+    protected readonly opts: ModalDoneOptions = {},
   ) {
     super(app);
     this.modalEl.addClass('r2p-modal');
+  }
+
+  /** Hands the finished meeting note to the caller (R2P view) or opens it in the editor. */
+  protected openResult(notePath: string): void {
+    if (this.opts.onDone) this.opts.onDone(notePath);
+    else void openNote(this.app, notePath);
   }
 
   protected buildProgress(parent: HTMLElement): void {
@@ -111,8 +124,8 @@ export class ProcessRecordingModal extends ProgressModal {
   private abort: AbortController | null = null;
   private wake: WakeLockHandle | null = null;
 
-  constructor(app: App, getDeps: () => AppDeps, onOpenSettings?: () => void) {
-    super(app, getDeps, onOpenSettings);
+  constructor(app: App, getDeps: () => AppDeps, onOpenSettings?: () => void, opts: ModalDoneOptions = {}) {
+    super(app, getDeps, onOpenSettings, opts);
   }
 
   onOpen(): void {
@@ -139,7 +152,7 @@ export class ProcessRecordingModal extends ProgressModal {
     this.setButtons([{ text: '처리 시작', cta: true, onClick: () => void this.run({}) }]);
   }
 
-  private async run(opts: { allowGaps?: boolean; allowDuplicate?: boolean }): Promise<void> {
+  private async run(opts: RunOptions): Promise<void> {
     if (!this.file) {
       this.status('녹음 파일을 먼저 선택해 주세요.', true);
       return;
@@ -172,6 +185,8 @@ export class ProcessRecordingModal extends ProgressModal {
           signal: abort.signal,
           allowGaps: opts.allowGaps,
           allowDuplicate: opts.allowDuplicate,
+          duplicateMode: opts.duplicateMode,
+          overwriteReviewed: opts.overwriteReviewed,
           onProgress: (p) => {
             if (this.closed) return;
             this.status(progressText(p));
@@ -211,12 +226,12 @@ export class ProcessRecordingModal extends ProgressModal {
     this.status('취소하는 중 (진행 중인 단계가 끝나면 멈춥니다)');
   }
 
-  private handle(result: ProcessRecordingResult, opts: { allowGaps?: boolean; allowDuplicate?: boolean }): void {
+  private handle(result: ProcessRecordingResult, opts: RunOptions): void {
     if (result.status === 'done') {
       new Notice(doneMessage(result.final.warnings.length, ` (구간 ${result.segmentCount}개${result.resumed ? ', 이어서 처리' : ''})`));
       if (result.final.summaryError) new Notice('요약에 실패해 전사만 저장했습니다. 노트의 안내를 확인하세요.');
       if (!this.closed) {
-        void openNote(this.app, result.notePath);
+        this.openResult(result.notePath);
         this.close();
       }
       return;
@@ -227,12 +242,25 @@ export class ProcessRecordingModal extends ProgressModal {
     this.form.disable(false);
     switch (result.status) {
       case 'duplicate':
-        this.status('이미 처리한 녹음입니다.');
-        this.setButtons([
-          { text: '기존 노트 열기', cta: true, onClick: () => void openNote(this.app, result.notePath).then(() => this.close()) },
-          { text: '그래도 다시 처리', onClick: () => void this.run({ ...opts, allowDuplicate: true }) },
-        ]);
+      case 'locked': {
+        const locked = result.status === 'locked';
+        this.status(locked ? LOCKED_MESSAGE : DUPLICATE_MESSAGE);
+        const notePath = result.notePath;
+        const choices = locked ? lockedChoices(opts) : duplicateChoices(opts);
+        this.setButtons(
+          choices.map((c) => ({
+            text: c.text,
+            cta: c.cta,
+            onClick: () => {
+              if (c.options === null) {
+                this.openResult(notePath);
+                this.close();
+              } else void this.run(c.options);
+            },
+          })),
+        );
         return;
+      }
       case 'partial': {
         const list = result.failed.map((f) => `구간 ${f.index + 1}`).join(', ');
         this.status(`${result.failed.length}개 구간 실패 (${list})`, true);
@@ -268,8 +296,8 @@ export class PasteTranscriptModal extends ProgressModal {
   private abort: AbortController | null = null;
   private wake: WakeLockHandle | null = null;
 
-  constructor(app: App, getDeps: () => AppDeps, onOpenSettings?: () => void) {
-    super(app, getDeps, onOpenSettings);
+  constructor(app: App, getDeps: () => AppDeps, onOpenSettings?: () => void, opts: ModalDoneOptions = {}) {
+    super(app, getDeps, onOpenSettings, opts);
   }
 
   onOpen(): void {
@@ -321,7 +349,7 @@ export class PasteTranscriptModal extends ProgressModal {
       new Notice(doneMessage(r.final.warnings.length));
       if (r.final.summaryError) new Notice('요약에 실패해 전사만 저장했습니다. 노트의 안내를 확인하세요.');
       if (!this.closed) {
-        void openNote(this.app, r.notePath);
+        this.openResult(r.notePath);
         this.close();
       }
     } catch (e) {

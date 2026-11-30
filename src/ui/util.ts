@@ -2,6 +2,7 @@ import { App, Notice, TFile } from 'obsidian';
 import { parseHms } from '../vault';
 import { friendlyError, type ErrorAction, type FriendlyError } from './logic/errors';
 import { meetingPathFor } from './logic/meetingPath';
+import { VIEW_TYPE_R2P } from './view/constants';
 import type { R2PSettings } from '../types';
 
 export async function readClipboard(): Promise<string | null> {
@@ -24,9 +25,13 @@ export async function writeClipboard(text: string): Promise<boolean> {
 
 export { acquireWakeLock, type WakeLockHandle } from '../platform/wakeLock';
 
-export async function openNote(app: App, path: string): Promise<void> {
+/** Opens a note; never replaces the R2P view (a new tab is used when it is the active view or `newTab` is set). */
+export async function openNote(app: App, path: string, opts: { newTab?: boolean } = {}): Promise<void> {
   const f = app.vault.getAbstractFileByPath(path);
-  if (f instanceof TFile) await app.workspace.getLeaf(false).openFile(f);
+  if (f instanceof TFile) {
+    const inR2P = app.workspace.getMostRecentLeaf()?.view.getViewType() === VIEW_TYPE_R2P;
+    await app.workspace.getLeaf(opts.newTab || inR2P ? 'tab' : false).openFile(f);
+  }
   else new Notice(`노트를 찾을 수 없습니다: ${path}`);
 }
 

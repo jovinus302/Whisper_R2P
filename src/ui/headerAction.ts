@@ -1,13 +1,13 @@
 import { MarkdownView, type Plugin } from 'obsidian';
 
-/** Adds a header button "R2P 회의 메뉴" (icon 'mic') to Markdown views showing a meeting or transcript note. */
+/** Adds a header button "R2P 화면에서 보기" (icon 'layout-list') to Markdown views showing a meeting or transcript note. */
 export class MeetingHeaderActions {
   private readonly buttons = new Map<MarkdownView, HTMLElement>();
 
   constructor(
     private readonly plugin: Plugin,
     private readonly isMeeting: (path: string) => boolean,
-    private readonly onClick: () => void,
+    private readonly onClick: (filePath: string) => void,
   ) {}
 
   register(): void {
@@ -29,7 +29,7 @@ export class MeetingHeaderActions {
       const el = this.buttons.get(view);
       if (wanted) {
         if (!el || !el.isConnected) {
-          const btn = view.addAction('mic', 'R2P 회의 메뉴', this.onClick);
+          const btn = view.addAction('layout-list', 'R2P 화면에서 보기', () => this.onClick(view.file?.path ?? ''));
           btn.addClass('r2p-header-action');
           this.buttons.set(view, btn);
         }

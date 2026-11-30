@@ -1,4 +1,4 @@
-import { Plugin, TFile } from 'obsidian';
+import { Plugin, TFile, type WorkspaceLeaf } from 'obsidian';
 import { listSpeakers, loadMeeting, type AppDeps } from './app';
 import { createLlmClient, listModels } from './gateway';
 import { JobStore } from './jobs/store';
@@ -14,10 +14,16 @@ import { MeetingHeaderActions } from './ui/headerAction';
 import { HubModal } from './ui/HubModal';
 import { keysReady, type HubContext } from './ui/logic/hubActions';
 import { meetingPathFor } from './ui/logic/meetingPath';
+import { HOME, type Route } from './ui/logic/route';
+import { VIEW_TYPE_R2P } from './ui/view/constants';
+import { MeetingIndex } from './ui/view/MeetingIndex';
+import { R2PView } from './ui/view/R2PView';
+import type { ViewHost } from './ui/view/types';
 
-export default class R2PPlugin extends Plugin {
+export default class R2PPlugin extends Plugin implements ViewHost {
   settings: R2PSettings = structuredClone(DEFAULT_SETTINGS);
   actions!: R2PActions;
+  index!: MeetingIndex;
   private headerActions: MeetingHeaderActions | null = null;
 
   async onload(): Promise<void> {
@@ -26,6 +32,10 @@ export default class R2PPlugin extends Plugin {
     const testConnection: TestConnection = (cfg) => listModels(obsidianHttpClient(), cfg);
     this.addSettingTab(new R2PSettingTab(this.app, this, testConnection));
     this.actions = new R2PActions(this);
+    this.index = new MeetingIndex(this.app, () => this.settings.rootFolder);
+    this.index.attach(this);
+    this.registerView(VIEW_TYPE_R2P, (leaf) => new R2PView(leaf, this));
+    this.actions.openViewImpl = (r) => void this.openView(r);
     this.actions.openHubImpl = () =>
       new HubModal(
         this.app,
@@ -42,7 +52,10 @@ export default class R2PPlugin extends Plugin {
       this.headerActions = new MeetingHeaderActions(
         this,
         (p) => meetingPathFor(p, this.settings.rootFolder) !== null,
-        () => this.actions.openHub(),
+        (p) => {
+          const m = meetingPathFor(p, this.settings.rootFolder);
+          if (m) void this.openView({ screen: 'meeting', path: m, tab: 'summary' });
+        },
       );
       this.headerActions.register();
     });
@@ -50,6 +63,23 @@ export default class R2PPlugin extends Plugin {
 
   onunload(): void {
     this.headerActions?.removeAll();
+    // R2P view leaves are deliberately not detached: Obsidian restores them with the layout.
+  }
+
+  /** Opens (or reveals) the one R2P meetings tab, optionally at a route. */
+  async openView(route?: Route): Promise<void> {
+    const ws = this.app.workspace;
+    let leaf: WorkspaceLeaf | null = ws.getLeavesOfType(VIEW_TYPE_R2P)[0] ?? null;
+    const fresh = leaf === null;
+    if (!leaf) leaf = ws.getLeaf('tab');
+    if (fresh || route) await leaf.setViewState({ type: VIEW_TYPE_R2P, active: true, state: { v: 1, route: route ?? HOME } });
+    const l = leaf as WorkspaceLeaf & { loadIfDeferred?: () => Promise<void> };
+    if (typeof l.loadIfDeferred === 'function') await l.loadIfDeferred();
+    await Promise.resolve(ws.revealLeaf(leaf));
+  }
+
+  get pluginDir(): string {
+    return this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`;
   }
 
   private async buildHubContext(): Promise<HubContext> {
@@ -71,13 +101,20 @@ export default class R2PPlugin extends Plugin {
   }
 
   private registerEntryPoints(): void {
-    this.addRibbonIcon('mic', 'R2P 회의 메뉴', () => this.actions.openHub());
+    this.addRibbonIcon('mic', 'R2P 회의', () => void this.openView());
 
     this.registerEvent(
       this.app.workspace.on('file-menu', (menu, file) => {
         if (!(file instanceof TFile)) return;
         const path = meetingPathFor(file.path, this.settings.rootFolder);
         if (!path) return;
+        menu.addItem((i) =>
+          i
+            .setTitle('R2P 화면에서 보기')
+            .setIcon('layout-list')
+            .setSection('action')
+            .onClick(() => void this.openView({ screen: 'meeting', path, tab: 'summary' })),
+        );
         menu.addItem((i) => i.setTitle('GPT에 보내기').setIcon('send').setSection('action').onClick(() => this.actions.gptSend(path)));
         menu.addItem((i) =>
           i.setTitle('GPT 답변 붙여넣기').setIcon('clipboard-paste').setSection('action').onClick(() => this.actions.gptPaste(path)),
@@ -104,7 +141,7 @@ export default class R2PPlugin extends Plugin {
     const llm = createLlmClient(http, { baseUrl: s.llm.baseUrl, apiKey: s.llm.apiKey });
     const same = s.llm.baseUrl === s.transcribe.baseUrl && s.llm.apiKey === s.transcribe.apiKey;
     const transcribeLlm = same ? llm : createLlmClient(http, { baseUrl: s.transcribe.baseUrl, apiKey: s.transcribe.apiKey });
-    const pluginDir = this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`;
+    const pluginDir = this.pluginDir;
     return {
       vault: obsidianVaultAdapter(this.app),
       llm,
@@ -124,6 +161,17 @@ export default class R2PPlugin extends Plugin {
     };
 
     this.addCommand({ id: 'r2p-open-hub', name: 'R2P 메뉴 열기', callback: () => a.openHub() });
+    this.addCommand({ id: 'r2p-open-view', name: '회의 화면 열기', callback: () => void this.openView() });
+    this.addCommand({
+      id: 'r2p-show-meeting-in-view',
+      name: '이 회의를 R2P 화면에서 보기',
+      checkCallback: (checking) => {
+        const path = meetingPathFor(this.app.workspace.getActiveFile()?.path ?? '', this.settings.rootFolder);
+        if (!path) return false;
+        if (!checking) void this.openView({ screen: 'meeting', path, tab: 'summary' });
+        return true;
+      },
+    });
     this.addCommand({ id: 'r2p-process-recording', name: '녹음 처리', callback: () => a.processRecording() });
     this.addCommand({ id: 'r2p-paste-transcript', name: '전사문 붙여넣어 정리', callback: () => a.pasteTranscript() });
     this.addCommand({ id: 'r2p-copy-summary', name: '정리본 복사', callback: onMeeting((p) => a.copy({ kind: 'summary' }, p)) });
@@ -154,5 +202,6 @@ export default class R2PPlugin extends Plugin {
 
   async saveSettings(): Promise<void> {
     await this.saveData(storeApiKeys(getSecretStore(this.app), this.settings));
+    this.index?.invalidateAll(); // the root folder may have changed
   }
 }

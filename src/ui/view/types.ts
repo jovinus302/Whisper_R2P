@@ -1,0 +1,43 @@
+import type { App, Component, PluginManifest } from 'obsidian';
+import type { AppDeps } from '../../app';
+import type { R2PSettings } from '../../types';
+import type { R2PActions } from '../actions';
+import type { WidthClass } from '../logic/layout';
+import type { Route } from '../logic/route';
+import type { MeetingIndex } from './MeetingIndex';
+
+/** Implemented by R2PPlugin (main.ts). */
+export interface ViewHost {
+  app: App;
+  manifest: PluginManifest;
+  settings: R2PSettings;
+  actions: R2PActions;
+  index: MeetingIndex;
+  readonly pluginDir: string;
+  buildDeps(): AppDeps;
+  openView(route?: Route): Promise<void>;
+}
+
+export interface ScreenContext {
+  host: ViewHost;
+  /** push = new history entry (native back works); replace = update the route in place (tabs, filters). */
+  navigate(route: Route, mode?: 'push' | 'replace'): void;
+  /** Parent route: meeting/project -> home with the last home filter. */
+  up(): void;
+  width(): WidthClass;
+  /** Child component of the view, recreated per screen; owns MarkdownRenderer output and listeners. */
+  component: Component;
+  /** The scroll container (contentEl of the view). */
+  scrollEl: HTMLElement;
+  /** Emptied per screen; the screen renders its header and body into it. */
+  root: HTMLElement;
+}
+
+export interface Screen {
+  render(): Promise<void>;
+  /** Called (debounced 400 ms) with vault paths that changed, were deleted or renamed (old -> new). */
+  onFilesChanged?(changed: Set<string>, deleted: Set<string>, renamed: Map<string, string>): void;
+  /** The width class changed (layout switch without data reload). */
+  onWidthChanged?(w: WidthClass): void;
+  dispose(): void;
+}

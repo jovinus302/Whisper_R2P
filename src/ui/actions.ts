@@ -3,10 +3,12 @@ import { copyForGpt, ensureScaffold, type AppDeps } from '../app';
 import type { R2PSettings } from '../types';
 import type { ClipboardKind } from '../vault';
 import { CopyChooserModal } from './HubModal';
+import type { UnfinishedJob } from './logic/jobs';
 import { meetingPathFor } from './logic/meetingPath';
-import { PasteTranscriptModal, ProcessRecordingModal } from './ProcessModals';
+import type { Route } from './logic/route';
+import { PasteTranscriptModal, ProcessRecordingModal, type ModalDoneOptions } from './ProcessModals';
 import { AskModal, CopyPartModal, PasteAnswerModal, SpeakersModal } from './ShareModals';
-import { noticeError, noticeWithAction, writeClipboard } from './util';
+import { noticeError, noticeWithAction, openNote, writeClipboard } from './util';
 
 export interface ActionsHost {
   app: App;
@@ -27,6 +29,8 @@ const COPY_DONE: Record<ClipboardKind['kind'], string> = {
 export class R2PActions {
   /** Set by main.ts; opens the hub modal. */
   openHubImpl: (() => void) | null = null;
+  /** Set by main.ts; opens (or reveals) the R2P meetings view. */
+  openViewImpl: ((route?: Route) => void) | null = null;
 
   constructor(private readonly host: ActionsHost) {}
 
@@ -35,6 +39,10 @@ export class R2PActions {
 
   openHub(): void {
     this.openHubImpl?.();
+  }
+
+  openView(route?: Route): void {
+    this.openViewImpl?.(route);
   }
 
   openSettings(): void {
@@ -48,14 +56,26 @@ export class R2PActions {
     }
   }
 
-  processRecording(): void {
+  processRecording(opts: ModalDoneOptions = {}): void {
     if (!this.ensureKeys('transcribe', 'llm')) return;
-    new ProcessRecordingModal(this.host.app, this.getDeps, this.onOpenSettings).open();
+    new ProcessRecordingModal(this.host.app, this.getDeps, this.onOpenSettings, opts).open();
   }
 
-  pasteTranscript(): void {
+  pasteTranscript(opts: ModalDoneOptions = {}): void {
     if (!this.ensureKeys('llm')) return;
-    new PasteTranscriptModal(this.host.app, this.getDeps, this.onOpenSettings).open();
+    new PasteTranscriptModal(this.host.app, this.getDeps, this.onOpenSettings, opts).open();
+  }
+
+  /** Unfinished recording job: the user picks the same file again and finished segments are skipped. */
+  resumeJob(job: UnfinishedJob, opts: ModalDoneOptions = {}): void {
+    if (!this.ensureKeys('transcribe', 'llm')) return;
+    new ProcessRecordingModal(this.host.app, this.getDeps, this.onOpenSettings, opts).open();
+    new Notice(`같은 녹음 파일(‘${job.fileName}’)을 다시 고르면 끝난 구간 ${job.done}개는 건너뜁니다.`, 10000);
+  }
+
+  /** Opens the note in a new tab (never replaces the R2P view). */
+  openNoteFile(path: string): void {
+    void openNote(this.host.app, path, { newTab: true });
   }
 
   async copy(kind: ClipboardKind, meetingPath: string): Promise<void> {
