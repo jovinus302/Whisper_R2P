@@ -10,6 +10,8 @@ export interface SummarizeInput {
   context: SelectedContext;
   model: string;
   outputLanguage: string;
+  /** User-supplied terms (settings.glossary): the only terms besides attendees/people/project glossary that may normalise a heard term. */
+  glossary?: string[];
 }
 
 interface RawSummary {

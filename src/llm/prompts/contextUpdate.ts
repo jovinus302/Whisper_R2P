@@ -14,10 +14,15 @@ owners, risks or blockers, what comes next. Keep facts from the current state th
 facts the meeting superseded; respect clarifications (if the meeting says "not X but Y", the state must say
 Y). Use only information from the inputs; do not speculate. If nothing changes, return the current state
 unchanged.
+Faithfulness: write every term exactly as it appears in <meeting> (same script and spelling); do not
+translate, transliterate, expand, abbreviate or "correct" a term. A term the meeting marks "(표기 불확실)" keeps
+that marker and is not resolved here. Only <glossary> entries may change how a term is written. Do not add any
+date, deadline, number, owner or fact that <meeting> does not state, and do not turn a vague time into a date;
+if something is unclear, write that it is unconfirmed.
 resolved: only open actions the meeting explicitly reports as done or no longer needed; evidence = a short
 quote or paraphrase from the meeting summary.
 updated: open actions whose task, owner or due date the meeting explicitly changed; give only the changed
-fields, others null; evidence as above.
+fields, others null (never invent an owner or date); evidence as above.
 Never list an id that is not in <open_actions>. Return only the JSON object.`;
 
 export function buildContextUpdateSystem(outputLanguage: string): string {

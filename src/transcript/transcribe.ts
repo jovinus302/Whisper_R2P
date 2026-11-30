@@ -29,6 +29,23 @@ export interface TranscribedSegment extends SegmentTranscript {
 
 const LANGUAGE_NAMES: Record<string, string> = { ko: 'Korean', en: 'English', ja: 'Japanese', zh: 'Chinese' };
 
+const MAX_HINT_TERMS = 300;
+
+/** Trims, drops empties and duplicates (case-insensitive) and caps the list so a huge glossary cannot bloat the prompt. */
+function cleanTerms(xs: string[] | undefined): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of xs ?? []) {
+    const t = raw.replace(/\s+/g, ' ').trim();
+    const k = t.toLowerCase();
+    if (t === '' || seen.has(k)) continue;
+    seen.add(k);
+    out.push(t);
+    if (out.length >= MAX_HINT_TERMS) break;
+  }
+  return out;
+}
+
 /** Builds the transcription prompt. Exported for tests and for the evaluation script. */
 export function buildTranscriptionPrompt(hints: Omit<TranscribeHints, 'model'>, leadOverlapSec: number): string {
   const lang = LANGUAGE_NAMES[hints.language] ?? hints.language;
@@ -69,17 +86,29 @@ export function buildTranscriptionPrompt(hints: Omit<TranscribeHints, 'model'>, 
     );
   }
 
-  if (hints.attendees && hints.attendees.length > 0) {
+  const attendees = cleanTerms(hints.attendees);
+  if (attendees.length > 0) {
     L.push('');
     L.push(
-      `Meeting attendees: ${hints.attendees.join(', ')}. Keep the 화자N labels (do not write names as labels), ` +
-        'but spell any of these names exactly like this when they are spoken.',
+      `Meeting attendees: ${attendees.join(', ')}. Keep the 화자N labels (do not write names as labels), ` +
+        'but when a spoken name (or a first name, or a name with a title) sounds like one of these, write it exactly ' +
+        'like this. Only use these spellings for names you actually hear; do not add a listed name where nobody said it.',
     );
   }
-  if (hints.glossary && hints.glossary.length > 0) {
+  const glossary = cleanTerms(hints.glossary);
+  if (glossary.length > 0) {
     L.push('');
-    L.push(`Glossary: whenever these terms are spoken, write them exactly like this: ${hints.glossary.join(', ')}.`);
+    L.push(
+      'Glossary of proper nouns, product names, team names and jargon used in this meeting. Whenever you hear one of ' +
+        'these terms, including a slightly garbled or differently pronounced version of it, write it exactly like this: ' +
+        `${glossary.join(', ')}. Use a glossary spelling only where the audio really contains that term.`,
+    );
   }
+  L.push('');
+  L.push(
+    'For any other word or name you cannot identify with confidence, write it the way it sounds. Never swap it for a ' +
+      'different, better-known word that you merely guess was meant, and never invent a name.',
+  );
 
   L.push('');
   L.push('After the last transcript line, add a line containing only ===ROSTER=== and then one line for every speaker heard so far in the whole meeting (including the ones listed above):');
