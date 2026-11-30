@@ -99,6 +99,17 @@ export function transcriptNotePath(root: string, meetingName: string): string {
   return joinPath(normalizeRoot(root), 'Transcripts', y, m, `${transcriptNoteName(meetingName)}.md`);
 }
 
+/** Version 1 is the default transcript note; later versions are `<meeting> (transcript v<k>)`. */
+export function versionedTranscriptNoteName(meetingName: string, version: number): string {
+  return version <= 1 ? transcriptNoteName(meetingName) : `${meetingName} (transcript v${version})`;
+}
+
+/** Path of a transcript note of `meetingName` (same date folders as the default note) with the given note name. */
+export function transcriptNotePathForName(root: string, meetingName: string, noteName: string): string {
+  const { y, m } = datePrefix(meetingName, 'meeting');
+  return joinPath(normalizeRoot(root), 'Transcripts', y, m, `${noteName}.md`);
+}
+
 export function projectNotePath(root: string, project: string): string {
   const p = sanitizeFileName(project, 60, '프로젝트');
   return joinPath(normalizeRoot(root), 'Projects', p, `${p}.md`);

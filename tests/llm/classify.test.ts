@@ -45,17 +45,25 @@ describe('classifyProject', () => {
     expect(r2.isNew).toBe(false);
   });
 
-  it('accepts a new project only with high confidence', async () => {
+  it('never invents a project: an unknown name only becomes a suggestion', async () => {
     const llm = new FakeLlm([
       answer({ project: '감마/신규', is_new: true, confidence: 'high' }),
-      answer({ project: '감마', is_new: true, confidence: 'medium' }),
+      answer({ project: '감마', is_new: false, confidence: 'medium' }),
+      answer({ project: '///', is_new: true, confidence: 'high' }),
     ]);
     const a = await classifyProject(llm, input());
-    expect(a.project).toBe('감마 신규');
-    expect(a.isNew).toBe(true);
+    expect(a).toMatchObject({ project: UNSORTED_PROJECT, isNew: false, method: 'llm', suggestedProject: '감마 신규' });
     const b = await classifyProject(llm, input());
-    expect(b.project).toBe(UNSORTED_PROJECT);
-    expect(b.isNew).toBe(false);
+    expect(b).toMatchObject({ project: UNSORTED_PROJECT, isNew: false, suggestedProject: '감마' });
+    const c = await classifyProject(llm, input());
+    expect(c.project).toBe(UNSORTED_PROJECT);
+    expect('suggestedProject' in c).toBe(false);
+  });
+
+  it('files an existing project at medium confidence but not at low', async () => {
+    const llm = new FakeLlm([answer({ confidence: 'medium' }), answer({ confidence: 'low' })]);
+    expect(await classifyProject(llm, input())).toMatchObject({ project: '알파', confidence: 'medium' });
+    expect((await classifyProject(llm, input())).project).toBe(UNSORTED_PROJECT);
   });
 
   it('maps null project and low confidence to Unsorted', async () => {
@@ -75,21 +83,14 @@ describe('classifyProject', () => {
     expect(b.confidence).toBeNull();
   });
 
-  it('skips the LLM when there are no projects and the transcript is short', async () => {
+  it('skips the LLM when there are no projects, however long the transcript is', async () => {
+    const t = makeTranscript();
+    t.utterances.push({ startSec: 300, speaker: '김하늘', text: '길게 말합니다 '.repeat(100) });
     const llm = new FakeLlm([]);
-    const r = await classifyProject(llm, input({ projects: [] }));
+    const r = await classifyProject(llm, input({ projects: [], transcript: t }));
     expect(llm.calls).toHaveLength(0);
     expect(r.project).toBe(UNSORTED_PROJECT);
     expect(r.method).toBe('fallback');
-  });
-
-  it('still calls the LLM with no projects when the transcript is long', async () => {
-    const t = makeTranscript();
-    t.utterances.push({ startSec: 300, speaker: '김하늘', text: '길게 말합니다 '.repeat(100) });
-    const llm = new FakeLlm([answer({ project: '감마', is_new: true })]);
-    const r = await classifyProject(llm, input({ projects: [], transcript: t }));
-    expect(llm.calls).toHaveLength(1);
-    expect(r.project).toBe('감마');
   });
 
   it('limits the transcript head to 3000 chars', () => {

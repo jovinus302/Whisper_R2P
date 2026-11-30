@@ -15,6 +15,33 @@ export function normalizeForCompare(text: string): string {
     .replace(/[\p{P}\p{S}]/gu, '');
 }
 
+/** Dice coefficient over character bigrams of the normalised texts: 1 = same, 0 = nothing in common (or empty). */
+export function textSimilarity(a: string, b: string): number {
+  const x = normalizeForCompare(a);
+  const y = normalizeForCompare(b);
+  if (x === '' || y === '') return 0;
+  if (x === y) return 1;
+  const grams = (t: string): Map<string, number> => {
+    const m = new Map<string, number>();
+    const cps = Array.from(t);
+    for (let i = 0; i + 1 < cps.length; i++) {
+      const g = cps[i] + cps[i + 1];
+      m.set(g, (m.get(g) ?? 0) + 1);
+    }
+    return m;
+  };
+  const gx = grams(x);
+  const gy = grams(y);
+  let nx = 0;
+  let ny = 0;
+  let common = 0;
+  for (const v of gx.values()) nx += v;
+  for (const v of gy.values()) ny += v;
+  if (nx === 0 || ny === 0) return 0;
+  for (const [g, c] of gx) common += Math.min(c, gy.get(g) ?? 0);
+  return (2 * common) / (nx + ny);
+}
+
 /** At most one blank line in a row (whitespace-only lines count as blank and become empty). */
 export function collapseBlankLines(text: string): string {
   const out: string[] = [];

@@ -153,3 +153,28 @@ export function renderTranscriptLines(t: Transcript, opts: TranscriptLineOptions
   flushGaps(Infinity);
   return out.join('\n');
 }
+
+/**
+ * True when two transcripts say the same thing, compared the way a note stores them: both go through a
+ * render -> parse round trip first (turn merging, second rounding), then utterances and gaps are compared.
+ */
+export function sameTranscript(a: Transcript, b: Transcript): boolean {
+  const norm = (t: Transcript): Transcript =>
+    parseTranscriptNote(
+      renderTranscriptNote({ name: 'x', meetingName: 'x', title: 'x', date: '2000-01-01', transcript: t, fingerprint: null }),
+    );
+  const x = norm(a);
+  const y = norm(b);
+  if (x.utterances.length !== y.utterances.length || x.gaps.length !== y.gaps.length) return false;
+  for (let i = 0; i < x.utterances.length; i++) {
+    const u = x.utterances[i];
+    const v = y.utterances[i];
+    if (u.startSec !== v.startSec || u.speaker !== v.speaker || u.text !== v.text) return false;
+  }
+  for (let i = 0; i < x.gaps.length; i++) {
+    const g = x.gaps[i];
+    const h = y.gaps[i];
+    if (g.startSec !== h.startSec || g.endSec !== h.endSec) return false;
+  }
+  return true;
+}

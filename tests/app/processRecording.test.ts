@@ -78,11 +78,12 @@ describe('processRecording', () => {
     expect(r.final.project).toMatchObject({ project: '새 알파', isNew: true });
   });
 
-  it('detects a duplicate and does not call any model; allowDuplicate processes again', async () => {
-    const { llm, calls } = routingLlm();
+  it('detects a duplicate and does not call any model; allowDuplicate updates the note in place', async () => {
+    const { llm, calls, count } = routingLlm();
     const { deps, vault } = makeDeps(llm);
     const first = await processRecording(deps, input(), {});
     expect(first.status).toBe('done');
+    if (first.status === 'done') expect(first.reprocessed).toBeNull();
     const callsBefore = calls.length;
     const filesBefore = meetingFiles(vault).length;
 
@@ -91,9 +92,81 @@ describe('processRecording', () => {
     expect(calls.length).toBe(callsBefore);
     expect(meetingFiles(vault).length).toBe(filesBefore);
 
+    const summaryBefore = count.summary;
     const third = await processRecording(deps, input(), { allowDuplicate: true });
     expect(third.status).toBe('done');
-    expect(meetingFiles(vault).length).toBe(filesBefore + 1);
+    if (third.status !== 'done' || first.status !== 'done') return;
+    expect(third.reprocessed).toBe('update');
+    expect(third.notePath).toBe(first.notePath);
+    expect(meetingFiles(vault).length).toBe(filesBefore);
+    // the cached summary was dropped (fresh model call) but the cached transcript segments were reused
+    expect(count.summary).toBe(summaryBefore + 1);
+    expect(count.transcribe).toBe(1);
+    expect(third.resumed).toBe(true);
+    expect(third.final.meeting.transcriptChange).toBe('none');
+  });
+
+  it("duplicateMode 'copy' creates a (2) note and leaves the processed index on the original", async () => {
+    const { llm } = routingLlm();
+    const { deps, vault } = makeDeps(llm);
+    const first = await processRecording(deps, input(), {});
+    if (first.status !== 'done') throw new Error('expected done');
+    const copy = await processRecording(deps, input(), { allowDuplicate: true, duplicateMode: 'copy' });
+    expect(copy.status).toBe('done');
+    if (copy.status !== 'done') return;
+    expect(copy.reprocessed).toBe('copy');
+    expect(copy.notePath).toContain('(2)');
+    expect(meetingFiles(vault).length).toBe(2);
+    const fp = (vault.get(first.notePath).match(/fingerprint: "?([0-9a-f]{64})/) ?? [])[1];
+    expect(await deps.jobs.isProcessed(fp)).toBe(first.notePath);
+  });
+
+  it("a reviewed note gives 'locked' without any model call; overwriteReviewed proceeds", async () => {
+    const { llm, calls } = routingLlm();
+    const { deps, vault } = makeDeps(llm);
+    const first = await processRecording(deps, input(), {});
+    if (first.status !== 'done') throw new Error('expected done');
+    vault.files.set(first.notePath, vault.get(first.notePath).replace('status: auto', 'status: reviewed'));
+    const n = calls.length;
+    const locked = await processRecording(deps, input(), { allowDuplicate: true });
+    expect(locked).toEqual({ status: 'locked', notePath: first.notePath });
+    expect(calls.length).toBe(n);
+    const forced = await processRecording(deps, input(), { allowDuplicate: true, overwriteReviewed: true });
+    expect(forced.status).toBe('done');
+  });
+
+  it('retranscribe re-requests every segment', async () => {
+    const { llm, count } = routingLlm();
+    const { deps } = makeDeps(llm);
+    await processRecording(deps, input(), {});
+    const before = count.transcribe;
+    const r = await processRecording(deps, input(), { allowDuplicate: true, retranscribe: true });
+    expect(r.status).toBe('done');
+    if (r.status === 'done') expect(r.resumed).toBe(false);
+    expect(count.transcribe).toBe(before * 2);
+  });
+
+  it('cancel during the reprocess summary keeps the new summary for the resume', async () => {
+    const flag = { aborted: false };
+    const { llm, count } = routingLlm({
+      summary: () => {
+        if (count.summary >= 2) flag.aborted = true; // the reprocess summary (the 2nd call)
+        return rawSummaryJson();
+      },
+    });
+    const { deps, vault } = makeDeps(llm);
+    const first = await processRecording(deps, input(), {});
+    if (first.status !== 'done') throw new Error('expected done');
+    const bytes = vault.get(first.notePath);
+    const cancelled = await processRecording(deps, input(), { allowDuplicate: true, signal: flag });
+    expect(cancelled.status).toBe('cancelled');
+    expect(vault.get(first.notePath)).toBe(bytes);
+    const summaries = count.summary;
+    flag.aborted = false;
+    const resumed = await processRecording(deps, input(), { allowDuplicate: true, signal: flag });
+    expect(resumed.status).toBe('done');
+    expect(count.summary).toBe(summaries); // reused, not paid for twice
+    if (resumed.status === 'done') expect(resumed.final.summaryReused).toBe(true);
   });
 
   it('ignores a processed-index entry whose note was deleted', async () => {

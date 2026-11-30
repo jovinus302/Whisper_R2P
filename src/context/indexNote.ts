@@ -1,4 +1,4 @@
-import type { NotesConfig } from '../vault';
+import type { MeetingRef, NotesConfig } from '../vault';
 import type { VaultAdapter } from '../types';
 import {
   BLOCK,
@@ -7,6 +7,7 @@ import {
   firstTextLine,
   listMeetings,
   localDate,
+  normalizeForCompare,
   normalizeRoot,
   parseFrontmatter,
   patchFrontmatter,
@@ -183,4 +184,19 @@ export async function rebuildProjectRegistry(
   const idx = await writeIndex(vault, cfg, now);
   for (const w of idx.written) if (!written.includes(w)) written.push(w);
   return { projects: final, written };
+}
+
+/** Meetings whose project is empty or Unsorted (the inbox), newest first. Scans on demand only. */
+export async function listUnsortedMeetings(vault: VaultAdapter, cfg: NotesConfig, now: Date): Promise<MeetingRef[]> {
+  const root = normalizeRoot(cfg.rootFolder);
+  const out: MeetingRef[] = [];
+  for (const ref of await listMeetings(vault, root, now)) {
+    try {
+      const p = (await readMeetingDoc(vault, ref.path)).frontmatter.project;
+      if (p === null || p.trim() === '' || normalizeForCompare(p) === normalizeForCompare(UNSORTED_PROJECT)) out.push(ref);
+    } catch {
+      // unreadable meeting notes are skipped
+    }
+  }
+  return out;
 }

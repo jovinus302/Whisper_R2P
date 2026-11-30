@@ -4,7 +4,7 @@ import { InvalidInputError, localDate } from '../vault';
 import type { CancelFlag } from '../pipeline/transcribeRecording';
 import type { AppDeps } from './deps';
 import { summarizeAndWrite, type FinalizeResult, type FinalizeStage } from './finalize';
-import { hhmm } from './processRecording';
+import { hhmm, transcriptionGlossary } from './processRecording';
 
 export interface PastedTranscriptInput {
   text: string;
@@ -42,6 +42,7 @@ export async function processPastedTranscript(
     project: input.project?.trim() || undefined,
     attendees,
   };
-  const final = await summarizeAndWrite(deps, { meta, transcript: parsed.transcript, onStage, signal });
+  const glossary = await transcriptionGlossary(deps, input.project);
+  const final = await summarizeAndWrite(deps, { meta, transcript: parsed.transcript, glossary, onStage, signal });
   return { notePath: final.meeting.meetingPath, final, parseWarnings: parsed.warnings };
 }

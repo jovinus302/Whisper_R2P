@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyContextUpdateToText, buildMeetingContextUpdate } from '../../src/context/update';
 import { parseProjectNote, renderNewProjectNote } from '../../src/context/projectNote';
-import { BLOCK, findBlock, findBlocks, NoteParseError, emptySummary, replaceBlock } from '../../src/vault';
+import { BLOCK, actionIdPrefix, findBlock, findBlocks, NoteParseError, emptySummary, replaceBlock } from '../../src/vault';
 import type { ActionItem, ContextUpdate } from '../../src/vault';
 
 const NOW = new Date(2026, 10, 30, 15, 0, 0);
@@ -301,5 +301,115 @@ describe('buildMeetingContextUpdate', () => {
     expect(none.newState).toBeNull();
     expect(none.resolveActions).toEqual([]);
     expect(none.updateActions).toEqual([]);
+  });
+});
+
+describe('replacesEarlierRun', () => {
+  const PFX = actionIdPrefix(NOTE);
+  const [A1, A2, A3] = [1, 2, 3].map((n) => `${PFX}-${n}`);
+  const OTHER = '2026-11-20 1000 다른회의';
+  const earlier = [action(A1, '견적서 발송'), action(A2, '일정표 갱신'), action(A3, '회의록 공유')];
+  const seed =(): string => {
+    let text = apply(
+      base(),
+      upd({
+        addDecisions: [{ text: '베타 출시는 1월로 한다', analysisId: null }],
+        addActions: [action(A1, '견적서 발송'), action(A2, '일정표 갱신'), action(A3, '회의록 공유')],
+      }),
+    ).text;
+    // another meeting decided something similar, and a-3 was touched on the project side
+    text = apply(
+      text,
+      upd({
+        source: { kind: 'meeting', meetingNote: OTHER, meetingDate: '2026-11-20' },
+        date: '2026-11-20',
+        addDecisions: [{ text: '예산은 3월에 다시 본다', analysisId: null }],
+      }),
+    ).text;
+    return text;
+  };
+  const rerun = (over: Partial<ContextUpdate>) => upd({ replacesEarlierRun: true, ...over });
+
+  it('skips a reworded decision of the same meeting but keeps one from a different meeting', () => {
+    const before = seed();
+    const same = apply(before, rerun({ addDecisions: [{ text: '베타 출시는 1월로 확정한다', analysisId: null }] }));
+    expect(same.report.decisionsAdded).toBe(0);
+    expect(same.report.decisionsSkippedDuplicate).toBe(1);
+    const other = apply(before, rerun({ addDecisions: [{ text: '예산은 3월에 다시 검토한다', analysisId: null }] }));
+    expect(other.report.decisionsAdded).toBe(1);
+    // the log is append-only: every old line is still there
+    for (const l of block(before, BLOCK.decisions).split('\n')) expect(block(other.text, BLOCK.decisions)).toContain(l);
+  });
+
+  it('withdraws untouched open actions that are no longer derived; keeps done and touched ones', () => {
+    let text = seed();
+    text = apply(text, upd({ resolveActions: [{ id: A2, evidence: '완료 보고' }] })).text;
+    text = apply(text, upd({ updateActions: [{ id: A3, task: '회의록 공유하기', owner: null, ownerInferred: null, due: null, evidence: '변경 요청' }] })).text;
+    const r = apply(text, rerun({ addActions: [action(A1, '견적서 발송')], withdrawCandidates: earlier }));
+    expect(r.report.actionsWithdrawn).toEqual([]);
+    const r2 = apply(seed(), rerun({ addActions: [action(A1, '견적서 발송')], withdrawCandidates: earlier }));
+    expect(r2.report.actionsWithdrawn).toEqual([A2, A3]);
+    expect(ctxOf(r2.text).actions.map((a) => a.id)).toEqual([A1]);
+    expect(r2.report.actionsSkippedExisting).toEqual([A1]);
+  });
+
+  it('F1: only the earlier run\'s derived, unedited actions are withdrawn (advice, hand-typed and edited ones survive)', () => {
+    const advice = `x-20261130-1`;
+    let text = seed();
+    text = apply(text, upd({ addActions: [action(advice, '승인된 조언 액션')] })).text; // sourceNote = NOTE, no history
+    text = apply(text, upd({ addActions: [action('h-1', '손으로 쓴 액션')] })).text;
+    // a derived action edited by hand in the project note (task text changed)
+    text = text.replace('일정표 갱신', '일정표 갱신 (수정)');
+    const r = apply(text, rerun({ addActions: [action(A1, '견적서 발송')], withdrawCandidates: earlier }));
+    expect(r.report.actionsWithdrawn).toEqual([A3]);
+    expect(ctxOf(r.text).actions.map((a) => a.id).sort()).toEqual([A1, A2, advice, 'h-1'].sort());
+    // nothing is withdrawn without candidates
+    expect(apply(text, rerun({ addActions: [action(A1, '견적서 발송')] })).report.actionsWithdrawn).toEqual([]);
+  });
+
+  it('F2: an earlier id that was pruned by hand is not appended again; brand-new ids are', () => {
+    const linked = { date: '2026-11-30', name: NOTE };
+    let text = apply(seed(), upd({ linkMeeting: linked })).text;
+    text = text.replace(/^- \[ \] 일정표 갱신.*\n/m, '');
+    const r = apply(
+      text,
+      rerun({
+        addActions: [action(A1, '견적서 발송'), action(A2, '일정표 갱신'), action(`${PFX}-4`, '새 액션')],
+        previousActionIds: [A1, A2, A3],
+        linkMeeting: linked,
+      }),
+    );
+    expect(r.report.actionsSkippedExisting).toEqual([A1, A2]);
+    expect(r.report.actionsAdded).toEqual([`${PFX}-4`]);
+  });
+
+  it('F9: brand-new action ids of a reprocess are held back when a later meeting is already in the project', () => {
+    const linked = { date: '2026-11-30', name: NOTE };
+    let text = apply(seed(), upd({ linkMeeting: linked })).text;
+    // a later meeting became the project's last meeting
+    text = apply(
+      text,
+      upd({
+        source: { kind: 'meeting', meetingNote: '2026-12-05 1000 후속회의', meetingDate: '2026-12-05' },
+        date: '2026-12-05',
+        linkMeeting: { date: '2026-12-05', name: '2026-12-05 1000 후속회의' },
+      }),
+    ).text;
+    const newId = `${PFX}-9`;
+    const r = apply(text, rerun({ addActions: [action(A1, '견적서 발송'), action(newId, '쪼개진 새 액션')], previousActionIds: [A1], linkMeeting: linked }));
+    expect(r.report.actionsHeldBack).toEqual([newId]);
+    expect(r.report.actionsAdded).toEqual([]);
+    expect(ctxOf(r.text).actions.map((a) => a.id)).not.toContain(newId);
+    // the project's latest meeting behaves as before
+    const latest = apply(seed(), rerun({ addActions: [action(newId, '새 액션')], linkMeeting: linked }));
+    expect(latest.report.actionsHeldBack).toEqual([]);
+    expect(latest.report.actionsAdded).toEqual([newId]);
+  });
+
+  it('without the flag nothing is withdrawn and decisions are only exact-deduplicated', () => {
+    const r = apply(seed(), upd({ addDecisions: [{ text: '베타 출시는 1월로 확정한다', analysisId: null }], addActions: [action(A1, '견적서 발송')] }));
+    expect(r.report.actionsWithdrawn).toEqual([]);
+    expect(r.report.decisionsAdded).toBe(1);
+    expect(ctxOf(r.text).actions).toHaveLength(3);
   });
 });

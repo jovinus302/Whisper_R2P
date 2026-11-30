@@ -4,7 +4,7 @@
  * and byte preservation outside managed blocks.
  */
 import type { MeetingMeta, Transcript, VaultAdapter } from '../types';
-import { shouldLinkOwner, actionIdPrefix, maxActionIndex } from './actions';
+import { shouldLinkOwner, actionIdPrefix, assignActionIds, maxActionIndex } from './actions';
 import {
   BLOCK,
   appendEntryText,
@@ -36,6 +36,7 @@ import {
   NotesError,
   PIPELINE_VERSION,
   SPEAKER_LABEL_RE,
+  UNSORTED_PROJECT,
   VaultWriteError,
 } from './model';
 import {
@@ -57,10 +58,11 @@ import {
   personNotePath,
   transcriptNotePath,
   transcriptNoteName,
+  versionedTranscriptNoteName,
   withCollisionSuffix,
 } from './paths';
 import { normalizeSummary, renderCanonicalBody } from './summaryMarkdown';
-import { parseTranscriptNote, renderTranscriptNote } from './transcriptNote';
+import { parseTranscriptNote, renderTranscriptNote, sameTranscript } from './transcriptNote';
 import { compactDate, localDate, localDateTime } from './time';
 import { parseFrontmatter, patchFrontmatter } from './yaml';
 import type { YamlValue } from './yaml';
@@ -271,8 +273,14 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
   }
 
   const prefix = actionIdPrefix(name);
-  const startIndex = existingText !== null ? maxActionIndex(existingText, prefix) + 1 : 1;
-  const summary = input.summary ? withFinalIds(input.summary, prefix, startIndex) : null;
+  let summary: MeetingSummary | null;
+  if (!input.summary) summary = null;
+  else if (existingText !== null && existingDoc !== null) {
+    // Re-derived actions keep the ids of the earlier run (same task) so the project note does not collect copies.
+    const n = normalizeSummary(input.summary);
+    const prior = [...(existingDoc.canonical?.summary?.actionItems ?? []), ...(input.priorActions ?? [])];
+    summary = { ...n, actionItems: assignActionIds(n.actionItems, prior, prefix, maxActionIndex(existingText, prefix) + 1) };
+  } else summary = withFinalIds(input.summary, prefix, 1);
 
   let attendees = realNames(meta.attendees);
   let attendeesInferred = false;
@@ -298,6 +306,9 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
   let transcriptText: string | null = null;
   let transcriptReused = false;
   let transcriptName: string | null = null;
+  let transcriptChange: WriteMeetingResult['transcriptChange'] = 'none';
+  let linkTranscript = false;
+  let previousTranscripts: string[] | null = null;
   if (existingDoc === null && input.saveTranscript) {
     transcriptName = transcriptNoteName(name);
     transcriptPath = transcriptNotePath(r, name);
@@ -312,9 +323,71 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
         transcript,
         fingerprint: meta.fingerprint ?? null,
       });
+      transcriptChange = 'created';
     }
   } else if (existingDoc !== null) {
     transcriptPath = existingDoc.transcriptPath;
+    const current = await readTranscriptForMeeting(vault, r, existingDoc);
+    let version = 0; // 0 = write nothing
+    if (current !== null) {
+      if (!sameTranscript(current, transcript)) version = 2;
+    } else if (input.saveTranscript) {
+      version = 1;
+    }
+    if (version > 0) {
+      // Folder of the versioned note: next to the linked transcript, else by the note's date (a renamed meeting note
+      // may no longer start with a date).
+      const dateM = /^(\d{4})-(\d{2})-\d{2}/.exec(existingDoc.frontmatter.date || '');
+      const dir =
+        existingDoc.transcriptPath !== null
+          ? parentOf(existingDoc.transcriptPath)
+          : dateM
+            ? joinPath(r, 'Transcripts', dateM[1], dateM[2])
+            : null;
+      if (dir === null) {
+        warnings.push('전사 버전을 저장하지 못했습니다 (전사 노트 위치를 알 수 없음)');
+      } else {
+        const pathOf = (k: number): string => joinPath(dir, `${versionedTranscriptNoteName(name, k)}.md`);
+        // An unlinked note of this very transcript (left by a failed commit) is linked instead of writing another.
+        let k = version;
+        let orphanMatches = false;
+        while (await vault.exists(pathOf(k))) {
+          const orphan = await vault.read(pathOf(k));
+          if (orphan !== null) {
+            try {
+              if (sameTranscript(parseTranscriptNote(orphan), transcript)) {
+                orphanMatches = true;
+                break;
+              }
+            } catch {
+              /* unreadable: not a match */
+            }
+          }
+          k++;
+        }
+        transcriptName = versionedTranscriptNoteName(name, k);
+        transcriptPath = pathOf(k);
+        linkTranscript = true;
+        if (!orphanMatches) {
+          transcriptText = renderTranscriptNote({
+            name: transcriptName,
+            meetingName: name,
+            title: existingDoc.frontmatter.title || meta.title,
+            date: existingDoc.frontmatter.date || meta.date,
+            transcript,
+            fingerprint: meta.fingerprint ?? existingDoc.frontmatter.fingerprint ?? null,
+          });
+        }
+        transcriptChange = current !== null ? 'new-version' : 'created';
+        if (current !== null && existingDoc.frontmatter.transcript !== null) {
+          const fmPrev = parseFrontmatter(existingText ?? '').data['previous_transcripts'];
+          previousTranscripts = [
+            ...(Array.isArray(fmPrev) ? fmPrev.map((x) => String(x)) : []),
+            `[[${existingDoc.frontmatter.transcript}]]`,
+          ];
+        }
+      }
+    }
   }
 
   let meetingText: string;
@@ -337,6 +410,18 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
       ['summary_model', input.summaryModel],
       ['pipeline_version', PIPELINE_VERSION],
     ];
+    if (linkTranscript && transcriptName !== null) {
+      updates.push(
+        ['transcript', `[[${transcriptName}]]`],
+        ['transcription', transcription],
+        ['duration_min', metaWithDuration.durationMin],
+      );
+      if (previousTranscripts !== null) updates.push(['previous_transcripts', previousTranscripts]);
+    }
+    if (meta.sourceFile) updates.push(['source_file', meta.sourceFile]);
+    if (existingDoc.frontmatter.project !== input.project) {
+      updates.push(['project', input.project === UNSORTED_PROJECT ? UNSORTED_PROJECT : `[[${input.project}]]`]);
+    }
     if (existingDoc.frontmatter.attendeesInferred) {
       updates.push(['attendees', attendees.map((n) => `[[${n}]]`)], ['attendees_inferred', attendeesInferred]);
     }
@@ -390,6 +475,8 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
     transcriptReused,
     summary,
     replacedCanonical: existingDoc !== null && existingDoc.canonical !== null,
+    meetingDate: existingDoc !== null && existingDoc.frontmatter.date ? existingDoc.frontmatter.date : meta.date,
+    transcriptChange,
     peopleCreated,
     written,
     warnings,
@@ -398,6 +485,18 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
 
 // ---------------------------------------------------------------- readers
 
+/**
+ * Throws before any model call when a note cannot be reprocessed: missing (NoteNotFoundError), reviewed without
+ * `force` (CanonicalLockedError) or with an unparseable canonical block (NoteParseError).
+ */
+export async function assertReprocessable(vault: VaultAdapter, meetingPath: string, force: boolean): Promise<MeetingDoc> {
+  const text = await readText(vault, meetingPath);
+  const doc = parseMeetingNote(meetingPath, text);
+  if (doc.frontmatter.status === 'reviewed' && !force) throw new CanonicalLockedError(meetingPath);
+  assertCanonicalParseable(meetingPath, text, doc);
+  return doc;
+}
+
 export async function readMeetingDoc(vault: VaultAdapter, path: string): Promise<MeetingDoc> {
   return parseMeetingNote(path, await readText(vault, path));
 }
@@ -405,15 +504,15 @@ export async function readMeetingDoc(vault: VaultAdapter, path: string): Promise
 export async function readTranscriptForMeeting(vault: VaultAdapter, root: string, doc: MeetingDoc): Promise<Transcript | null> {
   const r = normalizeRoot(root);
   const candidates: string[] = [];
-  try {
-    candidates.push(transcriptNotePath(r, doc.name));
-  } catch {
-    /* name without date prefix: no default candidate */
-  }
   const linked = doc.frontmatter.transcript;
   if (linked !== null) {
     const dm = /^(\d{4})-(\d{2})-\d{2}/.exec(linked);
     if (dm) candidates.push(joinPath(r, 'Transcripts', dm[1], dm[2], `${linked}.md`));
+  }
+  try {
+    candidates.push(transcriptNotePath(r, doc.name));
+  } catch {
+    /* name without date prefix: no default candidate */
   }
   for (const p of candidates) {
     const text = await vault.read(p);
@@ -438,6 +537,23 @@ export async function listMeetings(vault: VaultAdapter, root: string, now: Date,
     }
   }
   return refs.sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0));
+}
+
+// ---------------------------------------------------------------- project assignment
+
+/** Sets the `project` frontmatter of a meeting note (Unsorted or a project name). Only the frontmatter changes. */
+export async function setMeetingProject(
+  vault: VaultAdapter,
+  meetingPath: string,
+  project: string,
+): Promise<{ written: string[] }> {
+  const text = await readText(vault, meetingPath);
+  parseMeetingNote(meetingPath, text); // validates type and markers
+  const value = project === UNSORTED_PROJECT ? UNSORTED_PROJECT : `[[${project}]]`;
+  const next = patchFrontmatter(text, [['project', value]]);
+  if (next === text) return { written: [] };
+  await commitMeetingNote(vault, meetingPath, next, text);
+  return { written: [meetingPath] };
 }
 
 // ---------------------------------------------------------------- appendAnalysis / promote

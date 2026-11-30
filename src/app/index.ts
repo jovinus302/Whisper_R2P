@@ -6,3 +6,4 @@ export * from './processRecording';
 export * from './processPasted';
 export * from './share';
 export * from './speakers';
+export * from './assignProject';

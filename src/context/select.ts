@@ -42,7 +42,17 @@ export function profileBody(text: string | null): string {
   return hasContent ? body : '';
 }
 
-export async function selectContext(vault: VaultAdapter, cfg: NotesConfig, project: string): Promise<SelectedContext> {
+export interface SelectContextOptions {
+  /** Meeting note name left out of the recent meetings and open actions (the meeting being reprocessed). */
+  excludeMeeting?: string;
+}
+
+export async function selectContext(
+  vault: VaultAdapter,
+  cfg: NotesConfig,
+  project: string,
+  opts: SelectContextOptions = {},
+): Promise<SelectedContext> {
   const root = normalizeRoot(cfg.rootFolder);
   const profile = truncateChars(profileBody(await vault.read(vaultPaths(root).profile)), PROFILE_CAP);
   const people = await listPeople(vault, root);
@@ -59,8 +69,9 @@ export async function selectContext(vault: VaultAdapter, cfg: NotesConfig, proje
     if (ctx) {
       state = truncateChars(ctx.state, STATE_CAP);
       glossary = truncateChars(ctx.glossary, GLOSSARY_CAP);
-      openActions = ctx.actions.filter((a) => !a.done);
+      openActions = ctx.actions.filter((a) => !a.done && (opts.excludeMeeting === undefined || a.sourceNote !== opts.excludeMeeting));
       for (const link of ctx.meetings) {
+        if (opts.excludeMeeting !== undefined && link.name === opts.excludeMeeting) continue;
         if (recentMeetings.length >= cfg.recentMeetings) break;
         try {
           const doc = await readMeetingDoc(vault, meetingNotePath(root, link.name));

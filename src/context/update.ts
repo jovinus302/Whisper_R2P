@@ -11,10 +11,12 @@ import {
   metaLine,
   normalizeForCompare,
   normalizeText,
+  actionIdPrefix,
   parseActionList,
   parseEntries,
   parseFrontmatter,
   patchFrontmatter,
+  textSimilarity,
   renderActionLine,
   renderActionList,
   renderEntry,
@@ -33,6 +35,9 @@ import {
   renderDecisionLine,
   renderMeetingLinkLine,
 } from './projectNote';
+
+/** A decision of the same meeting at least this similar to an existing one counts as the same decision (reprocess). */
+const SAME_MEETING_SIMILARITY = 0.6;
 
 const ACTION_OPTS = { withTimestamps: false, withProvenance: true } as const;
 const HISTORY_OPTS = { withTimestamps: false, withProvenance: false } as const;
@@ -54,6 +59,8 @@ function emptyReport(): ContextUpdateReport {
     actionsUpdated: [],
     actionsPruned: [],
     unknownActionIds: [],
+    actionsWithdrawn: [],
+    actionsHeldBack: [],
   };
 }
 
@@ -78,6 +85,28 @@ function capEntries(content: string, max: number): string {
     if (at >= 0) out = out.slice(0, at) + out.slice(at + entries[i].raw.length);
   }
   return out.replace(/\n+$/, '');
+}
+
+function meetingLinked(meetingsContent: string, name: string): boolean {
+  for (const l of meetingsContent.split('\n')) {
+    const m = parseMeetingLinkLine(l.replace(/\r$/, ''));
+    if (m && m.name === name) return true;
+  }
+  return false;
+}
+
+/** Date of the project's `last_meeting` link ('YYYY-MM-DD' name prefix), null when absent. */
+function lastMeetingDateOf(text: string): IsoDate | null {
+  const cur = parseFrontmatter(text).data['last_meeting'];
+  const name = typeof cur === 'string' && cur !== '' && cur !== 'null' ? unwikilink(cur) : null;
+  return name !== null ? /^(\d{4}-\d{2}-\d{2})/.exec(name)?.[1] ?? null : null;
+}
+
+const lineKey = (s: string | null): string => normalizeForCompare((s ?? '').split(' — ').join(' - '));
+
+/** True while a project line still equals what the earlier run derived (nobody edited task, owner or due). */
+function sameDerivedLine(line: ActionItem, derived: ActionItem): boolean {
+  return lineKey(line.task) === lineKey(derived.task) && lineKey(line.owner) === lineKey(derived.owner) && line.due === derived.due;
 }
 
 export function applyContextUpdateToText(
@@ -129,16 +158,20 @@ export function applyContextUpdateToText(
   if (update.addDecisions.length > 0) {
     const existingContent = content(BLOCK.decisions);
     const seen = new Set<string>();
+    const fromThisMeeting: string[] = [];
+    const fuzzy = update.replacesEarlierRun === true && update.source.kind === 'meeting';
     for (const line of existingContent.split(/\r?\n/)) {
       const d = parseDecisionLine(line);
-      if (d) seen.add(normalizeForCompare(d.text));
+      if (!d) continue;
+      seen.add(normalizeForCompare(d.text));
+      if (fuzzy && d.sourceNote === note) fromThisMeeting.push(d.text);
     }
     const added: string[] = [];
     for (const d of update.addDecisions) {
       const t = oneLine(d.text);
       const key = normalizeForCompare(t);
       if (t === '' || key === '') continue;
-      if (seen.has(key)) {
+      if (seen.has(key) || (fuzzy && fromThisMeeting.some((e) => textSimilarity(e, t) >= SAME_MEETING_SIMILARITY))) {
         report.decisionsSkippedDuplicate += 1;
         continue;
       }
@@ -161,9 +194,26 @@ export function applyContextUpdateToText(
   let actionsDirty = false;
   const appended: ActionItem[] = [];
 
+  const rerun = update.replacesEarlierRun === true && update.source.kind === 'meeting';
+  // Only a project note that already links this meeting has seen the earlier run's actions.
+  const alreadyLinked = rerun && meetingLinked(content(BLOCK.meetings), note);
+  const previousIds = new Set(update.previousActionIds ?? []);
+  const lastMeetingDate = rerun ? lastMeetingDateOf(text) : null;
+  const laterMeetingKnown =
+    alreadyLinked && lastMeetingDate !== null && update.source.kind === 'meeting' && update.source.meetingDate < lastMeetingDate;
+
   for (const a of update.addActions) {
     if (byId(a.id) || appended.some((x) => x.id === a.id)) {
       report.actionsSkippedExisting.push(a.id);
+      continue;
+    }
+    if (alreadyLinked && previousIds.has(a.id)) {
+      // pruned or deleted by hand since the earlier run
+      report.actionsSkippedExisting.push(a.id);
+      continue;
+    }
+    if (laterMeetingKnown) {
+      report.actionsHeldBack.push(a.id);
       continue;
     }
     appended.push({
@@ -179,6 +229,32 @@ export function applyContextUpdateToText(
     actionsDirty = true;
   }
   for (const a of appended) lines.push({ kind: 'item', item: a });
+
+  // A re-derived run of the same meeting withdraws its earlier actions that are no longer derived, unless they
+  // were completed or touched (history) on the project side.
+  if (rerun) {
+    const derived = new Set(update.addActions.map((a) => a.id));
+    const candidates = new Map((update.withdrawCandidates ?? []).map((c) => [c.id, c]));
+    const idPrefix = `${actionIdPrefix(note)}-`;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const l = lines[i];
+      if (l.kind !== 'item') continue;
+      const it = l.item;
+      const cand = candidates.get(it.id);
+      if (
+        cand !== undefined &&
+        it.id.startsWith(idPrefix) &&
+        !it.done &&
+        it.history.length === 0 &&
+        !derived.has(it.id) &&
+        sameDerivedLine(it, cand)
+      ) {
+        lines.splice(i, 1);
+        report.actionsWithdrawn.unshift(it.id);
+        actionsDirty = true;
+      }
+    }
+  }
 
   for (const r of update.resolveActions) {
     const t = byId(r.id);
@@ -294,8 +370,11 @@ export function buildMeetingContextUpdate(args: {
   meetingDate: IsoDate;
   summary: MeetingSummary;
   proposal: ContextProposal | null;
+  replacesEarlierRun?: boolean;
+  withdrawCandidates?: ActionItem[];
+  previousActionIds?: string[];
 }): ContextUpdate {
-  const { project, meetingNote, meetingDate, summary, proposal } = args;
+  const { project, meetingNote, meetingDate, summary, proposal, replacesEarlierRun, withdrawCandidates, previousActionIds } = args;
   return {
     project,
     source: { kind: 'meeting', meetingNote, meetingDate },
@@ -306,5 +385,8 @@ export function buildMeetingContextUpdate(args: {
     resolveActions: proposal ? proposal.resolveActions : [],
     updateActions: proposal ? proposal.updateActions : [],
     linkMeeting: { date: meetingDate, name: meetingNote },
+    ...(replacesEarlierRun ? { replacesEarlierRun: true } : {}),
+    ...(replacesEarlierRun && withdrawCandidates ? { withdrawCandidates } : {}),
+    ...(replacesEarlierRun && previousActionIds ? { previousActionIds } : {}),
   };
 }

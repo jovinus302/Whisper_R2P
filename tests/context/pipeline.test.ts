@@ -3,7 +3,7 @@ import { FakeVault } from '../vault/fakeVault';
 import { FakeLlm, jsonResult } from '../llm/fakeLlm';
 import { makeMeta, makeTranscript, rawSummaryJson } from '../llm/fixtures';
 import { LlmCallError, readMeetingDoc, VaultWriteError, CanonicalLockedError } from '../../src/vault';
-import { processMeeting, type NotesDeps } from '../../src/context/pipeline';
+import { processMeeting, runMeetingPipeline, type NotesDeps } from '../../src/context/pipeline';
 import { readProjectContext } from '../../src/context/projectStore';
 import { CFG, NOW, ROOT } from './helpers';
 
@@ -195,54 +195,108 @@ describe('processMeeting', () => {
     expect(r.summaryError).toBeNull();
   });
 
-  it('reprocess: rewrites only the meeting note, keeps the old canonical in history, no context update', async () => {
+  it('reprocess: updates the project context without duplicating decisions or actions', async () => {
     const v = new FakeVault();
     const first = await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {
       meta: makeMeta({ project: '알파' }),
       transcript: makeTranscript(),
     });
-    const projectBefore = v.get(PROJECT);
-    const packBefore = v.get(PACK);
     const transcriptBefore = v.get(TRANSCRIPT);
-    const llm = new FakeLlm([summaryResp({ summary: ['다시 정리한 요약이다.'] })]);
+    const llm = new FakeLlm([
+      summaryResp({ summary: ['다시 정리한 요약이다.'] }),
+      ctxResp({ new_state: '다시 정리한 상태' }),
+    ]);
     const r = await processMeeting(deps(v, llm, new Date(2026, 11, 1, 9, 0, 0)), {
       meta: makeMeta({ project: undefined }),
       transcript: makeTranscript(),
       reprocessPath: first.meeting.meetingPath,
     });
-    expect(names(llm)).toEqual(['meeting_summary']);
+    expect(names(llm)).toEqual(['meeting_summary', 'context_update']);
     expect(r.project).toMatchObject({ project: '알파', method: 'meta', isNew: false });
-    expect(r.context).toBeNull();
-    expect(v.get(PROJECT)).toBe(projectBefore);
-    expect(v.get(PACK)).toBe(packBefore);
+    expect(r.meeting.transcriptChange).toBe('none');
     expect(v.get(TRANSCRIPT)).toBe(transcriptBefore);
+
+    const ctx = (await readProjectContext(v, ROOT, '알파'))!;
+    expect(ctx.decisions).toHaveLength(1);
+    expect(ctx.actions.map((a) => a.id)).toEqual(['a-20261130-1400-1']);
+    expect(ctx.meetings).toHaveLength(1);
+    expect(ctx.state).toBe('다시 정리한 상태');
+    expect(ctx.stateHistory.map((h) => h.text)).toEqual(['알파는 베타 출시를 1월로 준비 중']);
+    expect(v.get(PACK)).toContain('다시 정리한 상태');
+
     const doc = await readMeetingDoc(v, MEETING);
     expect(doc.canonical?.markdown).toContain('다시 정리한 요약이다.');
     expect(doc.history).toHaveLength(1);
     expect(doc.history[0].previous.markdown).toContain('베타 출시를 1월로 정했다.');
-    // action ids continue numbering inside the meeting note
-    expect(doc.canonical?.summary?.actionItems[0].id).toBe('a-20261130-1400-2');
+    // re-derived actions keep their ids
+    expect(doc.canonical?.summary?.actionItems[0].id).toBe('a-20261130-1400-1');
   });
 
-  it('reprocess twice with the same output never touches project context or index twice', async () => {
+  it('reprocess twice with the same output leaves the project files untouched the second time', async () => {
     const v = new FakeVault();
     const first = await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {
       meta: makeMeta({ project: '알파' }),
       transcript: makeTranscript(),
     });
-    const snapshot = new Map(v.files);
-    for (let i = 0; i < 2; i++) {
-      await processMeeting(deps(v, new FakeLlm([summaryResp()])), {
+    const run = () =>
+      processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {
         meta: makeMeta(),
         transcript: makeTranscript(),
         reprocessPath: first.meeting.meetingPath,
       });
-    }
+    await run();
+    const snapshot = new Map(v.files);
+    const second = await run();
+    expect(second.context?.changed).toBe(false);
     for (const [k, val] of snapshot) {
       if (k === MEETING) continue;
       expect(v.get(k)).toBe(val);
     }
     expect((await readMeetingDoc(v, MEETING)).history).toHaveLength(2);
+  });
+
+  it('reprocess carries speaker names over to a re-transcription with permuted labels', async () => {
+    const v = new FakeVault();
+    const named = makeTranscript();
+    named.utterances = [
+      { startSec: 5, speaker: '김하늘', text: '오늘 안건은 알파 일정입니다 길게 말합니다' },
+      { startSec: 40, speaker: '이바다', text: '베타 출시는 1월로 가야 합니다 길게 말합니다' },
+      { startSec: 90, speaker: '김하늘', text: '그럼 그렇게 확정하죠 길게 말합니다' },
+      { startSec: 140, speaker: '이바다', text: '일정표는 제가 공유하겠습니다 길게 말합니다' },
+    ];
+    const first = await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {
+      meta: makeMeta({ project: '알파' }),
+      transcript: named,
+    });
+    const labelled = structuredClone(named);
+    for (const u of labelled.utterances) u.speaker = u.speaker === '김하늘' ? '화자2' : '화자1';
+    const llm = new FakeLlm([summaryResp(), ctxResp()]);
+    const transcriptBefore = v.get(TRANSCRIPT);
+    const r = await processMeeting(deps(v, llm), {
+      meta: makeMeta(),
+      transcript: labelled,
+      reprocessPath: first.meeting.meetingPath,
+    });
+    const prompt = String(llm.calls[0].messages[1].content);
+    expect(prompt).toContain('김하늘');
+    expect(prompt).not.toContain('화자1');
+    expect(r.meeting.transcriptChange).toBe('none');
+    expect(v.get(TRANSCRIPT)).toBe(transcriptBefore);
+    expect(r.warnings.some((w) => w.includes('화자 이름을 자동으로'))).toBe(false);
+  });
+
+  it('reprocess excludes the meeting itself from the summary context', async () => {
+    const v = new FakeVault();
+    const first = await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {
+      meta: makeMeta({ project: '알파' }),
+      transcript: makeTranscript(),
+    });
+    const llm = new FakeLlm([summaryResp(), ctxResp()]);
+    await processMeeting(deps(v, llm), { meta: makeMeta(), transcript: makeTranscript(), reprocessPath: first.meeting.meetingPath });
+    const user = String(llm.calls[0].messages[1].content);
+    expect(user).toContain('<project_state>');
+    expect(user).not.toContain('### 2026-11-30 1400 주간회의');
+    expect(user).not.toContain('a-20261130-1400-1');
   });
 
   it('reprocess of a reviewed note without force throws before any write', async () => {
@@ -294,5 +348,66 @@ describe('processMeeting', () => {
     expect(r.written).toContain(PROJECT);
     expect(r.written).toContain(INDEX);
     expect(r.written).not.toContain(PACK);
+  });
+});
+
+describe('never invents a project', () => {
+  it('empty vault + automatic: Unsorted, no project files, suggestion from the summary', async () => {
+    const v = new FakeVault();
+    const llm = new FakeLlm([summaryResp({ new_project: '감마/신규' })]);
+    const r = await processMeeting(deps(v, llm), { meta: makeMeta(), transcript: makeTranscript() });
+    expect(names(llm)).toEqual(['meeting_summary']);
+    expect(r.project).toMatchObject({ project: 'Unsorted', isNew: false, suggestedProject: '감마 신규' });
+    expect(r.context).toBeNull();
+    expect([...v.files.keys()].some((k) => k.startsWith(`${ROOT}/Projects/`))).toBe(false);
+    expect((await readMeetingDoc(v, MEETING)).frontmatter.project).toBe('Unsorted');
+    expect(v.get(INDEX)).toContain('- [[2026-11-30 1400 주간회의]] · 미분류');
+  });
+
+  it('an explicit new name still creates the project', async () => {
+    const v = new FakeVault();
+    const r = await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {
+      meta: makeMeta({ project: '감마' }),
+      transcript: makeTranscript(),
+    });
+    expect(r.project).toMatchObject({ project: '감마', isNew: true, method: 'meta' });
+    expect(await v.exists(`${ROOT}/Projects/감마/감마.md`)).toBe(true);
+  });
+
+  it('a legacy stored automatic new-project choice is converted to Unsorted', async () => {
+    const v = new FakeVault();
+    const llm = new FakeLlm([]);
+    const r = await runMeetingPipeline(deps(v, llm), {
+      meta: makeMeta(),
+      transcript: makeTranscript(),
+      reuse: {
+        choice: { project: '감마', isNew: true, method: 'llm', confidence: 'high', reason: '옛 판단' },
+        summary: (await import('./helpers')).summaryOf(),
+        model: 'sum-model',
+        warnings: [],
+      },
+    });
+    expect(r.summaryReused).toBe(true);
+    expect(r.project).toMatchObject({ project: 'Unsorted', isNew: false, method: 'fallback', suggestedProject: '감마' });
+    expect(await v.exists(`${ROOT}/Projects/감마/감마.md`)).toBe(false);
+  });
+});
+
+describe('runMeetingPipeline', () => {
+  it('processMeeting and a pass with hooks produce the same writes in the same order', async () => {
+    const run = async (hooks: boolean) => {
+      const v = new FakeVault();
+      const stages: string[] = [];
+      const llm = new FakeLlm([summaryResp(), ctxResp()]);
+      const input = { meta: makeMeta({ project: '알파' }), transcript: makeTranscript() };
+      const r = hooks
+        ? await runMeetingPipeline(deps(v, llm), { ...input, onStage: (s) => stages.push(s), onSummary: async () => undefined })
+        : await processMeeting(deps(v, llm), input);
+      return { written: r.written, stages };
+    };
+    const a = await run(false);
+    const b = await run(true);
+    expect(b.written).toEqual(a.written);
+    expect(b.stages).toEqual(['summarize', 'write', 'context']);
   });
 });

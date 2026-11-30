@@ -1,6 +1,7 @@
 /** Action-line grammar (Obsidian Tasks compatible), block-id scheme and action list codec. */
 import { SPEAKER_LABEL_RE } from './model';
 import type { ActionItem } from './model';
+import { normalizeForCompare, textSimilarity } from './markdown';
 import { unwikilink } from './paths';
 import { formatHms, parseHms } from './time';
 
@@ -167,4 +168,62 @@ export function maxActionIndex(text: string, prefix: string): number {
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) max = Math.max(max, Number(m[1]));
   return max;
+}
+
+function ownersCompatible(a: string | null, b: string | null): boolean {
+  if (a === null || b === null) return true;
+  return normalizeForCompare(a) === normalizeForCompare(b);
+}
+
+/**
+ * Gives re-derived action items the ids of the earlier run when they are the same task, so the project note does
+ * not collect a second copy. Only `prior` items whose id starts with `${prefix}-` count. Pass 1 matches the exact
+ * normalised task, pass 2 greedily the most similar task (>= minSimilarity) with a compatible owner. Each prior id
+ * is used once; the rest get `${prefix}-${nextIndex++}`.
+ */
+export function assignActionIds(
+  items: ActionItem[],
+  prior: ActionItem[],
+  prefix: string,
+  nextIndex: number,
+  minSimilarity = 0.6,
+): ActionItem[] {
+  const seen = new Set<string>();
+  const pool: ActionItem[] = [];
+  for (const p of prior) {
+    if (!p.id.startsWith(`${prefix}-`) || seen.has(p.id)) continue;
+    seen.add(p.id);
+    pool.push(p);
+  }
+  const used = new Set<string>();
+  const ids: Array<string | null> = items.map(() => null);
+
+  items.forEach((it, i) => {
+    const key = normalizeForCompare(it.task);
+    const hit = pool.find((p) => !used.has(p.id) && normalizeForCompare(p.task) === key && ownersCompatible(it.owner, p.owner));
+    if (hit) {
+      ids[i] = hit.id;
+      used.add(hit.id);
+    }
+  });
+  items.forEach((it, i) => {
+    if (ids[i] !== null) return;
+    let best: ActionItem | null = null;
+    let bestScore = 0;
+    for (const p of pool) {
+      if (used.has(p.id) || !ownersCompatible(it.owner, p.owner)) continue;
+      const score = textSimilarity(it.task, p.task);
+      if (score >= minSimilarity && score > bestScore) {
+        best = p;
+        bestScore = score;
+      }
+    }
+    if (best) {
+      ids[i] = best.id;
+      used.add(best.id);
+    }
+  });
+
+  let next = nextIndex;
+  return items.map((it, i) => ({ ...it, id: ids[i] ?? `${prefix}-${next++}` }));
 }

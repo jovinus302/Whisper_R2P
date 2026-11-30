@@ -294,6 +294,18 @@ export interface ContextUpdate {
   resolveActions: { id: string; evidence: string }[];
   updateActions: ActionUpdate[];
   linkMeeting: MeetingLink | null;
+  /** True when this update re-derives an earlier run of the same meeting (reprocess / assign): dedupe fuzzily, withdraw stale actions. */
+  replacesEarlierRun?: boolean;
+  /**
+   * Actions the PREVIOUS run of this meeting derived. With `replacesEarlierRun`, only these may be withdrawn, and only
+   * while the project line still equals what was derived (task, owner, due). Absent = nothing is withdrawn.
+   */
+  withdrawCandidates?: ActionItem[];
+  /**
+   * With `replacesEarlierRun`: ids that already belonged to an earlier run. When the project note already links this
+   * meeting, such an id missing from the project note was pruned or deleted by hand and is not appended again.
+   */
+  previousActionIds?: string[];
 }
 
 export interface ContextUpdateReport {
@@ -306,6 +318,13 @@ export interface ContextUpdateReport {
   actionsUpdated: string[];
   actionsPruned: string[];
   unknownActionIds: string[];
+  /** Earlier actions of the same meeting that a re-derived run no longer contains (removed from the project note). */
+  actionsWithdrawn: string[];
+  /**
+   * Brand-new action ids of a reprocess that were not appended because a later meeting already updated the project
+   * (they stay in the meeting note's canonical summary).
+   */
+  actionsHeldBack: string[];
 }
 
 export interface ContextWriteResult {
@@ -346,10 +365,13 @@ export interface SelectedContext {
 
 export interface ProjectChoice {
   project: string;
+  /** True only for method 'meta' (the user named a project that does not exist yet); automatic choices never create one. */
   isNew: boolean;
   method: 'meta' | 'llm' | 'fallback';
   confidence: 'high' | 'medium' | 'low' | null;
   reason: string;
+  /** For an Unsorted meeting: a project name the model (or summary) proposes; informational, never filed into automatically. */
+  suggestedProject?: string;
 }
 
 // ---------------------------------------------------------------- advice and proposed changes
@@ -495,6 +517,8 @@ export interface WriteMeetingInput {
   /** Exact existing People/ names (for linking and stub decisions). */
   people: string[];
   saveTranscript: boolean;
+  /** Reprocess only: earlier action items of the same meeting held elsewhere (project note); their ids are reused for the same task. */
+  priorActions?: ActionItem[];
   now: Date;
 }
 
@@ -507,6 +531,10 @@ export interface WriteMeetingResult {
   /** Summary with final action ids (null if placeholder). */
   summary: MeetingSummary | null;
   replacedCanonical: boolean;
+  /** The existing note's date on reprocess, `meta.date` otherwise. */
+  meetingDate: IsoDate;
+  /** Reprocess: 'none' (same transcript), 'created' (first transcript note), 'new-version' (old note kept untouched). */
+  transcriptChange: 'none' | 'created' | 'new-version';
   peopleCreated: string[];
   /** Every path written, in write order. */
   written: string[];
