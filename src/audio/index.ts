@@ -168,6 +168,18 @@ export function planSegments(info: AudioInfo, opts: PlanOptions): SegmentPlan {
   return plan(items);
 }
 
+/**
+ * A plan item covering [startSec, endSec) of the recording, for cutting a short clip with `readSegment` (no overlap, `index: -1`).
+ * Frame indices are rounded and clamped to the recording; the range is never empty.
+ */
+export function clipItem(info: AudioInfo, startSec: number, endSec: number): SegmentPlanItem {
+  const n = getTable(info).sizes.length;
+  const fd = FRAME_SAMPLES / info.sampleRate;
+  const first = Math.min(Math.max(0, Math.round(startSec / fd)), n - 1);
+  const last = Math.min(Math.max(first + 1, Math.round(endSec / fd)), n);
+  return { index: -1, startSec: first * fd, endSec: last * fd, leadOverlapSec: 0, firstFrame: first, lastFrame: last };
+}
+
 function adtsHeader(t: SampleTable, payloadLen: number, out: Uint8Array, at: number): void {
   const len = payloadLen + 7;
   const profile = t.objectType - 1;

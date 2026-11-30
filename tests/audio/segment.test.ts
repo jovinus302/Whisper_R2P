@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import ffmpegPath from 'ffmpeg-static';
 import { describe, expect, it } from 'vitest';
-import { inspectAudio, planSegments, readSegment, releaseAudio } from '../../src/audio';
+import { clipItem, inspectAudio, planSegments, readSegment, releaseAudio } from '../../src/audio';
 import type { AudioInfo, AudioSource } from '../../src/types';
 import {
   CountingBlob,
@@ -160,4 +160,29 @@ describe('readSegment', () => {
       rmSync(join(path, '..'), { recursive: true, force: true });
     }
   }, 180_000);
+});
+
+describe('clipItem', () => {
+  it('maps seconds to frames, clamps to the recording and reads back as a valid clip', async () => {
+    const n = 2000;
+    const sizes = Array.from({ length: n }, () => 300);
+    const m = buildMp4({ frameSizes: sizes, sampleRate: 44100, channels: 1, chunkGap: 3, moovAtEnd: false });
+    const source = src(m.blob);
+    const info = await inspectAudio(source);
+    const fd = 1024 / info.sampleRate;
+    const c = clipItem(info, 10, 18);
+    expect(c.index).toBe(-1);
+    expect(c.leadOverlapSec).toBe(0);
+    expect(c.firstFrame).toBe(Math.round(10 / fd));
+    expect(c.lastFrame).toBe(Math.round(18 / fd));
+    const seg = await readSegment(source, info, c);
+    expect(seg.bytes.length).toBe((c.lastFrame - c.firstFrame) * (300 + 7));
+    const past = clipItem(info, info.durationSec - 1, info.durationSec + 50);
+    expect(past.lastFrame).toBe(n);
+    expect(past.firstFrame).toBeLessThan(n);
+    const neg = clipItem(info, -5, 0);
+    expect(neg.firstFrame).toBe(0);
+    expect(neg.lastFrame).toBe(1);
+    releaseAudio(info);
+  });
 });
