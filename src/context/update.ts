@@ -35,6 +35,7 @@ import {
   renderDecisionLine,
   renderMeetingLinkLine,
 } from './projectNote';
+import { isLaterMeeting, latestMeetingName } from './meetingOrder';
 
 /** A decision of the same meeting at least this similar to an existing one counts as the same decision (reprocess). */
 const SAME_MEETING_SIMILARITY = 0.6;
@@ -95,11 +96,19 @@ function meetingLinked(meetingsContent: string, name: string): boolean {
   return false;
 }
 
-/** Date of the project's `last_meeting` link ('YYYY-MM-DD' name prefix), null when absent. */
-function lastMeetingDateOf(text: string): IsoDate | null {
+/**
+ * Name of the latest meeting the project note already records: the newest of `last_meeting` and the linked
+ * meetings (the link list also covers a `last_meeting` that was not maintained). Null when none.
+ */
+function latestLinkedMeetingOf(text: string, meetingsContent: string): string | null {
   const cur = parseFrontmatter(text).data['last_meeting'];
-  const name = typeof cur === 'string' && cur !== '' && cur !== 'null' ? unwikilink(cur) : null;
-  return name !== null ? /^(\d{4}-\d{2}-\d{2})/.exec(name)?.[1] ?? null : null;
+  const names: string[] = [];
+  if (typeof cur === 'string' && cur !== '' && cur !== 'null') names.push(unwikilink(cur));
+  for (const l of meetingsContent.split(/\r?\n/)) {
+    const m = parseMeetingLinkLine(l);
+    if (m) names.push(m.name);
+  }
+  return latestMeetingName(names);
 }
 
 const lineKey = (s: string | null): string => normalizeForCompare((s ?? '').split(' — ').join(' - '));
@@ -198,9 +207,8 @@ export function applyContextUpdateToText(
   // Only a project note that already links this meeting has seen the earlier run's actions.
   const alreadyLinked = rerun && meetingLinked(content(BLOCK.meetings), note);
   const previousIds = new Set(update.previousActionIds ?? []);
-  const lastMeetingDate = rerun ? lastMeetingDateOf(text) : null;
-  const laterMeetingKnown =
-    alreadyLinked && lastMeetingDate !== null && update.source.kind === 'meeting' && update.source.meetingDate < lastMeetingDate;
+  const latestLinked = rerun ? latestLinkedMeetingOf(text, content(BLOCK.meetings)) : null;
+  const laterMeetingKnown = alreadyLinked && latestLinked !== null && isLaterMeeting(latestLinked, note);
 
   for (const a of update.addActions) {
     if (byId(a.id) || appended.some((x) => x.id === a.id)) {
@@ -354,9 +362,8 @@ export function applyContextUpdateToText(
       const fm = parseFrontmatter(out);
       const cur = fm.data['last_meeting'];
       const curName = typeof cur === 'string' && cur !== '' && cur !== 'null' ? unwikilink(cur) : null;
-      const curDate = curName !== null ? /^(\d{4}-\d{2}-\d{2})/.exec(curName)?.[1] ?? null : null;
-      const myDate: IsoDate = update.source.meetingDate;
-      if (curDate === null || myDate >= curDate) updates.push(['last_meeting', wikilink(note)]);
+      // a name without a date prefix cannot be compared: this meeting then takes over, as before
+      if (curName === null || !isLaterMeeting(curName, note)) updates.push(['last_meeting', wikilink(note)]);
     }
     out = patchFrontmatter(out, updates);
   }

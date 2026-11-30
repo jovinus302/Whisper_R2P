@@ -32,6 +32,7 @@ import { proposeContextUpdate } from '../llm/contextUpdate';
 import type { ContextProposal } from '../llm/contextUpdate';
 import { summarizeMeeting } from '../llm/summarize';
 import { writeIndex } from './indexNote';
+import { isLaterMeeting, latestMeetingName } from './meetingOrder';
 import { writeContextPack } from './pack';
 import { applyContextUpdate, ensureProjectNote, listProjects, readProjectContext } from './projectStore';
 import { selectContext } from './select';
@@ -199,8 +200,21 @@ export async function runContextStage(
       const current = await readProjectContext(vault, root, args.project);
       if (current) {
         // A re-run must not update or resolve this meeting's own actions, nor overwrite a newer project state.
+        // The same goes for actions of LATER meetings: this run must not rewrite what a newer meeting derived.
+        const hiddenIds = new Set<string>();
+        const laterIds = new Set<string>();
+        if (args.replacesEarlierRun) {
+          for (const a of current.actions) {
+            if (a.sourceNote === null) continue; // legacy / hand-typed: no source to compare, stays editable
+            if (a.sourceNote === args.meetingNote) hiddenIds.add(a.id);
+            else if (isLaterMeeting(unwikilink(a.sourceNote), args.meetingNote)) {
+              hiddenIds.add(a.id);
+              laterIds.add(a.id);
+            }
+          }
+        }
         const forModel: ProjectContext = args.replacesEarlierRun
-          ? { ...current, actions: current.actions.filter((a) => a.sourceNote !== args.meetingNote) }
+          ? { ...current, actions: current.actions.filter((a) => !hiddenIds.has(a.id)) }
           : current;
         try {
           proposal = await proposeContextUpdate(llm, {
@@ -212,8 +226,22 @@ export async function runContextStage(
             outputLanguage: config.outputLanguage,
           });
           warnings.push(...proposal.warnings);
-          const lastDate = /^(\d{4}-\d{2}-\d{2})/.exec(unwikilink(current.lastMeeting ?? ''))?.[1] ?? null;
-          if (args.replacesEarlierRun && proposal.newState !== null && lastDate !== null && args.meetingDate < lastDate) {
+          if (hiddenIds.size > 0) {
+            // defensive: the model may still target an action it was not shown
+            const droppedLater = new Set<string>();
+            const keep = <T extends { id: string }>(list: T[]): T[] =>
+              list.filter((x) => {
+                if (!hiddenIds.has(x.id)) return true;
+                if (laterIds.has(x.id)) droppedLater.add(x.id);
+                return false;
+              });
+            proposal = { ...proposal, updateActions: keep(proposal.updateActions), resolveActions: keep(proposal.resolveActions) };
+            if (droppedLater.size > 0) {
+              warnings.push(`이후 회의의 액션 ${droppedLater.size}건에 대한 변경 제안은 적용하지 않았습니다`);
+            }
+          }
+          const latest = latestMeetingName([current.lastMeeting, ...current.meetings.map((m) => m.name)]);
+          if (args.replacesEarlierRun && proposal.newState !== null && latest !== null && isLaterMeeting(latest, args.meetingNote)) {
             proposal = { ...proposal, newState: null };
             warnings.push('이후 회의가 이미 반영된 프로젝트라 이 회의에서 제안한 프로젝트 상태 변경은 적용하지 않았습니다.');
           }
