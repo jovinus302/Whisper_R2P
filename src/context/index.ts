@@ -5,3 +5,4 @@ export * from './select';
 export * from './pack';
 export * from './indexNote';
 export * from './pipeline';
+export * from './speakerRename';

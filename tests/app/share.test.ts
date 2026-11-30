@@ -243,7 +243,7 @@ describe('assignSpeakers', () => {
   it('is a no-op for empty input and rejects unknown labels', async () => {
     const s = await seedLabeled();
     s.vault.writes.length = 0;
-    expect(await assignSpeakers(s.deps, s.meetingPath, { '화자 1': '  ' })).toEqual({ renamed: {}, written: [], peopleCreated: [] });
+    expect(await assignSpeakers(s.deps, s.meetingPath, { '화자 1': '  ' })).toEqual({ renamed: {}, written: [], peopleCreated: [], warnings: [] });
     expect(s.vault.writes).toEqual([]);
     await expect(assignSpeakers(s.deps, s.meetingPath, { '없는 화자': '홍길동' })).rejects.toThrow('전사에 없는');
   });

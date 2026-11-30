@@ -94,7 +94,11 @@ export async function transcribeRecording(
 
     const model = opts.model ?? settings.transcribe.model;
     const tailCount = opts.tailCount ?? 6;
-    const todo = new Set(pendingSegments(job));
+    // allowGaps accepts a failure that is already recorded as a gap instead of requesting that segment again.
+    const stored = job;
+    const todo = new Set(
+      pendingSegments(job).filter((i) => !opts.allowGaps || stored.segments.find((s) => s.index === i)?.status !== 'failed'),
+    );
     let hint: Previous | undefined; // roster + tail accumulated from earlier segments
     let contiguous = true; // false when the immediately preceding segment has no result
 

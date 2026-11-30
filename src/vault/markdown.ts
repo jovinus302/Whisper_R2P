@@ -190,12 +190,12 @@ export function stripObsidian(markdown: string): string {
 
 /** Removes leading markdown block markers (list bullets, numbering, checkboxes, quotes, headings) from one line. */
 export function stripLineMarkers(line: string): string {
-  let t = line.trim();
+  let t = line.replace(/[​﻿]/g, '').trim();
   for (let i = 0; i < 6; i++) {
     const next = t
       .replace(/^>\s*/, '')
       .replace(/^#{1,6}\s+/, '')
-      .replace(/^(?:[-*+]|\d{1,3}[.)])(?:\s+|$)/, '')
+      .replace(/^(?:[-*+•‣◦▪∙·–—]|\d{1,3}[.)])(?:\s+|$)/u, '')
       .replace(/^\[[ xX]\]\s*/, '')
       .trim();
     if (next === t) break;

@@ -48,6 +48,8 @@ describe('stripLineMarkers / firstTextLine', () => {
   it('removes list, quote, heading and checkbox markers', () => {
     expect(stripLineMarkers('- 항목')).toBe('항목');
     expect(stripLineMarkers('+ 항목')).toBe('항목');
+    expect(stripLineMarkers('• 항목')).toBe('항목');
+    expect(stripLineMarkers('​- – 항목')).toBe('항목');
     expect(stripLineMarkers('2) 항목')).toBe('항목');
     expect(stripLineMarkers('> - [x] 항목')).toBe('항목');
     expect(stripLineMarkers('### 항목')).toBe('항목');

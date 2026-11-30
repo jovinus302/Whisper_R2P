@@ -44,6 +44,7 @@ describe('architecture invariants (source scan)', () => {
       'src/context/projectStore.ts',
       'src/context/pack.ts',
       'src/context/indexNote.ts',
+      'src/context/speakerRename.ts',
     ]);
     const offenders = all.filter((f) => /\.write\(/.test(read(f)) && !allowed.has(f));
     expect(offenders).toEqual([]);

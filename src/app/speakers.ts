@@ -1,7 +1,9 @@
+import { renameSpeakersInMeetingNotes } from '../context';
 import { renameSpeakers } from '../transcript';
 import type { Transcript } from '../types';
 import {
   InvalidInputError,
+  NotesError,
   SPEAKER_LABEL_RE,
   ensurePeopleStubs,
   noteNameFromPath,
@@ -50,11 +52,14 @@ export interface AssignSpeakersResult {
   renamed: Record<string, string>;
   written: string[];
   peopleCreated: string[];
+  /** Non-fatal problems (e.g. the summary/project notes could not be updated). */
+  warnings: string[];
 }
 
 /**
  * Replaces speaker labels in the transcript note (turn granularity is preserved) and creates People stubs for the
- * new real names. The canonical summary in the meeting note is NOT rewritten (it is a managed, versioned block).
+ * new real names. The same labels are then corrected inside the managed blocks of the summary note and the project
+ * context (see `renameSpeakersInMeetingNotes`); a failure there is reported as a warning, the transcript stays renamed.
  */
 export async function assignSpeakers(
   deps: AppDeps,
@@ -66,7 +71,7 @@ export async function assignSpeakers(
     const name = raw.replace(/\s+/g, ' ').trim();
     if (name !== '' && name !== label) map[label] = name;
   }
-  if (Object.keys(map).length === 0) return { renamed: {}, written: [], peopleCreated: [] };
+  if (Object.keys(map).length === 0) return { renamed: {}, written: [], peopleCreated: [], warnings: [] };
 
   const { doc, transcript } = await loadMeeting(deps, meetingPath);
   if (!transcript || !doc.transcriptPath) throw new InvalidInputError('전사 노트를 찾을 수 없습니다.');
@@ -90,5 +95,14 @@ export async function assignSpeakers(
   );
   const root = normalizeRoot(notesConfig(deps.settings).rootFolder);
   const stubs = await ensurePeopleStubs(deps.vault, root, Object.values(map), deps.now());
-  return { renamed: map, written: [doc.transcriptPath], peopleCreated: stubs.created };
+  const written = [doc.transcriptPath];
+  const warnings: string[] = [];
+  try {
+    const r = await renameSpeakersInMeetingNotes(deps.vault, notesConfig(deps.settings), meetingPath, map, deps.now());
+    for (const w of r.written) if (!written.includes(w)) written.push(w);
+  } catch (e) {
+    if (!(e instanceof NotesError)) throw e;
+    warnings.push(`요약/프로젝트 노트의 화자 이름을 갱신하지 못했습니다: ${e.message}`);
+  }
+  return { renamed: map, written, peopleCreated: stubs.created, warnings };
 }

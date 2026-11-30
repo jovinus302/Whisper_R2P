@@ -34,7 +34,8 @@ export function obsidianVaultAdapter(app: App): VaultAdapter {
     async list(folder) {
       const f = vault.getAbstractFileByPath(normalizePath(folder));
       if (!(f instanceof TFolder)) return [];
-      return f.children.filter((c): c is TFile => c instanceof TFile).map((c) => c.path);
+      // Files and subfolders (folder paths carry no extension): project listing relies on subfolders.
+      return f.children.filter((c) => c instanceof TFile || c instanceof TFolder).map((c) => c.path);
     },
     mkdirp,
   };

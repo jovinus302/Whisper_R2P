@@ -1,0 +1,179 @@
+import type { NotesConfig } from '../vault';
+import type { VaultAdapter } from '../types';
+import {
+  BLOCK,
+  UNSORTED_PROJECT,
+  VaultWriteError,
+  escapePayload,
+  findBlock,
+  normalizeRoot,
+  parseEntries,
+  projectNotePath,
+  readMeetingDoc,
+} from '../vault';
+import { parseDecisionLine, parseStateBlock } from './projectNote';
+import { writeContextPack } from './pack';
+import { writeIndex } from './indexNote';
+
+
+function reEscape(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function cleanName(s: string): string {
+  return s.replace(/\s+/g, ' ').trim().split(' — ').join(' - ');
+}
+
+/**
+ * Replaces whole speaker labels: `화자1` never matches inside `화자10`, and a label glued to a preceding letter or
+ * digit is not a label. A single pass, so swaps (A->B, B->A) are safe.
+ */
+export function replaceSpeakerLabels(text: string, map: Record<string, string>): string {
+  const labels = Object.keys(map).filter((l) => l !== '');
+  if (labels.length === 0) return text;
+  labels.sort((a, b) => b.length - a.length);
+  const re = new RegExp(`(?<![\\p{L}\\p{N}])(?:${labels.map(reEscape).join('|')})(?![\\p{N}])`, 'gu');
+  return text.replace(re, (m) => map[m] ?? m);
+}
+
+const ACTION_PROVENANCE = ' (출처 [[';
+const OWNER_RE = / — ([^—()[\]]+?)( \(추정\))?$/;
+
+function renameActionLine(line: string, meetingName: string, map: Record<string, string>): string {
+  const marker = `${ACTION_PROVENANCE}${meetingName}]]`;
+  const at = line.indexOf(marker);
+  if (at < 0 || !/^- \[[ xX]\] /.test(line)) return line;
+  const head = line.slice(0, at);
+  const tail = line.slice(at);
+  const ow = OWNER_RE.exec(head);
+  if (ow && Object.prototype.hasOwnProperty.call(map, ow[1].trim())) {
+    const before = replaceSpeakerLabels(head.slice(0, ow.index), map);
+    return `${before} — [[${cleanName(map[ow[1].trim()])}]]${ow[2] ?? ''}${tail}`;
+  }
+  return replaceSpeakerLabels(head, map) + tail;
+}
+
+function renameActionsBlock(content: string, meetingName: string, map: Record<string, string>): string {
+  return content
+    .split('\n')
+    .map((l) => {
+      const cr = l.endsWith('\r');
+      const r = renameActionLine(cr ? l.slice(0, -1) : l, meetingName, map);
+      return cr ? r + '\r' : r;
+    })
+    .join('\n');
+}
+
+function renameDecisionsBlock(content: string, meetingName: string, map: Record<string, string>): string {
+  return content
+    .split('\n')
+    .map((l) => {
+      const d = parseDecisionLine(l);
+      if (!d || d.sourceNote !== meetingName) return l;
+      const cr = l.endsWith('\r');
+      const line = cr ? l.slice(0, -1) : l;
+      const at = line.lastIndexOf(' ([[');
+      if (at < 0) return l;
+      return replaceSpeakerLabels(line.slice(0, at), map) + line.slice(at) + (cr ? '\r' : '');
+    })
+    .join('\n');
+}
+
+/** Replaces labels in the payload of `state` only when it was produced by this meeting. */
+function renameStateBlock(content: string, meetingName: string, map: Record<string, string>): string {
+  if (parseStateBlock(content).source !== meetingName) return content;
+  const nl = content.indexOf('\n');
+  if (nl < 0) return content;
+  return content.slice(0, nl + 1) + replaceSpeakerLabels(content.slice(nl + 1), map);
+}
+
+function renameStateHistoryBlock(content: string, meetingName: string, map: Record<string, string>): string {
+  let out = content;
+  for (const e of parseEntries(content, 0).entries) {
+    if (e.meta['source'] !== meetingName) continue;
+    const lines = e.raw.split('\n');
+    if (lines.length < 3) continue;
+    const inner = replaceSpeakerLabels(lines.slice(1, -1).join('\n'), map);
+    const next = [lines[0], inner, lines[lines.length - 1]].join('\n');
+    if (next !== e.raw) out = out.replace(e.raw, () => next);
+  }
+  return out;
+}
+
+function mapBlock(text: string, name: string, path: string, fn: (content: string) => string): string {
+  const b = findBlock(text, name, path);
+  if (!b) return text;
+  const next = fn(b.content);
+  if (next === b.content) return text;
+  const inner = next === '' ? '' : next + '\n';
+  return text.slice(0, b.contentStart) + inner + text.slice(b.contentEnd);
+}
+
+async function writeChecked(vault: VaultAdapter, path: string, content: string): Promise<void> {
+  try {
+    await vault.write(path, content);
+  } catch (e) {
+    throw new VaultWriteError(path, [], e);
+  }
+}
+
+/**
+ * After speakers were renamed in the transcript, rewrites the same labels inside the managed blocks of the meeting's
+ * summary note (canonical), the project note (state / state history produced by this meeting, and its action and
+ * decision entries) and refreshes the context pack. Text outside managed blocks and other meetings' entries are
+ * untouched; running it twice changes nothing.
+ */
+export async function renameSpeakersInMeetingNotes(
+  vault: VaultAdapter,
+  cfg: NotesConfig,
+  meetingPath: string,
+  names: Record<string, string>,
+  now: Date,
+): Promise<{ written: string[] }> {
+  const map: Record<string, string> = {};
+  for (const [label, raw] of Object.entries(names)) {
+    const name = cleanName(raw);
+    if (name !== '' && name !== label) map[label] = escapePayload(name);
+  }
+  const written: string[] = [];
+  if (Object.keys(map).length === 0) return { written };
+
+  const root = normalizeRoot(cfg.rootFolder);
+  const doc = await readMeetingDoc(vault, meetingPath);
+
+  // 1. the meeting's canonical summary (the meta line holds no labels and is skipped)
+  const text = await vault.read(meetingPath);
+  if (text !== null) {
+    const next = mapBlock(text, BLOCK.canonical, meetingPath, (c) => {
+      const nl = c.indexOf('\n');
+      return nl < 0 ? c : c.slice(0, nl + 1) + replaceSpeakerLabels(c.slice(nl + 1), map);
+    });
+    if (next !== text) {
+      await writeChecked(vault, meetingPath, next);
+      written.push(meetingPath);
+    }
+  }
+
+  // 2. project note and context pack
+  const project = doc.frontmatter.project;
+  if (project === null || project.trim() === '' || project === UNSORTED_PROJECT) return { written };
+  const notePath = projectNotePath(root, project);
+  const note = await vault.read(notePath);
+  if (note === null) return { written };
+  let next = note;
+  next = mapBlock(next, BLOCK.state, notePath, (c) => renameStateBlock(c, doc.name, map));
+  next = mapBlock(next, BLOCK.stateHistory, notePath, (c) => renameStateHistoryBlock(c, doc.name, map));
+  next = mapBlock(next, BLOCK.actions, notePath, (c) => renameActionsBlock(c, doc.name, map));
+  next = mapBlock(next, BLOCK.decisions, notePath, (c) => renameDecisionsBlock(c, doc.name, map));
+  const projectChanged = next !== note;
+  if (projectChanged) {
+    await writeChecked(vault, notePath, next);
+    written.push(notePath);
+  }
+  // The pack embeds this meeting's canonical summary, so it is regenerated when either note changed.
+  if (projectChanged || written.includes(meetingPath)) {
+    for (const p of (await writeContextPack(vault, cfg, project, now)).written) written.push(p);
+    if (projectChanged) for (const p of (await writeIndex(vault, cfg, now)).written) written.push(p);
+  }
+  return { written };
+}
