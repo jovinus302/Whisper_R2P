@@ -9,6 +9,7 @@ import {
   NoteNotFoundError,
   UNSORTED_PROJECT,
   VaultWriteError,
+  normalizeForCompare,
   normalizeRoot,
   promoteAnalysisToCanonical,
   readMeetingDoc,
@@ -77,7 +78,12 @@ export async function applyApprovedChanges(
   }
   if (projectCtx) {
     const open = new Map<string, ActionItem>(projectCtx.actions.filter((a) => !a.done).map((a) => [a.id, a]));
+    const loggedDecisions = new Set(projectCtx.decisions.map((d) => normalizeForCompare(d.text)));
     contextChanges = contextChanges.filter((c) => {
+      if (c.kind === 'add_decision' && loggedDecisions.has(normalizeForCompare(c.text))) {
+        skip(c, '같은 결정이 이미 결정 로그에 있어 건너뜀 (변경이면 "변경: …" 문구로 다시 제안)');
+        return false;
+      }
       if ((c.kind === 'resolve_action' || c.kind === 'update_action') && !open.has(c.actionId)) {
         skip(c, STALE_ACTION);
         return false;

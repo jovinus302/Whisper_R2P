@@ -7,7 +7,7 @@ import type { Advice, AdviseInput, AdviceTurn } from '../vault';
 import { InvalidInputError, compactDateTime, localDateTime } from '../vault';
 import { callStructured } from '../llm';
 import { ADVICE_SCHEMA, buildAdviseSystem, buildAdviseUser, buildRevisionUser } from './prompts/advise';
-import { mapAdviceChanges, type AdviceChangeJson } from './changes';
+import { describeDroppedChange, mapAdviceChanges, type AdviceChangeJson } from './changes';
 
 interface AdviceJson {
   advice: string;
@@ -21,6 +21,15 @@ function requireAnalysis(input: AdviseInput): void {
   if (!input.meeting.analyses.some((a) => a.id === input.analysis.id)) {
     throw new InvalidInputError(`분석 ${input.analysis.id} 이(가) 회의 노트에 없습니다. 먼저 붙여넣은 내용을 저장하세요.`);
   }
+}
+
+/** The prose plus, when the validator rejected proposals, one line per rejection with its exact reason. */
+export function proseWithRejections(prose: string, dropped: Advice['dropped']): string {
+  const body = prose.trim();
+  if (dropped.length === 0) return body;
+  const lines = dropped.map((d) => `- ${describeDroppedChange(d)}`);
+  const head = `검증을 통과하지 못해 제외한 제안 ${dropped.length}건:`;
+  return [body, '', head, ...lines].join('\n');
 }
 
 async function runAdvice(
@@ -60,7 +69,7 @@ export async function adviseOnAnswer(llm: LlmClient, input: AdviseInput, now: Da
     project: input.project ? input.project.project : null,
     model: input.model,
     createdAt: localDateTime(now),
-    prose: r.json.advice.trim(),
+    prose: proseWithRejections(r.json.advice, r.dropped),
     changes: r.changes,
     dropped: r.dropped,
     conversation: [{ role: 'assistant', content: r.rawText }],
@@ -88,7 +97,7 @@ export async function reviseAdvice(
     ...previous,
     revision,
     model: input.model,
-    prose: r.json.advice.trim(),
+    prose: proseWithRejections(r.json.advice, r.dropped),
     changes: r.changes,
     dropped: r.dropped,
     conversation: [...previous.conversation, userTurn, { role: 'assistant', content: r.rawText }],

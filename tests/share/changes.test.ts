@@ -85,7 +85,7 @@ describe('mapAdviceChanges', () => {
     );
     expect(changes.map((c) => c.kind)).toEqual(['update_state', 'promote_to_canonical']);
     expect(changes.map((c) => c.id)).toEqual(['r0c1', 'r0c2']);
-    expect(dropped).toHaveLength(8);
+    expect(dropped).toHaveLength(7); // the repeated promote is ignored silently, not reported as a rejection
     expect(dropped.every((d) => d.reason.length > 0)).toBe(true);
   });
 

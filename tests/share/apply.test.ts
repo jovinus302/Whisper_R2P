@@ -213,15 +213,16 @@ describe('applyApprovedChanges', () => {
     expect(fx.vault.writes).toEqual([]);
   });
 
-  it('re-applying the same decision is idempotent (duplicate skipped, no pack churn)', async () => {
+  it('re-applying the same decision is idempotent (skipped with a specific reason, nothing written)', async () => {
     const fx = await setupFixture();
     const advice = await makeAdvice(fx, [rawChange({ kind: 'add_decision', text: '베타 출시는 1월로 확정' })]);
     await applyApprovedChanges(fx.vault, fx.cfg, advice, ['r0c1'], LATER);
     fx.vault.writes.length = 0;
     const before = snapshot(fx.vault);
     const res = await applyApprovedChanges(fx.vault, fx.cfg, advice, ['r0c1'], LATER);
-    expect(res.context?.decisionsSkippedDuplicate).toBe(1);
-    expect(res.warnings.length).toBe(1);
+    expect(res.applied).toEqual([]);
+    expect(res.skipped).toHaveLength(1);
+    expect(res.skipped[0].reason).toContain('이미 결정 로그에 있어');
     expect(fx.vault.writes).toEqual([]);
     expect(fx.vault.files).toEqual(before);
   });
