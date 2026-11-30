@@ -1,0 +1,489 @@
+/**
+ * ONLY writer of meeting and transcript notes. All meeting-note writes go through the private
+ * commitMeetingNote, which enforces: well-formed markers, history before canonical replacement,
+ * and byte preservation outside managed blocks.
+ */
+import type { MeetingMeta, Transcript, VaultAdapter } from '../types';
+import { shouldLinkOwner, actionIdPrefix, maxActionIndex } from './actions';
+import {
+  BLOCK,
+  appendEntryText,
+  findBlock,
+  findBlocks,
+  parseEntries,
+  prependEntryText,
+  replaceBlock,
+} from './blocks';
+import type { MissingBlockPlacement } from './blocks';
+import type {
+  AnalysisEntry,
+  AttachResult,
+  CanonicalRecord,
+  HistoryEntry,
+  HistoryReason,
+  MeetingDoc,
+  MeetingRef,
+  MeetingSummary,
+  PromoteResult,
+  WriteMeetingInput,
+  WriteMeetingResult,
+} from './model';
+import {
+  CanonicalLockedError,
+  InvalidInputError,
+  NoteNotFoundError,
+  NoteParseError,
+  NotesError,
+  PIPELINE_VERSION,
+  SPEAKER_LABEL_RE,
+  VaultWriteError,
+} from './model';
+import {
+  parseCanonicalBlockContent,
+  parseMeetingNote,
+  renderAnalysisEntry,
+  renderCanonicalBlockContent,
+  renderHistoryEntry,
+  renderNewMeetingNote,
+} from './meetingNote';
+import { normalizeText } from './markdown';
+import { ensurePeopleStubs } from './people';
+import {
+  joinPath,
+  meetingBaseName,
+  meetingNotePath,
+  noteNameFromPath,
+  normalizeRoot,
+  personNotePath,
+  transcriptNotePath,
+  transcriptNoteName,
+  withCollisionSuffix,
+} from './paths';
+import { normalizeSummary, renderCanonicalBody } from './summaryMarkdown';
+import { parseTranscriptNote, renderTranscriptNote } from './transcriptNote';
+import { compactDate, localDate, localDateTime } from './time';
+import { parseFrontmatter, patchFrontmatter } from './yaml';
+import type { YamlValue } from './yaml';
+
+const ANALYSES_PLACEMENT: MissingBlockPlacement = { kind: 'before-heading', heading: '정리 이력', ownHeading: '추가 분석' };
+const HISTORY_PLACEMENT: MissingBlockPlacement = { kind: 'before-heading', heading: '메모', ownHeading: '정리 이력' };
+const CANONICAL_PLACEMENT: MissingBlockPlacement = { kind: 'after-title' };
+
+// ---------------------------------------------------------------- helpers
+
+function parentOf(path: string): string {
+  const i = path.lastIndexOf('/');
+  return i < 0 ? '' : path.slice(0, i);
+}
+
+async function ensureParent(vault: VaultAdapter, path: string): Promise<void> {
+  const p = parentOf(path);
+  if (p !== '') await vault.mkdirp(p);
+}
+
+/** Next '<prefix>-N' number: 1 + highest N already used in `content` ('"id":"<prefix>-N"'). */
+function nextEntryNumber(content: string, prefix: string): number {
+  const re = new RegExp(`"id":"${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-(\\d+)"`, 'g');
+  let max = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(content)) !== null) max = Math.max(max, Number(m[1]));
+  return max + 1;
+}
+
+function removeBlockContents(text: string): string {
+  const spans = findBlocks(text);
+  let out = '';
+  let pos = 0;
+  for (const s of spans) {
+    out += text.slice(pos, s.contentStart);
+    pos = s.contentEnd;
+  }
+  return out + text.slice(pos);
+}
+
+function bodyWithoutFrontmatter(text: string): string {
+  const fm = parseFrontmatter(text);
+  return fm.present ? fm.body : text;
+}
+
+function isSubstantive(record: CanonicalRecord | null): record is CanonicalRecord {
+  return record !== null && record.origin.kind !== 'placeholder';
+}
+
+function blockContentOf(text: string, name: string): string | null {
+  const b = findBlock(text, name);
+  return b ? b.content : null;
+}
+
+function historyCount(text: string): number {
+  const c = blockContentOf(text, BLOCK.history);
+  if (c === null) return 0;
+  const r = parseEntries(c, 0);
+  return r.entries.length + r.broken.length;
+}
+
+/**
+ * The single function that writes a meeting note. Asserts invariants I3 and I4 on (oldText -> newText)
+ * before touching the vault.
+ */
+async function commitMeetingNote(vault: VaultAdapter, path: string, newText: string, oldText: string | null): Promise<void> {
+  const newBlocks = findBlocks(newText, path); // refuses to write a malformed file
+  if (oldText !== null) {
+    const oldBlocks = findBlocks(oldText, path);
+    // I4: bytes outside blocks (and outside frontmatter) unchanged, when the block set is unchanged.
+    const sameSet =
+      oldBlocks.length === newBlocks.length && oldBlocks.every((b) => newBlocks.some((n) => n.name === b.name));
+    if (sameSet) {
+      if (removeBlockContents(bodyWithoutFrontmatter(oldText)) !== removeBlockContents(bodyWithoutFrontmatter(newText))) {
+        throw new NotesError('write', `${path}: refusing to write; text outside managed blocks would change`);
+      }
+    }
+    // I3: canonical replaced -> history must grow by exactly one entry (unless old was absent/placeholder).
+    const oldCanon = blockContentOf(oldText, BLOCK.canonical);
+    const newCanon = blockContentOf(newText, BLOCK.canonical);
+    if (oldCanon !== null && oldCanon.trim() !== '' && oldCanon !== newCanon) {
+      const oldRecord = parseCanonicalBlockContent(oldCanon);
+      if (oldRecord === null) {
+        throw new NoteParseError(path, 'canonical block is unparseable; refusing to replace it without history');
+      }
+      if (isSubstantive(oldRecord) && historyCount(newText) !== historyCount(oldText) + 1) {
+        throw new NotesError('write', `${path}: refusing to replace the canonical summary without a history entry`);
+      }
+    }
+  }
+  try {
+    await ensureParent(vault, path);
+    await vault.write(path, newText);
+  } catch (e) {
+    throw new VaultWriteError(path, [], e);
+  }
+}
+
+function placeholderMarkdown(reason: string): string {
+  const r = reason.replace(/\s*[\r\n]+\s*/g, ' ').trim() || '알 수 없는 오류';
+  return `요약을 생성하지 못했습니다: ${r}\n\n전사 노트를 확인하거나 다시 정리를 실행하세요.`;
+}
+
+/** Replace the canonical block, pushing the old canonical to the front of history when substantive. */
+function replaceCanonicalInText(
+  text: string,
+  oldCanonical: CanonicalRecord | null,
+  newRecord: CanonicalRecord,
+  reason: HistoryReason,
+  now: Date,
+): { text: string; historyId: string | null } {
+  let out = text;
+  let historyId: string | null = null;
+  if (isSubstantive(oldCanonical)) {
+    const prefix = `h-${compactDate(localDate(now))}`;
+    const existing = blockContentOf(out, BLOCK.history) ?? '';
+    historyId = `${prefix}-${nextEntryNumber(existing, prefix)}`;
+    const entry: HistoryEntry = {
+      id: historyId,
+      replacedAt: localDateTime(now),
+      reason,
+      previous: oldCanonical,
+    };
+    out = replaceBlock(out, BLOCK.history, prependEntryText(existing, renderHistoryEntry(entry)), HISTORY_PLACEMENT);
+  }
+  out = replaceBlock(out, BLOCK.canonical, renderCanonicalBlockContent(newRecord), CANONICAL_PLACEMENT);
+  return { text: out, historyId };
+}
+
+function assertCanonicalParseable(path: string, text: string, doc: MeetingDoc): void {
+  const c = blockContentOf(text, BLOCK.canonical);
+  if (c !== null && c.trim() !== '' && doc.canonical === null) {
+    throw new NoteParseError(path, 'canonical block is unparseable; refusing to replace it');
+  }
+}
+
+async function readText(vault: VaultAdapter, path: string): Promise<string> {
+  const text = await vault.read(path);
+  if (text === null) throw new NoteNotFoundError(path);
+  return text;
+}
+
+// ---------------------------------------------------------------- name resolution
+
+export async function resolveMeetingName(
+  vault: VaultAdapter,
+  root: string,
+  meta: MeetingMeta,
+): Promise<{ name: string; adoptTranscript: boolean }> {
+  const r = normalizeRoot(root);
+  const base = meetingBaseName(meta);
+  for (let k = 1; k <= 99; k++) {
+    const name = withCollisionSuffix(base, k);
+    const meetingExists = await vault.exists(meetingNotePath(r, name));
+    const tPath = transcriptNotePath(r, name);
+    const transcriptExists = await vault.exists(tPath);
+    if (!meetingExists && !transcriptExists) return { name, adoptTranscript: false };
+    if (!meetingExists && transcriptExists && meta.fingerprint) {
+      const t = await vault.read(tPath);
+      if (t !== null) {
+        const fp = parseFrontmatter(t).data.fingerprint;
+        if (fp !== undefined && fp !== null && String(fp) === meta.fingerprint) return { name, adoptTranscript: true };
+      }
+    }
+  }
+  throw new InvalidInputError(`no free meeting name for "${base}" (99 collisions)`);
+}
+
+// ---------------------------------------------------------------- writeMeetingNotes
+
+function realNames(names: string[]): string[] {
+  const out: string[] = [];
+  for (const n of names) {
+    const t = n.trim();
+    if (t !== '' && !SPEAKER_LABEL_RE.test(t) && !out.includes(t)) out.push(t);
+  }
+  return out;
+}
+
+function withFinalIds(summary: MeetingSummary, prefix: string, start: number): MeetingSummary {
+  const n = normalizeSummary(summary);
+  return { ...n, actionItems: n.actionItems.map((a, i) => ({ ...a, id: `${prefix}-${start + i}` })) };
+}
+
+export async function writeMeetingNotes(vault: VaultAdapter, root: string, input: WriteMeetingInput): Promise<WriteMeetingResult> {
+  const r = normalizeRoot(root);
+  const { meta, transcript, now } = input;
+  const warnings: string[] = [];
+
+  // ---------------- phase 1: compute, no writes
+  let name: string;
+  let meetingPath: string;
+  let adopt = false;
+  let existingText: string | null = null;
+  let existingDoc: MeetingDoc | null = null;
+  if (input.reprocessPath !== null) {
+    meetingPath = input.reprocessPath;
+    existingText = await readText(vault, meetingPath);
+    existingDoc = parseMeetingNote(meetingPath, existingText);
+    name = existingDoc.name;
+    if (existingDoc.frontmatter.status === 'reviewed' && !input.force) throw new CanonicalLockedError(meetingPath);
+    assertCanonicalParseable(meetingPath, existingText, existingDoc);
+  } else {
+    const resolved = await resolveMeetingName(vault, r, meta);
+    name = resolved.name;
+    adopt = resolved.adoptTranscript;
+    meetingPath = meetingNotePath(r, name);
+  }
+
+  const prefix = actionIdPrefix(name);
+  const startIndex = existingText !== null ? maxActionIndex(existingText, prefix) + 1 : 1;
+  const summary = input.summary ? withFinalIds(input.summary, prefix, startIndex) : null;
+
+  let attendees = realNames(meta.attendees);
+  let attendeesInferred = false;
+  if (attendees.length === 0 && summary) {
+    attendees = realNames(summary.attendeesDetected);
+    attendeesInferred = attendees.length > 0;
+  }
+
+  const at = localDateTime(now);
+  const canonical: CanonicalRecord = summary
+    ? { origin: { kind: 'pipeline', model: input.summaryModel, at }, format: 'structured', markdown: renderCanonicalBody(summary), summary }
+    : {
+        origin: { kind: 'placeholder', reason: input.summaryFailure ?? '알 수 없는 오류', at },
+        format: 'markdown',
+        markdown: placeholderMarkdown(input.summaryFailure ?? ''),
+        summary: null,
+      };
+
+  const durationMin = meta.durationMin !== undefined && meta.durationMin > 0 ? meta.durationMin : Math.round(transcript.durationSec / 60);
+  const metaWithDuration: MeetingMeta = { ...meta, durationMin: durationMin > 0 ? durationMin : undefined };
+
+  let transcriptPath: string | null = null;
+  let transcriptText: string | null = null;
+  let transcriptReused = false;
+  let transcriptName: string | null = null;
+  if (existingDoc === null && input.saveTranscript) {
+    transcriptName = transcriptNoteName(name);
+    transcriptPath = transcriptNotePath(r, name);
+    if (adopt) {
+      transcriptReused = true;
+    } else {
+      transcriptText = renderTranscriptNote({
+        name: transcriptName,
+        meetingName: name,
+        title: meta.title,
+        date: meta.date,
+        transcript,
+        fingerprint: meta.fingerprint ?? null,
+      });
+    }
+  } else if (existingDoc !== null) {
+    transcriptPath = existingDoc.transcriptPath;
+  }
+
+  let meetingText: string;
+  const transcription = `${transcript.source}:${transcript.model}`;
+  if (existingText === null || existingDoc === null) {
+    meetingText = renderNewMeetingNote({
+      name,
+      meta: metaWithDuration,
+      project: input.project,
+      attendees,
+      attendeesInferred,
+      transcriptName,
+      transcription,
+      summaryModel: input.summaryModel,
+      canonical,
+    });
+  } else {
+    const replaced = replaceCanonicalInText(existingText, existingDoc.canonical, canonical, 'reprocess', now);
+    const updates: Array<[string, YamlValue | undefined]> = [
+      ['summary_model', input.summaryModel],
+      ['pipeline_version', PIPELINE_VERSION],
+    ];
+    if (existingDoc.frontmatter.attendeesInferred) {
+      updates.push(['attendees', attendees.map((n) => `[[${n}]]`)], ['attendees_inferred', attendeesInferred]);
+    }
+    meetingText = patchFrontmatter(replaced.text, updates);
+  }
+  findBlocks(meetingText, meetingPath); // self-check
+
+  const owners = summary ? summary.actionItems.map((a) => a.owner).filter((o): o is string => o !== null && shouldLinkOwner(o)) : [];
+  const stubCandidates = realNames([...attendees, ...owners]).filter((n) => !input.people.includes(n));
+
+  // ---------------- phase 2: writes in fixed order
+  const written: string[] = [];
+  if (transcriptText !== null && transcriptPath !== null) {
+    if (await vault.exists(transcriptPath)) throw new InvalidInputError(`${transcriptPath}: transcript note already exists; never overwriting`);
+    try {
+      await ensureParent(vault, transcriptPath);
+      await vault.write(transcriptPath, transcriptText);
+    } catch (e) {
+      throw new VaultWriteError(transcriptPath, [], e);
+    }
+    written.push(transcriptPath);
+  }
+
+  if (existingText === null) {
+    if (await vault.exists(meetingPath)) throw new InvalidInputError(`${meetingPath}: meeting note appeared during processing; never overwriting`);
+  }
+  try {
+    await commitMeetingNote(vault, meetingPath, meetingText, existingText);
+  } catch (e) {
+    if (e instanceof VaultWriteError) throw new VaultWriteError(e.path, [...written], e.cause);
+    throw e;
+  }
+  written.push(meetingPath);
+
+  let peopleCreated: string[] = [];
+  if (stubCandidates.length > 0) {
+    try {
+      const res = await ensurePeopleStubs(vault, r, stubCandidates, now);
+      peopleCreated = res.created;
+      for (const n of res.created) written.push(personNotePath(r, n));
+      if (res.failed.length > 0) warnings.push(`people stubs not created: ${res.failed.join(', ')}`);
+    } catch (e) {
+      warnings.push(`people stubs failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  return {
+    meetingPath,
+    meetingNote: name,
+    transcriptPath,
+    transcriptReused,
+    summary,
+    replacedCanonical: existingDoc !== null && existingDoc.canonical !== null,
+    peopleCreated,
+    written,
+    warnings,
+  };
+}
+
+// ---------------------------------------------------------------- readers
+
+export async function readMeetingDoc(vault: VaultAdapter, path: string): Promise<MeetingDoc> {
+  return parseMeetingNote(path, await readText(vault, path));
+}
+
+export async function readTranscriptForMeeting(vault: VaultAdapter, root: string, doc: MeetingDoc): Promise<Transcript | null> {
+  const r = normalizeRoot(root);
+  const candidates: string[] = [];
+  try {
+    candidates.push(transcriptNotePath(r, doc.name));
+  } catch {
+    /* name without date prefix: no default candidate */
+  }
+  const linked = doc.frontmatter.transcript;
+  if (linked !== null) {
+    const dm = /^(\d{4})-(\d{2})-\d{2}/.exec(linked);
+    if (dm) candidates.push(joinPath(r, 'Transcripts', dm[1], dm[2], `${linked}.md`));
+  }
+  for (const p of candidates) {
+    const text = await vault.read(p);
+    if (text !== null) return parseTranscriptNote(text);
+  }
+  return null;
+}
+
+export async function listMeetings(vault: VaultAdapter, root: string, now: Date, yearsBack = 10): Promise<MeetingRef[]> {
+  const r = normalizeRoot(root);
+  const refs: MeetingRef[] = [];
+  for (let y = now.getFullYear() + 1; y >= now.getFullYear() - yearsBack; y--) {
+    const months = Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0'));
+    const lists = await Promise.all(months.map((mm) => vault.list(joinPath(r, 'Meetings', String(y), mm))));
+    for (const files of lists) {
+      for (const f of files) {
+        if (!f.endsWith('.md')) continue;
+        const name = noteNameFromPath(f);
+        const m = /^(\d{4}-\d{2}-\d{2}) /.exec(name);
+        if (m) refs.push({ name, path: f, date: m[1] });
+      }
+    }
+  }
+  return refs.sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0));
+}
+
+// ---------------------------------------------------------------- appendAnalysis / promote
+
+export async function appendAnalysis(
+  vault: VaultAdapter,
+  meetingPath: string,
+  entry: Omit<AnalysisEntry, 'id'>,
+): Promise<AttachResult> {
+  const text = await readText(vault, meetingPath);
+  parseMeetingNote(meetingPath, text); // validates type and markers
+  const body = normalizeText(entry.text);
+  if (body === '') throw new InvalidInputError('analysis text is empty');
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(entry.date)) throw new InvalidInputError(`invalid analysis date: ${entry.date}`);
+  const question = entry.question !== null && entry.question.trim() !== '' ? entry.question.trim() : null;
+
+  const existing = blockContentOf(text, BLOCK.analyses) ?? '';
+  const prefix = `an-${compactDate(entry.date.slice(0, 10))}`;
+  const full: AnalysisEntry = { ...entry, question, text: body, id: `${prefix}-${nextEntryNumber(existing, prefix)}` };
+  const next = replaceBlock(text, BLOCK.analyses, appendEntryText(existing, renderAnalysisEntry(full)), ANALYSES_PLACEMENT, meetingPath);
+  await commitMeetingNote(vault, meetingPath, next, text);
+  return { entry: full, written: [meetingPath] };
+}
+
+export async function promoteAnalysisToCanonical(
+  vault: VaultAdapter,
+  meetingPath: string,
+  analysisId: string,
+  now: Date,
+): Promise<PromoteResult> {
+  const text = await readText(vault, meetingPath);
+  const doc = parseMeetingNote(meetingPath, text);
+  const analysis = doc.analyses.find((a) => a.id === analysisId);
+  if (!analysis) throw new InvalidInputError(`analysis not found in ${meetingPath}: ${analysisId}`);
+  assertCanonicalParseable(meetingPath, text, doc);
+
+  const record: CanonicalRecord = {
+    origin: { kind: 'promoted', analysisId, from: analysis.origin, model: analysis.model, at: localDateTime(now) },
+    format: 'markdown',
+    markdown: analysis.text,
+    summary: null,
+  };
+  const replaced = replaceCanonicalInText(text, doc.canonical, record, 'promote', now);
+  const model =
+    analysis.model ?? (analysis.origin.kind === 'pasted' ? `external:${analysis.origin.source}` : analysis.origin.model);
+  const next = patchFrontmatter(replaced.text, [['summary_model', model]]);
+  await commitMeetingNote(vault, meetingPath, next, text);
+  return { meetingPath, historyId: replaced.historyId, written: [meetingPath] };
+}

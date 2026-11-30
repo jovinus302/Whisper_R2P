@@ -1,0 +1,310 @@
+import type { ActionItem, ContextUpdate, ContextUpdateReport, MeetingLink, MeetingSummary, NotesConfig, IsoDate } from '../vault';
+import {
+  BLOCK,
+  compactDate,
+  daysBetween,
+  escapePayload,
+  findBlock,
+  findBlocks,
+  localDate,
+  localDateTime,
+  metaLine,
+  normalizeForCompare,
+  normalizeText,
+  parseActionList,
+  parseEntries,
+  parseFrontmatter,
+  patchFrontmatter,
+  renderActionLine,
+  renderActionList,
+  renderEntry,
+  replaceBlock,
+  unwikilink,
+  wikilink,
+} from '../vault';
+import type { ActionListLine, MissingBlockPlacement } from '../vault';
+import type { ContextProposal } from '../llm/contextUpdate';
+import {
+  PROJECT_HEADINGS,
+  oneLine,
+  parseDecisionLine,
+  parseMeetingLinkLine,
+  parseStateBlock,
+  renderDecisionLine,
+  renderMeetingLinkLine,
+} from './projectNote';
+
+const ACTION_OPTS = { withTimestamps: false, withProvenance: true } as const;
+const HISTORY_OPTS = { withTimestamps: false, withProvenance: false } as const;
+
+function placement(ownHeading: string): MissingBlockPlacement {
+  return { kind: 'before-heading', heading: PROJECT_HEADINGS.glossary, ownHeading };
+}
+
+const displayTime = (d: Date): string => localDateTime(d).slice(0, 16).replace('T', ' ');
+
+function emptyReport(): ContextUpdateReport {
+  return {
+    stateChanged: false,
+    decisionsAdded: 0,
+    decisionsSkippedDuplicate: 0,
+    actionsAdded: [],
+    actionsSkippedExisting: [],
+    actionsResolved: [],
+    actionsUpdated: [],
+    actionsPruned: [],
+    unknownActionIds: [],
+  };
+}
+
+/** `- [ ] task — owner 📅 due ^id` -> `task — owner 📅 due` (no checkbox, no id). */
+function plainActionText(item: ActionItem): string {
+  return renderActionLine(item, HISTORY_OPTS)
+    .replace(/^- \[[ xX]\] /, '')
+    .replace(/ \^[A-Za-z0-9-]+$/, '');
+}
+
+function sourceLabel(update: ContextUpdate): string {
+  return update.source.kind === 'meeting' ? update.source.meetingNote : `advice:${update.source.adviceId}`;
+}
+
+/** Removes the oldest entries (last in the block) beyond `max` by dropping their raw spans. */
+function capEntries(content: string, max: number): string {
+  const entries = parseEntries(content, 0).entries;
+  if (entries.length <= max) return content;
+  let out = content;
+  for (let i = entries.length - 1; i >= max; i--) {
+    const at = out.lastIndexOf(entries[i].raw);
+    if (at >= 0) out = out.slice(0, at) + out.slice(at + entries[i].raw.length);
+  }
+  return out.replace(/\n+$/, '');
+}
+
+export function applyContextUpdateToText(
+  text: string,
+  update: ContextUpdate,
+  cfg: Pick<NotesConfig, 'stateHistoryMax' | 'resolvedRetentionDays'>,
+  now: Date,
+  path = '',
+): { text: string; changed: boolean; report: ContextUpdateReport } {
+  // Refuse to touch a malformed file (throws NoteParseError).
+  findBlocks(text, path);
+
+  const report = emptyReport();
+  let out = text;
+  const note = update.source.meetingNote;
+  const content = (name: string): string => findBlock(out, name, path)?.content ?? '';
+
+  // ---- 1. state (history is pushed before the state is replaced)
+  if (update.newState !== null) {
+    const next = normalizeText(update.newState).trim();
+    const cur = parseStateBlock(content(BLOCK.state));
+    if (next !== '' && next !== normalizeText(cur.text).trim()) {
+      if (cur.text.trim() !== '') {
+        const histContent = content(BLOCK.stateHistory);
+        const prefix = `s-${compactDate(localDate(now))}-`;
+        const existing = parseEntries(histContent, 0).entries.filter((e) => e.meta.id.startsWith(prefix)).length;
+        const entry = renderEntry(
+          { id: `${prefix}${existing + 1}`, replacedAt: localDateTime(now), source: cur.source },
+          `> [!quote]- 이전 상태 · ${displayTime(now)}`,
+          [],
+          cur.text,
+        );
+        const merged = histContent.trim() === '' ? entry : `${entry}\n\n${histContent}`;
+        out = replaceBlock(
+          out,
+          BLOCK.stateHistory,
+          capEntries(merged, cfg.stateHistoryMax),
+          placement(PROJECT_HEADINGS.stateHistory),
+          path,
+        );
+      }
+      const stateContent = `${metaLine({ v: 1, source: sourceLabel(update), at: localDateTime(now) })}\n${escapePayload(next)}`;
+      out = replaceBlock(out, BLOCK.state, stateContent, placement(PROJECT_HEADINGS.state), path);
+      report.stateChanged = true;
+    }
+  }
+
+  // ---- 2. decisions (append-only, de-duplicated)
+  if (update.addDecisions.length > 0) {
+    const existingContent = content(BLOCK.decisions);
+    const seen = new Set<string>();
+    for (const line of existingContent.split(/\r?\n/)) {
+      const d = parseDecisionLine(line);
+      if (d) seen.add(normalizeForCompare(d.text));
+    }
+    const added: string[] = [];
+    for (const d of update.addDecisions) {
+      const t = oneLine(d.text);
+      const key = normalizeForCompare(t);
+      if (t === '' || key === '') continue;
+      if (seen.has(key)) {
+        report.decisionsSkippedDuplicate += 1;
+        continue;
+      }
+      seen.add(key);
+      added.push(renderDecisionLine({ date: update.date, text: t, sourceNote: note, analysisId: d.analysisId }));
+      report.decisionsAdded += 1;
+    }
+    if (added.length > 0) {
+      const joined = added.join('\n');
+      const next = existingContent.trim() === '' ? joined : `${existingContent}\n${joined}`;
+      out = replaceBlock(out, BLOCK.decisions, next, placement(PROJECT_HEADINGS.decisions), path);
+    }
+  }
+
+  // ---- 3. actions
+  const actionsContent = content(BLOCK.actions);
+  const lines: ActionListLine[] = parseActionList(actionsContent);
+  const items = (): ActionItem[] => lines.flatMap((l) => (l.kind === 'item' ? [l.item] : []));
+  const byId = (id: string): ActionItem | undefined => items().find((i) => i.id === id);
+  let actionsDirty = false;
+  const appended: ActionItem[] = [];
+
+  for (const a of update.addActions) {
+    if (byId(a.id) || appended.some((x) => x.id === a.id)) {
+      report.actionsSkippedExisting.push(a.id);
+      continue;
+    }
+    appended.push({
+      ...a,
+      done: false,
+      doneDate: null,
+      resolvedIn: null,
+      timestamps: [],
+      sourceNote: note,
+      history: [],
+    });
+    report.actionsAdded.push(a.id);
+    actionsDirty = true;
+  }
+  for (const a of appended) lines.push({ kind: 'item', item: a });
+
+  for (const r of update.resolveActions) {
+    const t = byId(r.id);
+    if (!t || t.done) {
+      report.unknownActionIds.push(r.id);
+      continue;
+    }
+    t.done = true;
+    t.doneDate = update.date;
+    t.resolvedIn = note;
+    t.history = [...t.history, `${update.date} 완료 처리: ${oneLine(r.evidence)} (${wikilink(note)})`];
+    report.actionsResolved.push(r.id);
+    actionsDirty = true;
+  }
+
+  for (const u of update.updateActions) {
+    const t = byId(u.id);
+    if (!t || t.done) {
+      report.unknownActionIds.push(u.id);
+      continue;
+    }
+    t.history = [...t.history, `${update.date} 변경 전: ${plainActionText(t)} (${wikilink(note)})`];
+    if (u.task !== null) t.task = oneLine(u.task);
+    if (u.owner !== null) t.owner = u.owner;
+    if (u.ownerInferred !== null) t.ownerInferred = u.ownerInferred;
+    if (u.due !== null) t.due = u.due;
+    report.actionsUpdated.push(u.id);
+    actionsDirty = true;
+  }
+
+  // prune resolved items past retention
+  const today = localDate(now);
+  const kept: ActionListLine[] = [];
+  for (const l of lines) {
+    if (
+      l.kind === 'item' &&
+      l.item.done &&
+      l.item.doneDate !== null &&
+      daysBetween(l.item.doneDate, today) > cfg.resolvedRetentionDays
+    ) {
+      report.actionsPruned.push(l.item.id);
+      actionsDirty = true;
+      continue;
+    }
+    kept.push(l);
+  }
+
+  if (actionsDirty) {
+    {
+      const all = kept.flatMap((l) => (l.kind === 'item' ? [l.item] : []));
+      const sorted = [
+        ...all.filter((i) => !i.done),
+        ...all
+          .map((i, idx) => ({ i, idx }))
+          .filter((x) => x.i.done)
+          .sort((a, b) => (a.i.doneDate ?? '').localeCompare(b.i.doneDate ?? '') || a.idx - b.idx)
+          .map((x) => x.i),
+      ];
+      let k = 0;
+      const ordered: ActionListLine[] = [];
+      for (const l of kept) ordered.push(l.kind === 'item' ? { kind: 'item', item: sorted[k++] } : l);
+      while (k < sorted.length) ordered.push({ kind: 'item', item: sorted[k++] });
+      out = replaceBlock(
+        out,
+        BLOCK.actions,
+        renderActionList(ordered, ACTION_OPTS),
+        placement(PROJECT_HEADINGS.actions),
+        path,
+      );
+    }
+  }
+
+  // ---- 4. meetings
+  if (update.linkMeeting) {
+    const link: MeetingLink = update.linkMeeting;
+    const meetingsContent = content(BLOCK.meetings);
+    const links: MeetingLink[] = [];
+    const rawLines: string[] = [];
+    for (const l of meetingsContent.split(/\r?\n/)) {
+      if (l.trim() === '') continue;
+      const m = parseMeetingLinkLine(l);
+      if (m) links.push(m);
+      else rawLines.push(l);
+    }
+    if (!links.some((m) => m.name === link.name)) {
+      links.push(link);
+      links.sort((a, b) => b.date.localeCompare(a.date) || b.name.localeCompare(a.name));
+      const next = [...links.map(renderMeetingLinkLine), ...rawLines].join('\n');
+      out = replaceBlock(out, BLOCK.meetings, next, placement(PROJECT_HEADINGS.meetings), path);
+    }
+  }
+
+  // ---- 5. frontmatter
+  if (out !== text) {
+    const updates: Array<[string, string]> = [['updated', localDate(now)]];
+    if (update.source.kind === 'meeting') {
+      const fm = parseFrontmatter(out);
+      const cur = fm.data['last_meeting'];
+      const curName = typeof cur === 'string' && cur !== '' && cur !== 'null' ? unwikilink(cur) : null;
+      const curDate = curName !== null ? /^(\d{4}-\d{2}-\d{2})/.exec(curName)?.[1] ?? null : null;
+      const myDate: IsoDate = update.source.meetingDate;
+      if (curDate === null || myDate >= curDate) updates.push(['last_meeting', wikilink(note)]);
+    }
+    out = patchFrontmatter(out, updates);
+  }
+
+  return { text: out, changed: out !== text, report };
+}
+
+export function buildMeetingContextUpdate(args: {
+  project: string;
+  meetingNote: string;
+  meetingDate: IsoDate;
+  summary: MeetingSummary;
+  proposal: ContextProposal | null;
+}): ContextUpdate {
+  const { project, meetingNote, meetingDate, summary, proposal } = args;
+  return {
+    project,
+    source: { kind: 'meeting', meetingNote, meetingDate },
+    date: meetingDate,
+    newState: proposal ? proposal.newState : null,
+    addDecisions: summary.decisions.map((d) => ({ text: d.text, analysisId: null })),
+    addActions: summary.actionItems,
+    resolveActions: proposal ? proposal.resolveActions : [],
+    updateActions: proposal ? proposal.updateActions : [],
+    linkMeeting: { date: meetingDate, name: meetingNote },
+  };
+}

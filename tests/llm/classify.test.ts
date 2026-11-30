@@ -1,0 +1,106 @@
+import { describe, expect, it } from 'vitest';
+import { classifyProject, type ClassifyInput } from '../../src/llm/classify';
+import { buildClassifyUser, CLASSIFY_SCHEMA } from '../../src/llm/prompts/classify';
+import { validateJson } from '../../src/llm/schema';
+import { UNSORTED_PROJECT } from '../../src/vault';
+import { FakeLlm, jsonResult } from './fakeLlm';
+import { makeMeta, makeTranscript } from './fixtures';
+
+function input(over: Partial<ClassifyInput> = {}): ClassifyInput {
+  return {
+    projects: [
+      { name: '알파', stateFirstLine: '2차 시안 검토 중' },
+      { name: '베타', stateFirstLine: '' },
+    ],
+    transcript: makeTranscript(),
+    meta: makeMeta(),
+    model: 'light-model',
+    ...over,
+  };
+}
+
+const answer = (o: Record<string, unknown>) =>
+  jsonResult({ project: '알파', is_new: false, confidence: 'high', reason: '제목에 알파가 있음', ...o });
+
+describe('classifyProject', () => {
+  it('matches an existing project exactly and sends the light model request', async () => {
+    const llm = new FakeLlm([answer({})]);
+    const r = await classifyProject(llm, input());
+    expect(r).toEqual({ project: '알파', isNew: false, method: 'llm', confidence: 'high', reason: '제목에 알파가 있음' });
+    const call = llm.calls[0];
+    expect(call.model).toBe('light-model');
+    expect(call.jsonSchema?.name).toBe('project_choice');
+    expect('temperature' in call).toBe(false);
+    const user = String(call.messages[1].content);
+    expect(user).toContain('- 알파: 2차 시안 검토 중');
+    expect(user).toContain('- 베타: (상태 없음)');
+    expect(user).toContain('<transcript_head>');
+  });
+
+  it('matches by normalised name and returns the exact existing spelling', async () => {
+    const llm = new FakeLlm([answer({ project: ' 알 파 ' }), answer({ project: 'ALPHA' })]);
+    expect((await classifyProject(llm, input())).project).toBe('알파');
+    const r2 = await classifyProject(llm, input({ projects: [{ name: 'Alpha', stateFirstLine: '' }] }));
+    expect(r2.project).toBe('Alpha');
+    expect(r2.isNew).toBe(false);
+  });
+
+  it('accepts a new project only with high confidence', async () => {
+    const llm = new FakeLlm([
+      answer({ project: '감마/신규', is_new: true, confidence: 'high' }),
+      answer({ project: '감마', is_new: true, confidence: 'medium' }),
+    ]);
+    const a = await classifyProject(llm, input());
+    expect(a.project).toBe('감마 신규');
+    expect(a.isNew).toBe(true);
+    const b = await classifyProject(llm, input());
+    expect(b.project).toBe(UNSORTED_PROJECT);
+    expect(b.isNew).toBe(false);
+  });
+
+  it('maps null project and low confidence to Unsorted', async () => {
+    const llm = new FakeLlm([answer({ project: null }), answer({ confidence: 'low' })]);
+    expect((await classifyProject(llm, input())).project).toBe(UNSORTED_PROJECT);
+    expect((await classifyProject(llm, input())).project).toBe(UNSORTED_PROJECT);
+  });
+
+  it('never throws: LLM errors become a fallback choice', async () => {
+    const llm = new FakeLlm([new Error('network down'), jsonResult({ nope: true }), jsonResult({ nope: true })]);
+    const a = await classifyProject(llm, input());
+    expect(a.method).toBe('fallback');
+    expect(a.project).toBe(UNSORTED_PROJECT);
+    expect(a.reason).toContain('network down');
+    const b = await classifyProject(llm, input());
+    expect(b.method).toBe('fallback');
+    expect(b.confidence).toBeNull();
+  });
+
+  it('skips the LLM when there are no projects and the transcript is short', async () => {
+    const llm = new FakeLlm([]);
+    const r = await classifyProject(llm, input({ projects: [] }));
+    expect(llm.calls).toHaveLength(0);
+    expect(r.project).toBe(UNSORTED_PROJECT);
+    expect(r.method).toBe('fallback');
+  });
+
+  it('still calls the LLM with no projects when the transcript is long', async () => {
+    const t = makeTranscript();
+    t.utterances.push({ startSec: 300, speaker: '김하늘', text: '길게 말합니다 '.repeat(100) });
+    const llm = new FakeLlm([answer({ project: '감마', is_new: true })]);
+    const r = await classifyProject(llm, input({ projects: [], transcript: t }));
+    expect(llm.calls).toHaveLength(1);
+    expect(r.project).toBe('감마');
+  });
+
+  it('limits the transcript head to 3000 chars', () => {
+    const t = makeTranscript();
+    t.utterances.push({ startSec: 300, speaker: '김하늘', text: '가'.repeat(5000) });
+    const u = buildClassifyUser(input({ transcript: t }));
+    const head = u.slice(u.indexOf('<transcript_head>\n') + 18, u.indexOf('\n</transcript_head>'));
+    expect(head.length).toBe(3000);
+  });
+
+  it('answer fixtures are schema-valid', () => {
+    expect(validateJson(CLASSIFY_SCHEMA, { project: null, is_new: false, confidence: 'low', reason: 'x' })).toEqual([]);
+  });
+});

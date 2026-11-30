@@ -1,0 +1,24 @@
+{
+  "name": "r2p-meeting-notes",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Obsidian plugin: meeting recording to transcript to organized notes",
+  "scripts": {
+    "build": "node esbuild.config.mjs production",
+    "dev": "node esbuild.config.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "esbuild": "^0.21.5",
+    "ffmpeg-static": "^5.2.0",
+    "obsidian": "latest",
+    "typescript": "^5.4.5",
+    "vitest": "^1.6.0"
+  },
+  "dependencies": {
+    "mp4box": "^0.5.2"
+  }
+}

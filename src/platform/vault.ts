@@ -1,0 +1,41 @@
+import { App, TFile, TFolder, normalizePath } from 'obsidian';
+import type { VaultAdapter } from '../types';
+
+export function obsidianVaultAdapter(app: App): VaultAdapter {
+  const vault = app.vault;
+
+  const mkdirp = async (folder: string): Promise<void> => {
+    const parts = normalizePath(folder)
+      .split('/')
+      .filter((p) => p && p !== '.');
+    let cur = '';
+    for (const p of parts) {
+      cur = cur ? `${cur}/${p}` : p;
+      if (!vault.getAbstractFileByPath(cur)) await vault.createFolder(cur);
+    }
+  };
+
+  return {
+    async read(path) {
+      const f = vault.getAbstractFileByPath(normalizePath(path));
+      return f instanceof TFile ? vault.read(f) : null;
+    },
+    async write(path, content) {
+      const p = normalizePath(path);
+      const slash = p.lastIndexOf('/');
+      if (slash > 0) await mkdirp(p.slice(0, slash));
+      const f = vault.getAbstractFileByPath(p);
+      if (f instanceof TFile) await vault.modify(f, content);
+      else await vault.create(p, content);
+    },
+    async exists(path) {
+      return vault.getAbstractFileByPath(normalizePath(path)) !== null;
+    },
+    async list(folder) {
+      const f = vault.getAbstractFileByPath(normalizePath(folder));
+      if (!(f instanceof TFolder)) return [];
+      return f.children.filter((c): c is TFile => c instanceof TFile).map((c) => c.path);
+    },
+    mkdirp,
+  };
+}

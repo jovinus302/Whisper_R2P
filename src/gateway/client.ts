@@ -1,0 +1,207 @@
+import type { ChatMessage, ChatPart, ChatRequest, ChatResult, EndpointConfig, HttpClient, HttpResponse, LlmClient } from '../types';
+import { bytesToBase64 } from './base64';
+import { classifyHttpError, classifyThrown, GatewayError } from './errors';
+import { parseJsonLoose, validateAgainstSchema } from './schema';
+
+export interface GatewayOptions {
+  /** Injectable sleep (tests). */
+  sleep?: (ms: number) => Promise<void>;
+  /** Injectable randomness in [0,1) for jitter (tests). */
+  random?: () => number;
+  /** Total attempts including the first (default 3). */
+  maxAttempts?: number;
+  /** Backoff base in ms (default 1000; doubles each retry). */
+  baseDelayMs?: number;
+  /** Default request timeout when ChatRequest.timeoutMs is absent (default 300000). */
+  defaultTimeoutMs?: number;
+}
+
+const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const MAX_BACKOFF_MS = 15000;
+
+/** Base URL without trailing slashes and without a trailing /v1, so "/v1/..." can always be appended. */
+export function normalizeBaseUrl(baseUrl: string): string {
+  let b = baseUrl.trim().replace(/\/+$/, '');
+  b = b.replace(/\/v1$/i, '');
+  return b.replace(/\/+$/, '');
+}
+
+function partToWire(p: ChatPart): unknown {
+  if (p.type === 'text') return { type: 'text', text: p.text };
+  return { type: 'input_audio', input_audio: { data: bytesToBase64(p.bytes), format: p.format } };
+}
+
+function messageToWire(m: ChatMessage): unknown {
+  return { role: m.role, content: typeof m.content === 'string' ? m.content : m.content.map(partToWire) };
+}
+
+type JsonMode = 'none' | 'schema' | 'object';
+
+function buildBody(req: ChatRequest, mode: JsonMode): string {
+  let messages = req.messages;
+  if (mode === 'object' && req.jsonSchema) {
+    const hint: ChatMessage = {
+      role: 'system',
+      content:
+        'Respond with a single JSON object only (no prose, no code fence) that conforms to this JSON Schema:\n' +
+        JSON.stringify(req.jsonSchema.schema),
+    };
+    messages = [hint, ...messages];
+  }
+  const body: Record<string, unknown> = { model: req.model, messages: messages.map(messageToWire) };
+  if (req.temperature !== undefined) body.temperature = req.temperature;
+  if (req.maxTokens !== undefined) body.max_tokens = req.maxTokens;
+  if (mode === 'schema' && req.jsonSchema) {
+    body.response_format = {
+      type: 'json_schema',
+      json_schema: { name: req.jsonSchema.name, schema: req.jsonSchema.schema, strict: true },
+    };
+  } else if (mode === 'object') {
+    body.response_format = { type: 'json_object' };
+  }
+  return JSON.stringify(body);
+}
+
+class Transport {
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly random: () => number;
+  private readonly maxAttempts: number;
+  private readonly baseDelayMs: number;
+  readonly defaultTimeoutMs: number;
+  readonly root: string;
+
+  constructor(private readonly http: HttpClient, private readonly cfg: EndpointConfig, opts: GatewayOptions = {}) {
+    this.sleep = opts.sleep ?? defaultSleep;
+    this.random = opts.random ?? Math.random;
+    this.maxAttempts = Math.max(1, opts.maxAttempts ?? 3);
+    this.baseDelayMs = opts.baseDelayMs ?? 1000;
+    this.defaultTimeoutMs = opts.defaultTimeoutMs ?? 300000;
+    this.root = normalizeBaseUrl(cfg.baseUrl);
+  }
+
+  /** One HTTP exchange with retry; resolves with a 2xx response or throws GatewayError. */
+  async send<T>(method: 'GET' | 'POST', path: string, body: string | undefined, timeoutMs: number, parse: (res: HttpResponse) => T): Promise<T> {
+    let last: GatewayError | undefined;
+    for (let attempt = 1; attempt <= this.maxAttempts; attempt++) {
+      try {
+        return parse(await this.once(method, path, body, timeoutMs));
+      } catch (e) {
+        const err = classifyThrown(e);
+        last = err;
+        if (!err.retryable || attempt === this.maxAttempts) throw err;
+        const exp = Math.min(this.baseDelayMs * 2 ** (attempt - 1), MAX_BACKOFF_MS);
+        const jittered = exp * (0.5 + this.random() * 0.5);
+        const wait = Math.max(jittered, Math.min(err.retryAfterMs ?? 0, 30000));
+        await this.sleep(Math.round(wait));
+      }
+    }
+    throw last ?? new GatewayError('network');
+  }
+
+  private async once(method: 'GET' | 'POST', path: string, body: string | undefined, timeoutMs: number): Promise<HttpResponse> {
+    let res: HttpResponse;
+    try {
+      res = await this.http({
+        url: `${this.root}${path}`,
+        method,
+        headers: {
+          Authorization: `Bearer ${this.cfg.apiKey}`,
+          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body,
+        timeoutMs,
+      });
+    } catch (e) {
+      throw classifyThrown(e);
+    }
+    if (res.status >= 200 && res.status < 300) return res;
+    throw classifyHttpError(res.status, res.text ?? '', this.cfg.apiKey, res.headers?.['retry-after']);
+  }
+}
+
+function extractContent(content: unknown): string | null {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    const t = content
+      .map((p) => (p && typeof p === 'object' && typeof (p as { text?: unknown }).text === 'string' ? (p as { text: string }).text : ''))
+      .join('');
+    return t || null;
+  }
+  return null;
+}
+
+function parseChatResponse(res: HttpResponse): ChatResult {
+  let j: any;
+  try {
+    j = JSON.parse(res.text);
+  } catch {
+    throw new GatewayError('invalid_response', { status: res.status, detail: 'body is not JSON' });
+  }
+  const text = extractContent(j?.choices?.[0]?.message?.content);
+  if (text === null || text === '') {
+    throw new GatewayError('invalid_response', { status: res.status, detail: 'empty completion', retryable: true });
+  }
+  const result: ChatResult = { text };
+  const u = j?.usage;
+  if (u && (typeof u.prompt_tokens === 'number' || typeof u.completion_tokens === 'number')) {
+    result.usage = { promptTokens: Number(u.prompt_tokens ?? 0), completionTokens: Number(u.completion_tokens ?? 0) };
+  }
+  return result;
+}
+
+/** Creates an LlmClient on top of the injected HttpClient (POST /v1/chat/completions). */
+export function createLlmClient(http: HttpClient, cfg: EndpointConfig, opts: GatewayOptions = {}): LlmClient {
+  const transport = new Transport(http, cfg, opts);
+  /** Models for which the gateway rejected json_schema; we go straight to json_object. */
+  const schemaUnsupported = new Set<string>();
+
+  async function call(req: ChatRequest, mode: JsonMode): Promise<ChatResult> {
+    return transport.send('POST', '/v1/chat/completions', buildBody(req, mode), req.timeoutMs ?? transport.defaultTimeoutMs, parseChatResponse);
+  }
+
+  return {
+    async chat(req: ChatRequest): Promise<ChatResult> {
+      if (!req.jsonSchema) return call(req, 'none');
+      let mode: JsonMode = schemaUnsupported.has(req.model) ? 'object' : 'schema';
+      let result: ChatResult;
+      try {
+        result = await call(req, mode);
+      } catch (e) {
+        if (mode === 'schema' && e instanceof GatewayError && e.kind === 'bad_request' && (e.status === 400 || e.status === 422)) {
+          schemaUnsupported.add(req.model);
+          mode = 'object';
+          result = await call(req, mode);
+        } else {
+          throw e;
+        }
+      }
+      let json: unknown;
+      try {
+        json = parseJsonLoose(result.text);
+      } catch {
+        throw new GatewayError('invalid_response', { detail: 'reply is not valid JSON' });
+      }
+      const err = validateAgainstSchema(req.jsonSchema.schema, json);
+      if (err) throw new GatewayError('invalid_response', { detail: `schema mismatch ${err}` });
+      return { ...result, json };
+    },
+  };
+}
+
+/** GET /v1/models, for a "test connection" button. Returns the sorted model ids. */
+export async function listModels(http: HttpClient, cfg: EndpointConfig, opts: GatewayOptions = {}): Promise<string[]> {
+  const transport = new Transport(http, cfg, opts);
+  const { res, j } = await transport.send('GET', '/v1/models', undefined, 30000, (res) => {
+    try {
+      return { res, j: JSON.parse(res.text) as any };
+    } catch {
+      throw new GatewayError('invalid_response', { status: res.status, detail: 'body is not JSON' });
+    }
+  });
+  const arr: unknown = Array.isArray(j) ? j : j?.data;
+  if (!Array.isArray(arr)) throw new GatewayError('invalid_response', { status: res.status, detail: 'no model list' });
+  const ids = arr
+    .map((m) => (typeof m === 'string' ? m : (m as { id?: unknown })?.id))
+    .filter((id): id is string => typeof id === 'string' && id.length > 0);
+  return [...new Set(ids)].sort();
+}

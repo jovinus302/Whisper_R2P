@@ -1,0 +1,298 @@
+import { describe, expect, it } from 'vitest';
+import { FakeVault } from '../vault/fakeVault';
+import { FakeLlm, jsonResult } from '../llm/fakeLlm';
+import { makeMeta, makeTranscript, rawSummaryJson } from '../llm/fixtures';
+import { LlmCallError, readMeetingDoc, VaultWriteError, CanonicalLockedError } from '../../src/vault';
+import { processMeeting, type NotesDeps } from '../../src/context/pipeline';
+import { readProjectContext } from '../../src/context/projectStore';
+import { CFG, NOW, ROOT } from './helpers';
+
+const PROJECT = `${ROOT}/Projects/알파/알파.md`;
+const PACK = `${ROOT}/Projects/알파/알파 - context pack.md`;
+const INDEX = `${ROOT}/00 Context/Index.md`;
+const MEETING = `${ROOT}/Meetings/2026/11/2026-11-30 1400 주간회의.md`;
+const TRANSCRIPT = `${ROOT}/Transcripts/2026/11/2026-11-30 1400 주간회의 (transcript).md`;
+
+const summaryResp = (over: Record<string, unknown> = {}) => jsonResult(rawSummaryJson(over));
+const ctxResp = (over: Record<string, unknown> = {}) =>
+  jsonResult({ resolved: [], updated: [], new_state: '알파는 베타 출시를 1월로 준비 중', ...over });
+const classifyResp = (over: Record<string, unknown> = {}) =>
+  jsonResult({ project: '알파', is_new: false, confidence: 'high', reason: '제목에 알파', ...over });
+
+const names = (llm: FakeLlm): string[] => llm.calls.map((c) => c.jsonSchema?.name ?? '?');
+
+function deps(vault: FakeVault, llm: FakeLlm, now = NOW): NotesDeps {
+  return { vault, llm, config: CFG, now: () => now };
+}
+
+describe('processMeeting', () => {
+  it('meta.project given: no classify call; notes, project context, pack and index are written in order', async () => {
+    const v = new FakeVault();
+    const llm = new FakeLlm([summaryResp(), ctxResp()]);
+    const r = await processMeeting(deps(v, llm), { meta: makeMeta({ project: '알파' }), transcript: makeTranscript() });
+
+    expect(names(llm)).toEqual(['meeting_summary', 'context_update']);
+    expect(llm.calls[0].model).toBe(CFG.models.summarize);
+    expect(llm.calls[1].model).toBe(CFG.models.summarize);
+    expect(r.project).toMatchObject({ project: '알파', isNew: true, method: 'meta' });
+    expect(r.summaryError).toBeNull();
+    expect(r.warnings).toEqual([]);
+
+    // write order: transcript, meeting, people stubs, project note, index (registry), pack
+    const w = r.written;
+    const at = (p: string) => w.indexOf(p);
+    expect(at(TRANSCRIPT)).toBe(0);
+    expect(at(MEETING)).toBe(1);
+    expect(at(`${ROOT}/People/이바다.md`)).toBeGreaterThan(1);
+    expect(at(PROJECT)).toBeGreaterThan(at(`${ROOT}/People/이바다.md`));
+    expect(at(PACK)).toBeGreaterThan(at(PROJECT));
+    expect(w.indexOf(INDEX)).toBeGreaterThan(at(PROJECT));
+    expect(new Set(w).size).toBe(w.length);
+
+    const ctx = (await readProjectContext(v, ROOT, '알파'))!;
+    expect(ctx.state).toBe('알파는 베타 출시를 1월로 준비 중');
+    expect(ctx.stateSource).toBe('2026-11-30 1400 주간회의');
+    expect(ctx.decisions.map((d) => d.text)).toEqual(['베타 출시는 1월로 한다']);
+    expect(ctx.actions.map((a) => [a.id, a.sourceNote])).toEqual([['a-20261130-1400-1', '2026-11-30 1400 주간회의']]);
+    expect(ctx.meetings).toEqual([{ date: '2026-11-30', name: '2026-11-30 1400 주간회의' }]);
+    expect(r.context?.report.decisionsAdded).toBe(1);
+    expect(v.get(PACK)).toContain('베타 출시는 1월로 한다');
+    expect(v.get(INDEX)).toContain('- [[알파]] — 알파는 베타 출시를 1월로 준비 중 · 열린 액션 1');
+    expect(v.get(INDEX)).toContain('- [[2026-11-30 1400 주간회의]] · 알파');
+
+    const doc = await readMeetingDoc(v, MEETING);
+    expect(doc.frontmatter.project).toBe('알파');
+    expect(doc.canonical?.origin.kind).toBe('pipeline');
+    expect(doc.canonical?.summary?.actionItems[0].id).toBe('a-20261130-1400-1');
+  });
+
+  it('classify path: light model chooses the project, then the normal flow runs', async () => {
+    const v = new FakeVault();
+    await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {
+      meta: makeMeta({ project: '알파' }),
+      transcript: makeTranscript(),
+    });
+    const llm = new FakeLlm([classifyResp(), summaryResp(), ctxResp({ new_state: '두 번째 상태' })]);
+    const r = await processMeeting(deps(v, llm), {
+      meta: makeMeta({ startTime: '16:00', fingerprint: 'fp-2', title: '알파 점검' }),
+      transcript: makeTranscript(),
+    });
+    expect(names(llm)).toEqual(['project_choice', 'meeting_summary', 'context_update']);
+    expect(llm.calls[0].model).toBe(CFG.models.light);
+    expect(String(llm.calls[0].messages[1].content)).toContain('- 알파: 알파는 베타 출시를 1월로 준비 중');
+    expect(r.project).toMatchObject({ project: '알파', isNew: false, method: 'llm' });
+    const ctx = (await readProjectContext(v, ROOT, '알파'))!;
+    expect(ctx.state).toBe('두 번째 상태');
+    expect(ctx.stateHistory.map((h) => h.text)).toEqual(['알파는 베타 출시를 1월로 준비 중']);
+    // the same decision text from the second meeting is not duplicated
+    expect(ctx.decisions).toHaveLength(1);
+    expect(r.context?.report.decisionsSkippedDuplicate).toBe(1);
+    expect(ctx.meetings.map((m) => m.name)).toEqual(['2026-11-30 1600 알파 점검', '2026-11-30 1400 주간회의']);
+    // the summarization prompt of meeting 2 received the project context
+    const user = String(llm.calls[1].messages[1].content);
+    expect(user).toContain('<project_state>\n알파는 베타 출시를 1월로 준비 중\n</project_state>');
+    expect(user).toContain('### 2026-11-30 1400 주간회의');
+  });
+
+  it('a later meeting can resolve an earlier open action through the proposal', async () => {
+    const v = new FakeVault();
+    await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {
+      meta: makeMeta({ project: '알파' }),
+      transcript: makeTranscript(),
+    });
+    const llm = new FakeLlm([
+      summaryResp({ decisions: [], action_items: [] }),
+      ctxResp({ resolved: [{ id: 'a-20261130-1400-1', evidence: '초안 정리를 마쳤다고 보고' }, { id: 'ghost', evidence: 'x' }] }),
+    ]);
+    const r = await processMeeting(deps(v, llm, new Date(2026, 11, 4, 10, 0, 0)), {
+      meta: makeMeta({ date: '2026-12-04', startTime: '10:00', fingerprint: 'fp-3', project: '알파' }),
+      transcript: makeTranscript(),
+    });
+    const ctx = (await readProjectContext(v, ROOT, '알파'))!;
+    const a = ctx.actions[0];
+    expect([a.done, a.doneDate, a.resolvedIn]).toEqual([true, '2026-12-04', '2026-12-04 1000 주간회의']);
+    expect(r.warnings.join('\n')).toContain('ghost');
+  });
+
+  it('summary failure: placeholder note, summaryError set, no context update, index still written', async () => {
+    const v = new FakeVault();
+    const llm = new FakeLlm([new Error('gateway 500')]);
+    const r = await processMeeting(deps(v, llm), { meta: makeMeta({ project: '알파' }), transcript: makeTranscript() });
+    expect(names(llm)).toEqual(['meeting_summary']);
+    expect(r.summaryError).toBeInstanceOf(LlmCallError);
+    expect(r.meeting.summary).toBeNull();
+    expect(r.context).toBeNull();
+    expect(await v.exists(PROJECT)).toBe(false);
+    expect(await v.exists(PACK)).toBe(false);
+    expect(r.written).toContain(TRANSCRIPT);
+    expect(r.written).toContain(MEETING);
+    expect(r.written).toContain(INDEX);
+    const doc = await readMeetingDoc(v, MEETING);
+    expect(doc.canonical?.origin.kind).toBe('placeholder');
+    expect(doc.canonical?.markdown).toContain('gateway 500');
+    expect(v.get(TRANSCRIPT)).toContain('오늘은 알파 일정부터 보겠습니다.');
+  });
+
+  it('invalid summary output twice is also a placeholder, not a throw', async () => {
+    const v = new FakeVault();
+    const r = await processMeeting(deps(v, new FakeLlm([jsonResult({}), jsonResult({})])), {
+      meta: makeMeta({ project: '알파' }),
+      transcript: makeTranscript(),
+    });
+    expect(r.summaryError?.code).toBe('llm-output');
+    expect((await readMeetingDoc(v, MEETING)).canonical?.origin.kind).toBe('placeholder');
+  });
+
+  it('context-update LLM failure: decisions, actions and meeting link still applied, state kept, warning', async () => {
+    const v = new FakeVault();
+    const llm = new FakeLlm([summaryResp(), new Error('timeout')]);
+    const r = await processMeeting(deps(v, llm), { meta: makeMeta({ project: '알파' }), transcript: makeTranscript() });
+    expect(r.warnings.some((w) => w.includes('프로젝트 상태 갱신 제안 실패'))).toBe(true);
+    const ctx = (await readProjectContext(v, ROOT, '알파'))!;
+    expect(ctx.state).toBe('');
+    expect(ctx.decisions).toHaveLength(1);
+    expect(ctx.actions).toHaveLength(1);
+    expect(ctx.meetings).toHaveLength(1);
+    expect(await v.exists(PACK)).toBe(true);
+  });
+
+  it('Unsorted: no project note or context update, index updated', async () => {
+    const v = new FakeVault();
+    const llm = new FakeLlm([classifyResp({ project: null, confidence: 'low' }), summaryResp()]);
+    // a registered project exists so the classifier is called
+    await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {
+      meta: makeMeta({ project: '알파', fingerprint: 'fp-0', startTime: '09:00' }),
+      transcript: makeTranscript(),
+    });
+    const projectBefore = v.get(PROJECT);
+    const r = await processMeeting(deps(v, llm), {
+      meta: makeMeta({ title: '잡담', startTime: '17:00', fingerprint: 'fp-9' }),
+      transcript: makeTranscript(),
+    });
+    expect(names(llm)).toEqual(['project_choice', 'meeting_summary']);
+    expect(r.project.project).toBe('Unsorted');
+    expect(r.context).toBeNull();
+    expect(v.get(PROJECT)).toBe(projectBefore);
+    expect(await v.exists(`${ROOT}/Projects/Unsorted/Unsorted.md`)).toBe(false);
+    expect(v.get(INDEX)).toContain('- [[2026-11-30 1700 잡담]] · 미분류');
+    expect((await readMeetingDoc(v, `${ROOT}/Meetings/2026/11/2026-11-30 1700 잡담.md`)).frontmatter.project).toBe('Unsorted');
+    // the context passed to the summarizer is the Unsorted one
+    expect(String(llm.calls[1].messages[1].content)).toContain('<project name="미분류">');
+  });
+
+  it('classifier failure falls back to Unsorted without failing the pipeline', async () => {
+    const v = new FakeVault();
+    await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {
+      meta: makeMeta({ project: '알파', fingerprint: 'fp-0', startTime: '09:00' }),
+      transcript: makeTranscript(),
+    });
+    const llm = new FakeLlm([new Error('boom'), summaryResp()]);
+    const r = await processMeeting(deps(v, llm), {
+      meta: makeMeta({ startTime: '18:00', fingerprint: 'fp-8' }),
+      transcript: makeTranscript(),
+    });
+    expect(r.project).toMatchObject({ project: 'Unsorted', method: 'fallback' });
+    expect(r.summaryError).toBeNull();
+  });
+
+  it('reprocess: rewrites only the meeting note, keeps the old canonical in history, no context update', async () => {
+    const v = new FakeVault();
+    const first = await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {
+      meta: makeMeta({ project: '알파' }),
+      transcript: makeTranscript(),
+    });
+    const projectBefore = v.get(PROJECT);
+    const packBefore = v.get(PACK);
+    const transcriptBefore = v.get(TRANSCRIPT);
+    const llm = new FakeLlm([summaryResp({ summary: ['다시 정리한 요약이다.'] })]);
+    const r = await processMeeting(deps(v, llm, new Date(2026, 11, 1, 9, 0, 0)), {
+      meta: makeMeta({ project: undefined }),
+      transcript: makeTranscript(),
+      reprocessPath: first.meeting.meetingPath,
+    });
+    expect(names(llm)).toEqual(['meeting_summary']);
+    expect(r.project).toMatchObject({ project: '알파', method: 'meta', isNew: false });
+    expect(r.context).toBeNull();
+    expect(v.get(PROJECT)).toBe(projectBefore);
+    expect(v.get(PACK)).toBe(packBefore);
+    expect(v.get(TRANSCRIPT)).toBe(transcriptBefore);
+    const doc = await readMeetingDoc(v, MEETING);
+    expect(doc.canonical?.markdown).toContain('다시 정리한 요약이다.');
+    expect(doc.history).toHaveLength(1);
+    expect(doc.history[0].previous.markdown).toContain('베타 출시를 1월로 정했다.');
+    // action ids continue numbering inside the meeting note
+    expect(doc.canonical?.summary?.actionItems[0].id).toBe('a-20261130-1400-2');
+  });
+
+  it('reprocess twice with the same output never touches project context or index twice', async () => {
+    const v = new FakeVault();
+    const first = await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {
+      meta: makeMeta({ project: '알파' }),
+      transcript: makeTranscript(),
+    });
+    const snapshot = new Map(v.files);
+    for (let i = 0; i < 2; i++) {
+      await processMeeting(deps(v, new FakeLlm([summaryResp()])), {
+        meta: makeMeta(),
+        transcript: makeTranscript(),
+        reprocessPath: first.meeting.meetingPath,
+      });
+    }
+    for (const [k, val] of snapshot) {
+      if (k === MEETING) continue;
+      expect(v.get(k)).toBe(val);
+    }
+    expect((await readMeetingDoc(v, MEETING)).history).toHaveLength(2);
+  });
+
+  it('reprocess of a reviewed note without force throws before any write', async () => {
+    const v = new FakeVault();
+    const first = await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {
+      meta: makeMeta({ project: '알파' }),
+      transcript: makeTranscript(),
+    });
+    v.files.set(MEETING, v.get(MEETING).replace('status: auto', 'status: reviewed'));
+    const n = v.writes.length;
+    await expect(
+      processMeeting(deps(v, new FakeLlm([summaryResp()])), {
+        meta: makeMeta(),
+        transcript: makeTranscript(),
+        reprocessPath: first.meeting.meetingPath,
+      }),
+    ).rejects.toBeInstanceOf(CanonicalLockedError);
+    expect(v.writes.length).toBe(n);
+  });
+
+  it('a failed meeting write throws; the retry adopts the transcript and yields exactly one note pair', async () => {
+    const v = new FakeVault();
+    v.failOnWrite = (p) => p === MEETING;
+    const input = { meta: makeMeta({ project: '알파' }), transcript: makeTranscript() };
+    await expect(processMeeting(deps(v, new FakeLlm([summaryResp()])), input)).rejects.toBeInstanceOf(VaultWriteError);
+    expect(await v.exists(MEETING)).toBe(false);
+    expect(await v.exists(PROJECT)).toBe(false);
+    expect(await v.exists(TRANSCRIPT)).toBe(true);
+
+    v.failOnWrite = null;
+    const r = await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), input);
+    expect(r.meeting.transcriptReused).toBe(true);
+    expect(r.meeting.meetingNote).toBe('2026-11-30 1400 주간회의');
+    const meetingFiles = (await v.list(`${ROOT}/Meetings/2026/11`)).length;
+    const transcriptFiles = (await v.list(`${ROOT}/Transcripts/2026/11`)).length;
+    expect([meetingFiles, transcriptFiles]).toEqual([1, 1]);
+    expect((await readProjectContext(v, ROOT, '알파'))?.decisions).toHaveLength(1);
+  });
+
+  it('a failure after the commit point becomes a warning, not a throw', async () => {
+    const v = new FakeVault();
+    v.failOnWrite = (p) => p === PACK;
+    const r = await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {
+      meta: makeMeta({ project: '알파' }),
+      transcript: makeTranscript(),
+    });
+    expect(r.warnings.some((w) => w.includes('프로젝트 맥락 갱신 실패'))).toBe(true);
+    expect(await v.exists(MEETING)).toBe(true);
+    expect(r.written).toContain(PROJECT);
+    expect(r.written).toContain(INDEX);
+    expect(r.written).not.toContain(PACK);
+  });
+});
