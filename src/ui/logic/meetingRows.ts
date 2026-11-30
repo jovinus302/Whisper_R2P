@@ -14,6 +14,8 @@ export interface MeetingRow {
   durationMin: number | null;
   hasTranscript: boolean;
   reviewed: boolean;
+  /** Project proposed for an Unsorted meeting (frontmatter `suggested_project`); null when absent. */
+  suggestedProject: string | null;
   mtime: number;
 }
 
@@ -58,6 +60,7 @@ export function buildMeetingRow(
     durationMin: typeof dur === 'number' && Number.isFinite(dur) && dur > 0 ? dur : null,
     hasTranscript: typeof fm.transcript === 'string' && fm.transcript.trim() !== '',
     reviewed: fm.status === 'reviewed',
+    suggestedProject: typeof fm.suggested_project === 'string' && fm.suggested_project.trim() !== '' ? unwikilink(fm.suggested_project).trim() : null,
     mtime: f.mtime,
   };
 }

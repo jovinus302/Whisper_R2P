@@ -1,5 +1,5 @@
 import { buildClipboardText } from '../../share';
-import type { Transcript } from '../../types';
+import type { Transcript, TranscriptGap } from '../../types';
 import { SPEAKER_LABEL_RE, renderTranscriptLines, type MeetingDoc } from '../../vault';
 
 export const UNKNOWN_SPEAKER = '(화자 미상)';
@@ -35,6 +35,31 @@ export function formatClock(sec: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${rr}` : `${m}:${rr}`;
 }
 
+/** A stretch of the recording whose transcript may be incomplete, in words the user can read. */
+export interface GapNote {
+  startSec: number;
+  endSec: number;
+  kind: 'truncated' | 'collapsed' | 'failed';
+  text: string;
+}
+
+const TRUNCATED_RE = /끊겼/;
+const COLLAPSED_RE = /깨져/;
+
+/** Transcript gaps -> notes for the user. Quality warnings and failed ranges; everything is sorted by start. */
+export function gapNote(g: Pick<TranscriptGap, 'startSec' | 'endSec' | 'reason'>): GapNote {
+  const range = `${formatClock(g.startSec)}–${formatClock(g.endSec)}`;
+  if (TRUNCATED_RE.test(g.reason)) return { startSec: g.startSec, endSec: g.endSec, kind: 'truncated', text: `${range} 구간이 잘렸을 수 있습니다` };
+  if (COLLAPSED_RE.test(g.reason)) {
+    return { startSec: g.startSec, endSec: g.endSec, kind: 'collapsed', text: `${range} 구간의 일부가 빠졌을 수 있습니다` };
+  }
+  return { startSec: g.startSec, endSec: g.endSec, kind: 'failed', text: `${range} 구간은 전사하지 못했습니다` };
+}
+
+export function gapNotes(gaps: readonly TranscriptGap[]): GapNote[] {
+  return [...gaps].sort((a, b) => a.startSec - b.startSec).map(gapNote);
+}
+
 /** '화자 2' -> '2', 'Speaker3' -> '3', '김하늘' -> '김', null -> '?' */
 export function initialOf(speaker: string | null): string {
   const s = speaker?.trim() ?? '';
@@ -61,7 +86,7 @@ export function buildTranscriptItems(t: Transcript): TranscriptItem[] {
   const pushGaps = (before: number): void => {
     while (gi < gaps.length && gaps[gi].startSec <= before) {
       const g = gaps[gi++];
-      items.push({ kind: 'gap', startSec: g.startSec, endSec: g.endSec, label: `전사 실패 구간 ${formatClock(g.startSec)}–${formatClock(g.endSec)}` });
+      items.push({ kind: 'gap', startSec: g.startSec, endSec: g.endSec, label: gapLabel(g) });
     }
   };
   const n = t.utterances.length;
@@ -172,4 +197,10 @@ export const SELECTION_HEADING = '## 전사 일부 (선택한 발언)';
 export function selectionForGpt(doc: MeetingDoc, t: Transcript, indices: number[]): string {
   const text = buildClipboardText({ kind: 'transcript' }, { meeting: doc, transcript: subset(t, indices), project: null });
   return text.replace('\n## 전사 전문\n', `\n${SELECTION_HEADING}\n`);
+}
+
+/** Label of a gap row: quality warnings read as a note, failed ranges keep the plain label. */
+function gapLabel(g: TranscriptGap): string {
+  const n = gapNote(g);
+  return n.kind === 'failed' ? `전사 실패 구간 ${formatClock(g.startSec)}–${formatClock(g.endSec)}` : n.text;
 }

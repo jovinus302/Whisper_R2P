@@ -2,6 +2,7 @@ import type { App, Component, PluginManifest } from 'obsidian';
 import type { AppDeps } from '../../app';
 import type { R2PSettings } from '../../types';
 import type { R2PActions } from '../actions';
+import type { RunController } from '../RunController';
 import type { FlowStore } from '../logic/flowStore';
 import type { WidthClass } from '../logic/layout';
 import type { Route } from '../logic/route';
@@ -14,6 +15,8 @@ export interface ViewHost {
   settings: R2PSettings;
   actions: R2PActions;
   index: MeetingIndex;
+  /** Plugin-level processing run (one at a time); modals and the view only show it. */
+  runner: RunController;
   /** Drafts, running advice/ask requests and advice under review, per meeting (outlives the view). */
   flows: FlowStore;
   readonly pluginDir: string;

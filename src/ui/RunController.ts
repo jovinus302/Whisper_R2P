@@ -1,0 +1,509 @@
+import { Notice, type App } from 'obsidian';
+import {
+  FinalizeCancelledError,
+  loadMeeting,
+  processPastedTranscript,
+  processRecording,
+  type AppDeps,
+  type ProcessRecordingResult,
+  type RecordingProgress,
+} from '../app';
+import type { MeetingFormValues } from './MeetingForm';
+import { LOCAL_KEYS, loadLocal, saveLocal } from './localState';
+import { friendlyError } from './logic/errors';
+import {
+  estimateRemainingSec,
+  onSegmentEvent,
+  overallFraction,
+  perSegmentSec,
+  stepOf,
+  type SegmentTimer,
+  type StepId,
+} from './logic/progress';
+import type { RunKind, RunOutcome, RunSnapshot } from './logic/runTypes';
+import type { GapNote } from './logic/transcriptRows';
+import { etaText, gapNotes, statusText } from './logic/runView';
+import { acquireWakeLock, noticeWithAction, type WakeLockHandle } from './util';
+
+export type { RunKind, RunOutcome, RunSnapshot } from './logic/runTypes';
+
+export interface RecordingRequest {
+  file: File;
+  form: MeetingFormValues;
+  /** Planned audio seconds per segment (null = unknown). */
+  segmentAudioSec: number | null;
+}
+export interface PastedRequest {
+  text: string;
+  form: MeetingFormValues;
+}
+export interface RerunOptions {
+  allowGaps?: boolean;
+  allowDuplicate?: boolean;
+  duplicateMode?: 'update' | 'copy';
+  retranscribe?: boolean;
+  overwriteReviewed?: boolean;
+}
+
+export interface RunHooks {
+  /** A stored job was made with a different segmentation. */
+  confirmPlanMismatch: () => Promise<'restart' | 'abort'>;
+  /** Opens the R2P view at the home screen (progress notice clicked). */
+  openView: () => void;
+  /** Opens the finished meeting in the R2P view. */
+  openMeeting: (path: string) => void;
+  /** The R2P view is open (anywhere): it shows the run inline. */
+  viewIsOpen: () => boolean;
+}
+
+export interface Draft {
+  title: string;
+  project: string;
+  attendees: string[];
+  startedAt: string;
+  savedAt: number;
+}
+
+const DRAFT_TTL_MS = 30 * 24 * 3600 * 1000;
+const draftKey = (name: string, size: number): string => `${name}|${size}`;
+
+export function loadDraft(app: App, name: string, size: number): Draft | null {
+  const all = loadLocal<Record<string, Draft>>(app, LOCAL_KEYS.drafts, {});
+  const d = all?.[draftKey(name, size)];
+  return d && typeof d.title === 'string' ? d : null;
+}
+
+function saveDraft(app: App, file: File, v: MeetingFormValues): void {
+  const all = { ...(loadLocal<Record<string, Draft>>(app, LOCAL_KEYS.drafts, {}) ?? {}) };
+  const now = Date.now();
+  for (const k of Object.keys(all)) if (now - (all[k]?.savedAt ?? 0) > DRAFT_TTL_MS) delete all[k];
+  all[draftKey(file.name, file.size)] = { title: v.title, project: v.project, attendees: v.attendees, startedAt: v.startedAt.toISOString(), savedAt: now };
+  saveLocal(app, LOCAL_KEYS.drafts, all);
+}
+
+function deleteDraft(app: App, file: File): void {
+  const all = { ...(loadLocal<Record<string, Draft>>(app, LOCAL_KEYS.drafts, {}) ?? {}) };
+  delete all[draftKey(file.name, file.size)];
+  saveLocal(app, LOCAL_KEYS.drafts, all);
+}
+
+type Request = { kind: 'recording'; req: RecordingRequest; opts: RerunOptions } | { kind: 'pasted'; req: PastedRequest };
+
+const nowSec = (): number => performance.now() / 1000;
+
+/**
+ * One processing run at a time, owned by the plugin: it keeps going when the modal that started it is closed or the user
+ * navigates. Modals and the R2P view are only views over `snapshot()`.
+ */
+export class RunController {
+  private readonly subs = new Set<(s: RunSnapshot | null) => void>();
+  private request: Request | null = null;
+  private abort: AbortController | null = null;
+  private wake: WakeLockHandle | null = null;
+  private timerId: number | null = null;
+  private notice: Notice | null = null;
+  private snap: RunSnapshot | null = null;
+  private running = false;
+
+  // Live state of the current run.
+  private startedAt = 0;
+  private step: StepId = 'split';
+  private stage: RunSnapshot['stage'] = 'start';
+  private segIndex = 0;
+  private segCount = 0;
+  private firstCount = 0;
+  private grew = false;
+  private note: 'retry' | 'split' | null = null;
+  private stepStartedAt = 0;
+  private segTimer: SegmentTimer | null = null;
+  private timerHiddenAtStart = 0;
+  private observed: number[] = [];
+  private fraction = 0;
+  private resumed = false;
+  private targetPath: string | null = null;
+  private lastNotePath: string | null = null;
+  private cancelling = false;
+
+  // Time the app spent in the background.
+  private hiddenAt: number | null = null;
+  private hiddenTotal = 0;
+  private hiddenSecLast = 0;
+  private readonly onVisibility = (): void => {
+    if (document.visibilityState === 'hidden') {
+      if (this.hiddenAt === null) this.hiddenAt = nowSec();
+      return;
+    }
+    if (this.hiddenAt !== null) {
+      const d = nowSec() - this.hiddenAt;
+      this.hiddenTotal += d;
+      this.hiddenAt = null;
+      if (this.running && d >= 30) this.hiddenSecLast = d;
+      if (this.running) this.emit();
+    }
+  };
+
+  constructor(
+    private readonly app: App,
+    private readonly getDeps: () => AppDeps,
+    private readonly hooks: RunHooks,
+  ) {
+    document.addEventListener('visibilitychange', this.onVisibility);
+  }
+
+  snapshot(): RunSnapshot | null {
+    return this.snap;
+  }
+
+  isBusy(): boolean {
+    return this.running;
+  }
+
+  subscribe(fn: (s: RunSnapshot | null) => void): () => void {
+    this.subs.add(fn);
+    this.hideNotice();
+    if (this.snap) fn(this.snap);
+    return () => {
+      this.subs.delete(fn);
+      if (this.running) this.syncNotice();
+    };
+  }
+
+  /** Throws Error('busy') while another run is active. */
+  startRecording(req: RecordingRequest, opts: RerunOptions = {}): void {
+    if (this.running) throw new Error('busy');
+    saveDraft(this.app, req.file, req.form);
+    this.targetPath = null;
+    this.lastNotePath = null;
+    this.request = { kind: 'recording', req, opts };
+    void this.execute();
+  }
+
+  startPasted(req: PastedRequest): void {
+    if (this.running) throw new Error('busy');
+    this.targetPath = null;
+    this.lastNotePath = null;
+    this.request = { kind: 'pasted', req };
+    void this.execute();
+  }
+
+  /** Runs the last request again with merged options. */
+  rerun(opts: RerunOptions = {}): void {
+    if (this.running || !this.request) return;
+    if (this.request.kind === 'recording') {
+      this.request = { ...this.request, opts: { ...this.request.opts, ...opts } };
+      if (opts.allowDuplicate) this.targetPath = this.lastNotePath;
+    }
+    void this.execute();
+  }
+
+  /** Explicit stop. The job keeps finished segments, so processing can continue later. */
+  cancel(): void {
+    if (!this.running || this.cancelling) return;
+    this.cancelling = true;
+    this.abort?.abort();
+    this.emit();
+  }
+
+  /** Clears a finished snapshot after the user has seen the result. */
+  dismiss(): void {
+    if (this.running) return;
+    this.snap = null;
+    this.hideNotice();
+    for (const fn of this.subs) fn(null);
+  }
+
+  dispose(): void {
+    document.removeEventListener('visibilitychange', this.onVisibility);
+    this.abort?.abort();
+    this.stopTimer();
+    this.hideNotice();
+    void this.wake?.release();
+    this.subs.clear();
+  }
+
+  // ---------------------------------------------------------------- run
+
+  private reset(kind: RunKind): void {
+    const t = nowSec();
+    this.startedAt = t;
+    this.stepStartedAt = t;
+    this.step = kind === 'recording' ? 'split' : 'summarize';
+    this.stage = 'start';
+    this.segIndex = 0;
+    this.segCount = 0;
+    this.firstCount = 0;
+    this.grew = false;
+    this.note = null;
+    this.segTimer = null;
+    this.observed = [];
+    this.fraction = 0;
+    this.resumed = false;
+    this.hiddenTotal = 0;
+    this.hiddenAt = document.visibilityState === 'hidden' ? t : null;
+    this.hiddenSecLast = 0;
+    this.timerHiddenAtStart = 0;
+    this.cancelling = false;
+  }
+
+  private async execute(): Promise<void> {
+    const r = this.request;
+    if (!r) return;
+    this.running = true;
+    this.reset(r.kind);
+    const abort = new AbortController();
+    this.abort = abort;
+    this.snap = null;
+    this.emit();
+    this.timerId = window.setInterval(() => this.emit(), 1000);
+    this.wake = await acquireWakeLock().catch(() => null);
+
+    let outcome: RunOutcome;
+    try {
+      outcome = r.kind === 'recording' ? await this.runRecording(r.req, r.opts, abort) : await this.runPasted(r.req, abort);
+    } catch (e) {
+      outcome = e instanceof FinalizeCancelledError ? { type: 'cancelled' } : { type: 'error', error: e };
+    }
+    this.stopTimer();
+    void this.wake?.release().catch(() => undefined);
+    this.wake = null;
+    this.abort = null;
+    this.running = false;
+    this.finish(outcome, r);
+  }
+
+  private async runRecording(req: RecordingRequest, opts: RerunOptions, abort: AbortController): Promise<RunOutcome> {
+    const deps = this.getDeps();
+    const f = req.file;
+    const v = req.form;
+    const res: ProcessRecordingResult = await processRecording(
+      deps,
+      {
+        source: { blob: f, name: f.name, lastModified: f.lastModified },
+        title: v.title,
+        project: v.project,
+        attendees: v.attendees,
+        startedAt: v.startedAt,
+      },
+      {
+        signal: abort.signal,
+        allowGaps: opts.allowGaps,
+        allowDuplicate: opts.allowDuplicate,
+        duplicateMode: opts.duplicateMode,
+        retranscribe: opts.retranscribe,
+        overwriteReviewed: opts.overwriteReviewed,
+        onPlanMismatch: this.hooks.confirmPlanMismatch,
+        onProgress: (p) => this.onProgress(p, req.segmentAudioSec),
+      },
+    );
+    switch (res.status) {
+      case 'duplicate':
+      case 'locked':
+        this.lastNotePath = res.notePath;
+        return { type: res.status, notePath: res.notePath };
+      case 'partial':
+        return { type: 'partial', failed: res.failed, segmentCount: res.segmentCount };
+      case 'cancelled':
+        return { type: 'cancelled' };
+      case 'aborted':
+        return { type: 'aborted' };
+      case 'done': {
+        this.lastNotePath = res.notePath;
+        let gaps: GapNote[] = [];
+        try {
+          const m = await loadMeeting(deps, res.notePath);
+          gaps = gapNotes(m.transcript?.gaps ?? []);
+        } catch {
+          gaps = [];
+        }
+        return {
+          type: 'done',
+          notePath: res.notePath,
+          title: v.title.trim() !== '' ? v.title.trim() : res.notePath.replace(/^.*\//, '').replace(/\.md$/, ''),
+          final: res.final,
+          segmentCount: res.segmentCount,
+          resumed: res.resumed,
+          reprocessed: res.reprocessed,
+          parseWarnings: [],
+          gaps,
+        };
+      }
+    }
+  }
+
+  private async runPasted(req: PastedRequest, abort: AbortController): Promise<RunOutcome> {
+    const v = req.form;
+    const r = await processPastedTranscript(
+      this.getDeps(),
+      { text: req.text, title: v.title, project: v.project, attendees: v.attendees, startedAt: v.startedAt },
+      (stage) => this.onProgress({ stage, segmentIndex: 0, segmentCount: 0 }, null),
+      abort.signal,
+    );
+    return {
+      type: 'done',
+      notePath: r.notePath,
+      title: v.title.trim() !== '' ? v.title.trim() : '붙여넣은 전사문',
+      final: r.final,
+      segmentCount: null,
+      resumed: false,
+      reprocessed: null,
+      parseWarnings: r.parseWarnings,
+      gaps: [],
+    };
+  }
+
+  private segmentAudioSec: number | null = null;
+
+  private onProgress(p: RecordingProgress & { note?: 'retry' | 'split' }, segmentAudioSec: number | null): void {
+    this.segmentAudioSec = segmentAudioSec;
+    const t = nowSec();
+    const prev = this.step;
+    this.step = stepOf(p.stage, prev);
+    if (this.step !== prev) this.stepStartedAt = t;
+    this.stage = p.stage;
+    this.hiddenSecLast = 0;
+    if (p.segmentCount > 0) {
+      if (this.firstCount === 0) this.firstCount = p.segmentCount;
+      else if (p.segmentCount > this.segCount) this.grew = true;
+      this.segCount = p.segmentCount;
+    }
+    if (p.stage === 'transcribe') {
+      const r = onSegmentEvent(this.segTimer, p, t, this.hiddenSeconds() - this.timerHiddenAtStart);
+      if (r.observed !== null && r.observed > 3) this.observed.push(r.observed);
+      if (this.segTimer === null || r.timer.index !== this.segTimer.index || r.timer.startedAtSec !== this.segTimer.startedAtSec) {
+        this.timerHiddenAtStart = this.hiddenSeconds();
+      }
+      this.segTimer = r.timer;
+      this.segIndex = p.segmentIndex;
+      this.note = p.note ?? null;
+      if (!this.resumed && p.segmentIndex > 0 && this.observed.length === 0 && this.segTimer.index === p.segmentIndex && r.observed === null) {
+        // First event already past segment 0: earlier segments came from a stored job.
+        this.resumed = true;
+      }
+    } else {
+      this.note = null;
+    }
+    this.emit();
+  }
+
+  private hiddenSeconds(): number {
+    return this.hiddenTotal + (this.hiddenAt !== null ? nowSec() - this.hiddenAt : 0);
+  }
+
+  // ---------------------------------------------------------------- snapshots
+
+  private build(): RunSnapshot {
+    const r = this.request;
+    const kind: RunKind = r?.kind ?? 'recording';
+    const t = nowSec();
+    const hidden = this.hiddenSeconds();
+    const sinceStep = Math.max(0, t - this.stepStartedAt);
+    const sinceSeg = this.segTimer ? Math.max(0, t - this.segTimer.startedAtSec - (hidden - this.timerHiddenAtStart)) : 0;
+    const per = perSegmentSec({ observedSegSec: this.observed, segmentAudioSec: this.segmentAudioSec });
+    const remaining =
+      kind === 'pasted' && this.step === 'summarize'
+        ? estimateRemainingSec({ step: 'summarize', segmentIndex: 0, segmentCount: 0, observedSegSec: [], segmentAudioSec: null, sinceStepStartSec: sinceStep, includeSummarize: true })
+        : estimateRemainingSec({
+            step: this.step,
+            segmentIndex: this.segIndex,
+            segmentCount: this.segCount,
+            observedSegSec: this.observed,
+            segmentAudioSec: this.segmentAudioSec,
+            sinceStepStartSec: this.step === 'transcribe' ? sinceSeg : sinceStep,
+            includeSummarize: true,
+          });
+    const within = this.step === 'transcribe' ? sinceSeg / per : this.step === 'summarize' ? sinceStep / 60 : this.step === 'save' ? sinceStep / 20 : 0;
+    this.fraction = Math.max(this.fraction, overallFraction(this.step, this.segIndex, this.segCount, kind, within));
+    const title = r?.kind === 'recording' ? r.req.form.title.trim() || r.req.file.name.replace(/\.[A-Za-z0-9]{1,5}$/, '') : r?.req.form.title.trim() || '붙여넣은 전사문';
+    return {
+      kind,
+      title,
+      fileName: r?.kind === 'recording' ? r.req.file.name : null,
+      phase: this.cancelling ? 'cancelling' : 'running',
+      step: this.step,
+      stage: this.stage,
+      segmentIndex: this.segIndex,
+      segmentCount: this.segCount,
+      note: this.note,
+      grew: this.grew,
+      elapsedSec: Math.max(0, t - this.startedAt),
+      remainingSec: remaining,
+      fraction: this.fraction,
+      hiddenSecLast: this.hiddenSecLast,
+      resumed: this.resumed,
+      targetPath: this.targetPath,
+      outcome: null,
+    };
+  }
+
+  private emit(): void {
+    if (!this.running) return;
+    const s = this.build();
+    this.snap = s;
+    for (const fn of this.subs) fn(s);
+    this.syncNotice();
+  }
+
+  private finish(outcome: RunOutcome, r: Request): void {
+    const base = this.build();
+    if (outcome.type === 'done') {
+      this.fraction = 1;
+      if (r.kind === 'recording') deleteDraft(this.app, r.req.file);
+    } else if (outcome.type === 'duplicate' && r.kind === 'recording') {
+      deleteDraft(this.app, r.req.file);
+    }
+    const s: RunSnapshot = {
+      ...base,
+      phase: 'finished',
+      fraction: outcome.type === 'done' ? 1 : this.fraction,
+      remainingSec: 0,
+      targetPath: outcome.type === 'done' ? outcome.notePath : this.targetPath,
+      outcome,
+      resumed: this.resumed || (outcome.type === 'done' && outcome.resumed),
+    };
+    this.snap = s;
+    this.hideNotice();
+    if (this.subs.size > 0) {
+      for (const fn of this.subs) fn(s);
+      return;
+    }
+    // Nobody is looking: leave a notice behind.
+    if (outcome.type === 'done') {
+      noticeWithAction(`회의 노트를 만들었습니다: ${outcome.title}`, '열기', () => this.hooks.openMeeting(outcome.notePath), 15000);
+    } else if (outcome.type === 'cancelled') {
+      new Notice('R2P 처리를 중단했습니다. 홈 화면에서 이어서 처리할 수 있습니다.', 8000);
+    } else {
+      const msg = outcome.type === 'error' ? friendlyError(outcome.error).message : statusText(s);
+      noticeWithAction(`R2P 처리가 멈췄습니다: ${msg}`, '보기', () => this.hooks.openView(), 15000);
+    }
+  }
+
+  private stopTimer(): void {
+    if (this.timerId !== null) window.clearInterval(this.timerId);
+    this.timerId = null;
+  }
+
+  // ---------------------------------------------------------------- notice when nothing shows the run
+
+  private syncNotice(): void {
+    if (!this.running || this.subs.size > 0 || this.hooks.viewIsOpen()) {
+      this.hideNotice();
+      return;
+    }
+    const s = this.snap;
+    if (!s) return;
+    const text = `R2P: ${statusText(s)} · ${etaText(s)}`;
+    if (!this.notice) {
+      const n = new Notice(text, 0);
+      const el = (n as unknown as { messageEl?: HTMLElement; noticeEl?: HTMLElement }).messageEl ?? (n as unknown as { noticeEl?: HTMLElement }).noticeEl;
+      el?.addEventListener('click', () => this.hooks.openView());
+      this.notice = n;
+    } else {
+      this.notice.setMessage(text);
+    }
+  }
+
+  private hideNotice(): void {
+    this.notice?.hide();
+    this.notice = null;
+  }
+}

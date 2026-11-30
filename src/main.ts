@@ -1,4 +1,4 @@
-import { Plugin, TFile, type WorkspaceLeaf } from 'obsidian';
+import { Platform, Plugin, TFile, type WorkspaceLeaf } from 'obsidian';
 import { listSpeakers, loadMeeting, type AppDeps } from './app';
 import { createLlmClient, listModels } from './gateway';
 import { JobStore } from './jobs/store';
@@ -12,6 +12,12 @@ import { DEFAULT_SETTINGS, R2PSettings } from './types';
 import { SPEAKER_LABEL_RE } from './vault';
 import { R2PActions } from './ui/actions';
 import { MeetingHeaderActions } from './ui/headerAction';
+import { confirmModal } from './ui/ConfirmModal';
+import { LOCAL_KEYS, loadLocal, loadViewPrefs, saveLocal } from './ui/localState';
+import { listUnfinishedJobs, relativeTime } from './ui/logic/jobs';
+import { etaText, statusText } from './ui/logic/runView';
+import { RunController } from './ui/RunController';
+import { noticeWithAction } from './ui/util';
 import { HubModal } from './ui/HubModal';
 import { FlowStore, realFlowOps } from './ui/logic/flowStore';
 import { keysReady, type HubContext } from './ui/logic/hubActions';
@@ -27,6 +33,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
   actions!: R2PActions;
   index!: MeetingIndex;
   flows!: FlowStore;
+  runner!: RunController;
   private headerActions: MeetingHeaderActions | null = null;
 
   async onload(): Promise<void> {
@@ -37,6 +44,20 @@ export default class R2PPlugin extends Plugin implements ViewHost {
     this.actions = new R2PActions(this);
     this.index = new MeetingIndex(this.app, () => this.settings.rootFolder);
     this.index.attach(this);
+    this.runner = new RunController(this.app, () => this.buildDeps(), {
+      confirmPlanMismatch: async () =>
+        (await confirmModal(this.app, {
+          title: '구간 설정이 바뀌었습니다',
+          body: '이전 작업과 구간 나누기 설정이 달라 처음부터 다시 전사해야 합니다. 이미 끝난 구간은 버려집니다. 계속할까요?',
+          ok: '처음부터 다시',
+          cancel: '그만두기',
+        }))
+          ? 'restart'
+          : 'abort',
+      openView: () => void this.openView(),
+      openMeeting: (path) => void this.openView({ screen: 'meeting', path, tab: 'summary' }),
+      viewIsOpen: () => this.app.workspace.getLeavesOfType(VIEW_TYPE_R2P).length > 0,
+    });
     this.flows = new FlowStore(realFlowOps(() => this.buildDeps()));
     this.registerView(VIEW_TYPE_R2P, (leaf) => new R2PView(leaf, this));
     this.actions.openViewImpl = (r) => void this.openView(r);
@@ -62,12 +83,52 @@ export default class R2PPlugin extends Plugin implements ViewHost {
         },
       );
       this.headerActions.register();
+      void this.onStartup();
     });
   }
 
   onunload(): void {
+    this.runner?.dispose();
     this.headerActions?.removeAll();
     // R2P view leaves are deliberately not detached: Obsidian restores them with the layout.
+  }
+
+  /** Start-up: open the view when this device wants it, and point at unfinished recording jobs. */
+  private async onStartup(): Promise<void> {
+    try {
+      if (loadViewPrefs(this.app).openOnStart) {
+        const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE_R2P)[0];
+        if (!existing) await this.openView();
+        else if (Platform.isMobile) await this.openView();
+      }
+    } catch {
+      // never block start-up
+    }
+    try {
+      const k = this.buildDeps();
+      const week = 7 * 24 * 3600 * 1000;
+      const now = Date.now();
+      const notified = loadLocal<Record<string, number>>(this.app, LOCAL_KEYS.jobNotified, {}) ?? {};
+      const open = (await listUnfinishedJobs(adapterJobIO(this.app.vault.adapter), this.pluginDir)).filter((j) => now - j.updatedAt < week);
+      const fresh = [];
+      for (const j of open) {
+        if ((await k.jobs.isProcessed(j.fingerprint).catch(() => null)) !== null) continue;
+        if (now - (notified[j.fingerprint] ?? 0) < 24 * 3600 * 1000) continue;
+        fresh.push(j);
+      }
+      if (fresh.length === 0) return;
+      const first = fresh[0];
+      noticeWithAction(
+        `R2P: 끝나지 않은 녹음 처리 ${fresh.length}건이 있습니다 (${first.fileName}, ${first.done}/${first.total}개 구간 완료 · ${relativeTime(first.updatedAt, now)}).`,
+        '이어서 하기',
+        () => void this.openView(),
+        15000,
+      );
+      for (const j of fresh) notified[j.fingerprint] = now;
+      saveLocal(this.app, LOCAL_KEYS.jobNotified, notified);
+    } catch {
+      // best effort
+    }
   }
 
   /** Opens (or reveals) the one R2P meetings tab, optionally at a route. */
@@ -96,7 +157,9 @@ export default class R2PPlugin extends Plugin implements ViewHost {
       const title = typeof fm?.title === 'string' && fm.title.trim() !== '' ? fm.title : note instanceof TFile ? note.basename : path;
       meeting = { path, title, hasTranscript: !!fm?.transcript, unnamedSpeakers: null };
     }
-    return { keys: keysReady(this.settings), meeting, running: null, unfinished: [], pendingRoundTrip: null };
+    const snap = this.runner.isBusy() ? this.runner.snapshot() : null;
+    const running = snap ? { statusText: statusText(snap), etaText: etaText(snap) } : null;
+    return { keys: keysReady(this.settings), meeting, running, unfinished: [], pendingRoundTrip: null };
   }
 
   private async countUnnamedSpeakers(path: string): Promise<number> {

@@ -11,6 +11,7 @@ import { emptyState, iconButton, pill, textButton } from './dom';
 import { MeetingList } from './HomeScreen';
 import { openAssignProject } from './AssignProjectModal';
 import { openSpeakerMenu } from './SpeakerMenu';
+import { RunBar } from './RunPanel';
 import { AskTab } from './tabs/AskTab';
 import { GptTab } from './tabs/GptTab';
 import { SummaryTab } from './tabs/SummaryTab';
@@ -50,6 +51,7 @@ export class MeetingScreen implements Screen {
   private list: MeetingList | null = null;
   private listEl: HTMLElement | null = null;
   private unsubscribe: (() => void) | null = null;
+  private runBar: RunBar | null = null;
   private headObserver: ResizeObserver | null = null;
   private titleObserver: IntersectionObserver | null = null;
 
@@ -103,6 +105,10 @@ export class MeetingScreen implements Screen {
     const actions = top.createDiv({ cls: 'r2p-topbar-actions' });
     textButton(actions, '노트 열기', () => ctx.host.actions.openNoteFile(this.route.path), { icon: 'file-text', cls: 'r2p-open-note' });
     iconButton(actions, 'more-vertical', '더 보기', (e) => this.showMore(e));
+    this.runBar = new RunBar(header.createDiv({ cls: 'r2p-runbar-wrap' }), ctx.host, {
+      openMeeting: (path, tab) => ctx.navigate({ screen: 'meeting', path, tab }, 'push'),
+      openHome: () => ctx.up(),
+    });
     this.tabsEl = null;
     this.bodyEl = host.createDiv({ cls: 'r2p-body r2p-detail' });
     this.bannerEl = null;
@@ -136,6 +142,8 @@ export class MeetingScreen implements Screen {
     this.list?.dispose();
     this.list = null;
     this.listEl = null;
+    this.runBar?.dispose();
+    this.runBar = null;
     this.disposeTabs();
   }
 
@@ -223,6 +231,7 @@ export class MeetingScreen implements Screen {
     const project = fm.project;
     if (project === null || project === UNSORTED_PROJECT) {
       pill(chips, '미분류', 'muted');
+      if (fm.suggestedProject) pill(chips, `추천: ${fm.suggestedProject}`, 'accent');
       textButton(
         chips,
         '프로젝트 지정',
@@ -230,6 +239,7 @@ export class MeetingScreen implements Screen {
           openAssignProject(this.ctx.host, {
             meetingPath: this.route.path,
             meetingTitle: fm.title,
+            suggestion: fm.suggestedProject ?? null,
             onDone: () => {
               this.noteWrite();
               void this.load(true);

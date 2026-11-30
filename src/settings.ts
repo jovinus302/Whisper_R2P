@@ -1,5 +1,19 @@
 import { App, Notice, Plugin, PluginSettingTab, Setting } from 'obsidian';
-import type { EndpointConfig, R2PSettings } from './types';
+import { DEFAULT_SETTINGS, type EndpointConfig, type R2PSettings } from './types';
+import { loadViewPrefs, saveViewPrefs } from './ui/localState';
+import { friendlyError } from './ui/logic/errors';
+import { relativeTime } from './ui/logic/jobs';
+import {
+  CUSTOM,
+  LANGUAGE_OPTIONS,
+  bytesToMb,
+  connectionOk,
+  mbToBytes,
+  modelOptions,
+  parseNumberField,
+  setupSteps,
+} from './ui/logic/settingsLogic';
+import { getCachedModels, refreshModels } from './ui/modelCache';
 
 /** Lists available model ids for an endpoint (real implementation comes from the gateway module). */
 export type TestConnection = (cfg: EndpointConfig) => Promise<string[]>;
@@ -10,9 +24,24 @@ export interface SettingsHost extends Plugin {
   saveSettings(): Promise<void>;
 }
 
+interface ModelRow {
+  name: string;
+  desc: string;
+  def: string;
+  endpoint: 'transcribe' | 'llm';
+  get: () => string;
+  set: (v: string) => void;
+}
+
 export class R2PSettingTab extends PluginSettingTab {
   /** UI-only toggle: LLM endpoint mirrors the transcription endpoint. */
   private sameAsTranscribe: boolean;
+  private testedOk = false;
+  private setupEl: HTMLElement | null = null;
+  private modelsEl: HTMLElement | null = null;
+  /** Model rows whose user chose to type the name. */
+  private readonly custom = new Set<string>();
+  private fetching = false;
 
   constructor(
     app: App,
@@ -21,8 +50,7 @@ export class R2PSettingTab extends PluginSettingTab {
   ) {
     super(app, host);
     const s = host.settings;
-    this.sameAsTranscribe =
-      s.llm.baseUrl === s.transcribe.baseUrl && s.llm.apiKey === s.transcribe.apiKey;
+    this.sameAsTranscribe = s.llm.baseUrl === s.transcribe.baseUrl && s.llm.apiKey === s.transcribe.apiKey;
   }
 
   private get s(): R2PSettings {
@@ -38,108 +66,340 @@ export class R2PSettingTab extends PluginSettingTab {
     this.s.llm.apiKey = this.s.transcribe.apiKey;
   }
 
-  private addText(
-    el: HTMLElement,
-    name: string,
-    desc: string,
-    get: () => string,
-    set: (v: string) => void,
-    opts: { secret?: boolean; placeholder?: string } = {},
-  ): Setting {
-    return new Setting(el)
-      .setName(name)
-      .setDesc(desc)
-      .addText((t) => {
-        if (opts.secret) t.inputEl.type = 'password';
-        if (opts.placeholder) t.setPlaceholder(opts.placeholder);
-        t.setValue(get()).onChange(async (v) => {
-          set(v.trim());
-          await this.save();
-        });
-      });
+  private keysReady(): boolean {
+    const ok = (c: EndpointConfig): boolean => c.baseUrl.trim() !== '' && c.apiKey.trim() !== '';
+    return ok(this.s.transcribe) && ok(this.s.llm);
   }
 
+  // ---------------------------------------------------------------- field helpers
+
+  private addUrl(el: HTMLElement, name: string, desc: string, get: () => string, set: (v: string) => void, def: string): void {
+    const st = new Setting(el).setName(name).setDesc(`${desc} 기본값: ${def}`);
+    let input!: HTMLInputElement;
+    st.addText((t) => {
+      input = t.inputEl;
+      t.setPlaceholder(def).setValue(get()).onChange(async (v) => {
+        set(v.trim());
+        this.testedOk = false;
+        await this.save();
+        this.renderSetup();
+      });
+    });
+    st.addExtraButton((b) =>
+      b
+        .setIcon('rotate-ccw')
+        .setTooltip('기본값으로')
+        .onClick(async () => {
+          set(def);
+          input.value = def;
+          this.testedOk = false;
+          await this.save();
+          this.renderSetup();
+        }),
+    );
+  }
+
+  /** A key is never shown: the field stays empty and says whether one is saved. */
+  private addKey(el: HTMLElement, name: string, get: () => string, set: (v: string) => void): void {
+    const st = new Setting(el).setName(name).setDesc('이 기기에만 저장되고 동기화되지 않습니다. 저장된 키는 화면에 표시하지 않습니다.');
+    let input!: HTMLInputElement;
+    const hint = (): string => (get() !== '' ? '저장됨 — 새 키를 입력하면 바뀝니다' : '키를 입력하세요');
+    st.addText((t) => {
+      input = t.inputEl;
+      input.type = 'password';
+      input.autocomplete = 'off';
+      t.setPlaceholder(hint()).onChange(async (v) => {
+        const key = v.trim();
+        if (key === '') return;
+        set(key);
+        this.testedOk = false;
+        await this.save();
+        this.renderSetup();
+      });
+    });
+    st.addExtraButton((b) =>
+      b
+        .setIcon('trash')
+        .setTooltip('저장된 키 지우기')
+        .onClick(async () => {
+          set('');
+          input.value = '';
+          input.placeholder = hint();
+          this.testedOk = false;
+          await this.save();
+          this.renderSetup();
+        }),
+    );
+  }
+
+  private addTextField(el: HTMLElement, name: string, desc: string, get: () => string, set: (v: string) => void, def?: string): void {
+    const st = new Setting(el).setName(name).setDesc(def !== undefined ? `${desc} 기본값: ${def}` : desc);
+    let input!: HTMLInputElement;
+    st.addText((t) => {
+      input = t.inputEl;
+      t.setValue(get()).onChange(async (v) => {
+        set(v.trim());
+        await this.save();
+      });
+    });
+    if (def !== undefined) {
+      st.addExtraButton((b) =>
+        b
+          .setIcon('rotate-ccw')
+          .setTooltip('기본값으로')
+          .onClick(async () => {
+            set(def);
+            input.value = def;
+            await this.save();
+          }),
+      );
+    }
+  }
+
+  /** Number input with inline validation; a bad value is not saved and says why. */
   private addNumber(
     el: HTMLElement,
-    name: string,
-    desc: string,
-    get: () => number,
-    set: (v: number) => void,
+    o: {
+      name: string;
+      desc: string;
+      min: number;
+      max: number;
+      integer?: boolean;
+      unit?: string;
+      def: number;
+      get: () => number;
+      set: (v: number) => void;
+      show?: (stored: number) => number;
+      store?: (shown: number) => number;
+    },
   ): void {
-    new Setting(el)
-      .setName(name)
-      .setDesc(desc)
-      .addText((t) => {
-        t.inputEl.type = 'number';
-        t.setValue(String(get())).onChange(async (v) => {
-          const n = Number(v);
-          if (!Number.isFinite(n) || n < 0) return;
-          set(n);
+    const show = o.show ?? ((v: number) => v);
+    const store = o.store ?? ((v: number) => v);
+    const st = new Setting(el).setName(o.name).setDesc(`${o.desc} 기본값: ${show(o.def)}${o.unit ?? ''}, 범위 ${o.min}~${o.max}${o.unit ?? ''}.`);
+    const err = st.infoEl.createDiv({ cls: 'r2p-field-error-text' });
+    let input!: HTMLInputElement;
+    st.addText((t) => {
+      input = t.inputEl;
+      input.type = 'text';
+      input.inputMode = 'decimal';
+      t.setValue(String(show(o.get()))).onChange(async (v) => {
+        const r = parseNumberField(v, { min: o.min, max: o.max, integer: o.integer, unit: o.unit });
+        if (!r.ok) {
+          input.addClass('r2p-field-error');
+          err.setText(r.error);
+          return;
+        }
+        input.removeClass('r2p-field-error');
+        err.setText('');
+        o.set(store(r.value));
+        await this.save();
+      });
+    });
+    st.addExtraButton((b) =>
+      b
+        .setIcon('rotate-ccw')
+        .setTooltip('기본값으로')
+        .onClick(async () => {
+          o.set(o.def);
+          input.value = String(show(o.def));
+          input.removeClass('r2p-field-error');
+          err.setText('');
+          await this.save();
+        }),
+    );
+  }
+
+  // ---------------------------------------------------------------- connection
+
+  private async checkConnection(result: HTMLElement, button?: HTMLButtonElement): Promise<void> {
+    result.removeClass('r2p-error');
+    result.empty();
+    if (!this.keysReady()) {
+      result.addClass('r2p-error');
+      result.setText('서버 주소와 API 키를 먼저 입력해 주세요.');
+      return;
+    }
+    if (button) button.disabled = true;
+    result.setText('연결을 확인하는 중…');
+    try {
+      const s = this.s;
+      const models = await refreshModels(this.app, this.testConnection, s.transcribe);
+      let n = models.length;
+      if (s.llm.baseUrl !== s.transcribe.baseUrl || s.llm.apiKey !== s.transcribe.apiKey) {
+        const m2 = await refreshModels(this.app, this.testConnection, s.llm);
+        n = Math.max(n, m2.length);
+      }
+      this.testedOk = true;
+      result.setText(connectionOk(n));
+      new Notice(connectionOk(n));
+      this.renderSetup();
+      this.renderModels();
+    } catch (e) {
+      this.testedOk = false;
+      const f = friendlyError(e);
+      result.addClass('r2p-error');
+      result.setText(`연결하지 못했습니다. ${f.message}${f.next ? ` ${f.next}` : ''}`);
+      this.renderSetup();
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
+  private renderSetup(): void {
+    const el = this.setupEl;
+    if (!el) return;
+    el.empty();
+    if (this.keysReady() && this.testedOk) return;
+    if (this.keysReady() && getCachedModels(this.app, this.s.transcribe.baseUrl)) return;
+    const card = el.createDiv({ cls: 'r2p-setup-card' });
+    card.createDiv({ cls: 'r2p-setup-title', text: '처음 설정' });
+    card.createDiv({ cls: 'r2p-setup-text', text: '회사 LLM 게이트웨이의 서버 주소와 API 키를 넣고 연결을 확인하면 녹음을 처리할 수 있습니다.' });
+    const ol = card.createEl('ol', { cls: 'r2p-setup-steps' });
+    for (const step of setupSteps(this.s, this.testedOk)) {
+      ol.createEl('li', { cls: step.done ? 'r2p-setup-step is-done' : 'r2p-setup-step', text: step.label });
+    }
+    const result = card.createDiv({ cls: 'r2p-test-result' });
+    const row = card.createDiv({ cls: 'r2p-setup-actions' });
+    const btn = row.createEl('button', { text: '연결 확인', cls: 'mod-cta' });
+    btn.addEventListener('click', () => void this.checkConnection(result, btn));
+  }
+
+  // ---------------------------------------------------------------- models
+
+  private renderModels(): void {
+    const el = this.modelsEl;
+    if (!el) return;
+    el.empty();
+    const s = this.s;
+    const rows: ModelRow[] = [
+      { name: '음성 인식 모델', desc: '녹음을 글로 옮길 때 사용합니다 (오디오 입력을 지원하는 모델).', def: DEFAULT_SETTINGS.transcribe.model, endpoint: 'transcribe', get: () => s.transcribe.model, set: (v) => (s.transcribe.model = v) },
+      { name: '정리 모델', desc: '회의록 정리와 프로젝트 맥락 갱신에 사용합니다.', def: DEFAULT_SETTINGS.llm.summarizeModel, endpoint: 'llm', get: () => s.llm.summarizeModel, set: (v) => (s.llm.summarizeModel = v) },
+      { name: '경량 모델', desc: '프로젝트 분류 같은 간단한 작업에 사용합니다.', def: DEFAULT_SETTINGS.llm.lightModel, endpoint: 'llm', get: () => s.llm.lightModel, set: (v) => (s.llm.lightModel = v) },
+      { name: '질문·조언 모델', desc: 'GPT 답변 조언과 회의 질문에 사용합니다.', def: DEFAULT_SETTINGS.llm.adviseModel, endpoint: 'llm', get: () => s.llm.adviseModel, set: (v) => (s.llm.adviseModel = v) },
+    ];
+    const cache = getCachedModels(this.app, s.llm.baseUrl);
+    const tcache = getCachedModels(this.app, s.transcribe.baseUrl);
+    for (const r of rows) this.modelRow(el, r, r.endpoint === 'transcribe' ? tcache?.models ?? null : cache?.models ?? null);
+
+    const at = Math.max(cache?.at ?? 0, tcache?.at ?? 0);
+    const refresh = new Setting(el)
+      .setName('모델 목록')
+      .setDesc(at > 0 ? `서버에서 가져온 목록입니다. 마지막 갱신: ${relativeTime(at, Date.now())}` : '아직 서버에서 목록을 가져오지 않았습니다.');
+    const msg = refresh.infoEl.createDiv({ cls: 'r2p-test-result' });
+    refresh.addButton((b) =>
+      b.setButtonText('목록 새로고침').onClick(async () => {
+        if (!this.keysReady()) {
+          msg.addClass('r2p-error');
+          msg.setText('서버 주소와 API 키를 먼저 입력해 주세요.');
+          return;
+        }
+        b.setDisabled(true);
+        msg.removeClass('r2p-error');
+        msg.setText('불러오는 중…');
+        const ok = await this.fetchModels();
+        b.setDisabled(false);
+        if (!ok.ok) {
+          msg.addClass('r2p-error');
+          msg.setText(`목록을 가져오지 못했습니다. ${ok.message} 모델 이름은 직접 입력해도 됩니다.`);
+        } else this.renderModels();
+      }),
+    );
+  }
+
+  private async fetchModels(): Promise<{ ok: true } | { ok: false; message: string }> {
+    if (this.fetching) return { ok: true };
+    this.fetching = true;
+    try {
+      const s = this.s;
+      await refreshModels(this.app, this.testConnection, s.transcribe);
+      if (s.llm.baseUrl !== s.transcribe.baseUrl) await refreshModels(this.app, this.testConnection, s.llm);
+      this.testedOk = true;
+      this.renderSetup();
+      return { ok: true };
+    } catch (e) {
+      const f = friendlyError(e);
+      return { ok: false, message: `${f.message}${f.next ? ` ${f.next}` : ''}` };
+    } finally {
+      this.fetching = false;
+    }
+  }
+
+  private modelRow(el: HTMLElement, r: ModelRow, models: string[] | null): void {
+    const cur = r.get();
+    const opts = modelOptions(models, cur, r.def);
+    const typing = opts.length === 0 || this.custom.has(r.name);
+    const st = new Setting(el).setName(r.name).setDesc(`${r.desc} 기본값: ${r.def}`);
+    let text: HTMLInputElement | null = null;
+    const saveText = async (v: string): Promise<void> => {
+      if (v.trim() === '') return;
+      r.set(v.trim());
+      await this.save();
+    };
+    if (opts.length > 0) {
+      st.addDropdown((d) => {
+        for (const o of opts) d.addOption(o.value, o.label);
+        d.setValue(typing ? CUSTOM : cur);
+        d.onChange(async (v) => {
+          if (v === CUSTOM) {
+            this.custom.add(r.name);
+            if (text) {
+              text.removeClass('r2p-hidden');
+              text.focus();
+            }
+            return;
+          }
+          this.custom.delete(r.name);
+          text?.addClass('r2p-hidden');
+          r.set(v);
           await this.save();
         });
       });
+    }
+    const wrap = el.createDiv({ cls: 'r2p-model-custom-wrap' });
+    text = wrap.createEl('input', { type: 'text', cls: 'r2p-model-custom', attr: { 'aria-label': `${r.name} 직접 입력`, placeholder: '모델 이름 직접 입력' } });
+    text.value = cur;
+    if (!typing) text.addClass('r2p-hidden');
+    text.addEventListener('input', () => void saveText(text!.value));
+    if (opts.length === 0) {
+      wrap.createDiv({ cls: 'r2p-hint', text: '서버에서 모델 목록을 가져오면 목록에서 고를 수 있습니다. (아래 “목록 새로고침”)' });
+    }
+    st.addExtraButton((b) =>
+      b
+        .setIcon('rotate-ccw')
+        .setTooltip('기본값으로')
+        .onClick(async () => {
+          r.set(r.def);
+          this.custom.delete(r.name);
+          await this.save();
+          this.renderModels();
+        }),
+    );
   }
 
-  private addTestButton(el: HTMLElement, label: string, getCfg: () => EndpointConfig): void {
-    const result = el.createDiv({ cls: 'r2p-test-result' });
-    new Setting(el)
-      .setName(`${label} 연결 테스트`)
-      .setDesc('엔드포인트에 접속해 사용 가능한 모델 목록을 조회합니다.')
-      .addButton((b) =>
-        b.setButtonText('연결 테스트').onClick(async () => {
-          b.setDisabled(true);
-          result.setText('테스트 중...');
-          result.removeClass('r2p-error');
-          try {
-            const models = await this.testConnection(getCfg());
-            result.setText(`연결 성공: 모델 ${models.length}개`);
-            new Notice(`연결 성공: 모델 ${models.length}개`);
-          } catch (e) {
-            const msg = e instanceof Error ? e.message : String(e);
-            result.addClass('r2p-error');
-            result.setText(`연결 실패: ${msg}`);
-          } finally {
-            b.setDisabled(false);
-          }
-        }),
-      );
-  }
+  // ---------------------------------------------------------------- tab
 
   display(): void {
     const { containerEl } = this;
     containerEl.empty();
+    containerEl.addClass('r2p-settings');
     const s = this.s;
 
-    // ---- Transcription endpoint ----
-    new Setting(containerEl).setName('전사 (음성 인식) 엔드포인트').setHeading();
-    this.addText(containerEl, 'Base URL', '전사 요청을 보낼 서버 주소', () => s.transcribe.baseUrl, (v) => {
+    this.setupEl = containerEl.createDiv();
+    this.renderSetup();
+
+    // ---- 연결 ----
+    new Setting(containerEl).setName('연결').setHeading();
+    this.addUrl(containerEl, '서버 주소', '전사와 정리 요청을 보낼 게이트웨이 주소.', () => s.transcribe.baseUrl, (v) => {
       s.transcribe.baseUrl = v;
       if (this.sameAsTranscribe) this.syncLlmFromTranscribe();
+    }, DEFAULT_SETTINGS.transcribe.baseUrl);
+    this.addKey(containerEl, 'API 키', () => s.transcribe.apiKey, (v) => {
+      s.transcribe.apiKey = v;
+      if (this.sameAsTranscribe) this.syncLlmFromTranscribe();
     });
-    this.addText(
-      containerEl,
-      'API 키',
-      '이 기기에만 저장됩니다.',
-      () => s.transcribe.apiKey,
-      (v) => {
-        s.transcribe.apiKey = v;
-        if (this.sameAsTranscribe) this.syncLlmFromTranscribe();
-      },
-      { secret: true },
-    );
-    this.addText(containerEl, '전사 모델', '음성 인식에 사용할 모델 이름', () => s.transcribe.model, (v) => {
-      s.transcribe.model = v;
-    });
-    this.addTestButton(containerEl, '전사', () => ({
-      baseUrl: s.transcribe.baseUrl,
-      apiKey: s.transcribe.apiKey,
-    }));
-
-    // ---- LLM endpoint ----
-    new Setting(containerEl).setName('LLM (정리/요약) 엔드포인트').setHeading();
     new Setting(containerEl)
-      .setName('LLM 설정을 전사와 동일하게')
-      .setDesc('켜면 LLM의 Base URL과 API 키가 전사 설정을 따릅니다.')
+      .setName('요약·질문도 같은 서버와 키 사용')
+      .setDesc('끄면 정리·질문용 서버 주소와 API 키를 따로 입력합니다.')
       .addToggle((t) =>
         t.setValue(this.sameAsTranscribe).onChange(async (v) => {
           this.sameAsTranscribe = v;
@@ -149,75 +409,60 @@ export class R2PSettingTab extends PluginSettingTab {
         }),
       );
     if (!this.sameAsTranscribe) {
-      this.addText(containerEl, 'Base URL', 'LLM 요청을 보낼 서버 주소', () => s.llm.baseUrl, (v) => {
+      this.addUrl(containerEl, '정리·질문 서버 주소', '정리와 질문 요청을 보낼 주소.', () => s.llm.baseUrl, (v) => {
         s.llm.baseUrl = v;
+      }, DEFAULT_SETTINGS.llm.baseUrl);
+      this.addKey(containerEl, '정리·질문 API 키', () => s.llm.apiKey, (v) => {
+        s.llm.apiKey = v;
       });
-      this.addText(
-        containerEl,
-        'API 키',
-        '이 기기에만 저장됩니다.',
-        () => s.llm.apiKey,
-        (v) => {
-          s.llm.apiKey = v;
-        },
-        { secret: true },
-      );
     }
-    this.addText(containerEl, '정리 모델', '회의록 정리에 사용', () => s.llm.summarizeModel, (v) => {
-      s.llm.summarizeModel = v;
-    });
-    this.addText(containerEl, '경량 모델', '간단한 작업(제목, 분류 등)에 사용', () => s.llm.lightModel, (v) => {
-      s.llm.lightModel = v;
-    });
-    this.addText(containerEl, '질문/조언 모델', '회의에 대해 질문할 때 사용', () => s.llm.adviseModel, (v) => {
-      s.llm.adviseModel = v;
-    });
-    this.addTestButton(containerEl, 'LLM', () => ({ baseUrl: s.llm.baseUrl, apiKey: s.llm.apiKey }));
-
-    // ---- Language ----
-    new Setting(containerEl).setName('언어').setHeading();
-    this.addText(containerEl, '음성 언어', '녹음 언어 코드 (예: ko, en)', () => s.language, (v) => {
-      s.language = v;
-    });
-    this.addText(containerEl, '출력 언어', '정리본 작성 언어 코드', () => s.outputLanguage, (v) => {
-      s.outputLanguage = v;
+    const check = new Setting(containerEl).setName('연결 확인').setDesc('서버에 접속해 사용할 수 있는 모델 목록을 불러옵니다.');
+    const result = check.infoEl.createDiv({ cls: 'r2p-test-result' });
+    check.addButton((b) => {
+      b.setButtonText('연결 확인');
+      b.onClick(() => void this.checkConnection(result, b.buttonEl));
     });
 
-    // ---- Segments ----
-    new Setting(containerEl).setName('녹음 분할').setHeading();
-    this.addNumber(containerEl, '구간 최대 길이 (초)', '긴 녹음을 이 길이로 나눠 전사합니다. 기본 15분(900초), 허용 범위 5~1800초.', () => s.maxSegmentSeconds, (v) => {
-      s.maxSegmentSeconds = v;
-    });
-    this.addNumber(containerEl, '구간 최대 크기 (바이트)', '구간당 업로드 크기 상한. 기본 약 20MB(20000000), 허용 범위 1~24MB.', () => s.maxSegmentBytes, (v) => {
-      s.maxSegmentBytes = v;
-    });
-    this.addNumber(containerEl, '구간 겹침 (초)', '구간 경계에서 말이 잘리지 않도록 겹치는 길이', () => s.overlapSeconds, (v) => {
-      s.overlapSeconds = v;
-    });
+    // ---- 모델 ----
+    new Setting(containerEl).setName('모델').setHeading();
+    this.modelsEl = containerEl.createDiv();
+    this.renderModels();
+    if (this.keysReady() && !getCachedModels(this.app, s.transcribe.baseUrl)) {
+      void this.fetchModels().then((r) => {
+        if (r.ok && this.modelsEl?.isConnected) this.renderModels();
+      });
+    }
 
-    // ---- Output ----
-    new Setting(containerEl).setName('저장 및 맥락').setHeading();
-    this.addText(containerEl, '루트 폴더', '회의 노트를 저장할 볼트 내 폴더', () => s.rootFolder, (v) => {
-      s.rootFolder = v;
+    // ---- 녹음 처리 ----
+    new Setting(containerEl).setName('녹음 처리').setHeading();
+    this.addNumber(containerEl, {
+      name: '구간 최대 길이',
+      desc: '긴 녹음을 이 길이로 나눠 전사합니다. 길수록 요청 수가 줄지만, 실패하면 다시 할 부분이 커집니다.',
+      min: 5,
+      max: 1800,
+      integer: true,
+      unit: '초',
+      def: DEFAULT_SETTINGS.maxSegmentSeconds,
+      get: () => s.maxSegmentSeconds,
+      set: (v) => (s.maxSegmentSeconds = v),
     });
-    this.addNumber(containerEl, '최근 회의 수', '맥락으로 함께 쓸 이전 회의 개수', () => s.recentMeetings, (v) => {
-      s.recentMeetings = v;
+    this.addNumber(containerEl, {
+      name: '구간 최대 크기',
+      desc: '구간 하나를 서버로 보낼 때의 오디오 크기 상한입니다.',
+      min: 1,
+      max: 24,
+      unit: 'MB',
+      def: DEFAULT_SETTINGS.maxSegmentBytes,
+      get: () => s.maxSegmentBytes,
+      set: (v) => (s.maxSegmentBytes = v),
+      show: bytesToMb,
+      store: mbToBytes,
     });
-    this.addNumber(containerEl, '프롬프트 최대 글자 수', '복사/질문용 프롬프트 길이 상한', () => s.maxPromptChars, (v) => {
-      s.maxPromptChars = v;
-    });
-    new Setting(containerEl)
-      .setName('전사 전문 저장')
-      .setDesc('전사 전문을 노트와 함께 볼트에 저장합니다.')
-      .addToggle((t) =>
-        t.setValue(s.saveTranscript).onChange(async (v) => {
-          s.saveTranscript = v;
-          await this.save();
-        }),
-      );
+    this.langSetting(containerEl, '음성 언어', '녹음에서 쓰는 말', () => s.language, (v) => (s.language = v), DEFAULT_SETTINGS.language);
+    this.langSetting(containerEl, '정리본 언어', '회의록을 쓰는 언어', () => s.outputLanguage, (v) => (s.outputLanguage = v), DEFAULT_SETTINGS.outputLanguage);
     new Setting(containerEl)
       .setName('기본 용어집')
-      .setDesc('전사할 때 힌트로 전달할 고유명사/전문용어. 쉼표 또는 줄바꿈으로 구분합니다. 프로젝트 노트의 "용어집"은 자동으로 함께 쓰입니다.')
+      .setDesc('전사할 때 힌트로 전달할 고유명사·전문용어. 쉼표 또는 줄바꿈으로 구분합니다. 프로젝트 노트의 “용어집”은 자동으로 함께 쓰입니다.')
       .addTextArea((t) => {
         t.inputEl.rows = 3;
         t.setValue(s.glossary.join(', ')).onChange(async (v) => {
@@ -228,5 +473,78 @@ export class R2PSettingTab extends PluginSettingTab {
           await this.save();
         });
       });
+
+    // ---- 노트 저장 위치 ----
+    new Setting(containerEl).setName('노트 저장 위치').setHeading();
+    this.addTextField(containerEl, '회의 폴더', '회의·전사·프로젝트·인물 노트를 만들 볼트 안 폴더. 바꿔도 기존 노트는 옮겨지지 않습니다.', () => s.rootFolder, (v) => (s.rootFolder = v), DEFAULT_SETTINGS.rootFolder);
+    new Setting(containerEl)
+      .setName('전사 전문 저장')
+      .setDesc('전사 전문을 회의 노트와 함께 볼트에 저장합니다.')
+      .addToggle((t) =>
+        t.setValue(s.saveTranscript).onChange(async (v) => {
+          s.saveTranscript = v;
+          await this.save();
+        }),
+      );
+
+    // ---- 화면 ----
+    new Setting(containerEl).setName('화면').setHeading();
+    new Setting(containerEl)
+      .setName('시작할 때 R2P 회의 열기')
+      .setDesc('이 기기에서 Obsidian을 열면 R2P 회의 화면을 먼저 보여줍니다. 다른 기기에는 영향을 주지 않습니다.')
+      .addToggle((t) =>
+        t.setValue(loadViewPrefs(this.app).openOnStart).onChange((v) => {
+          saveViewPrefs(this.app, { openOnStart: v });
+        }),
+      );
+
+    // ---- 고급 ----
+    const adv = containerEl.createEl('details', { cls: 'r2p-adv' });
+    adv.createEl('summary', { text: '고급' });
+    this.addNumber(adv, {
+      name: '구간 겹침',
+      desc: '구간 경계에서 말이 잘리지 않도록 겹치는 길이입니다.',
+      min: 0,
+      max: 30,
+      integer: true,
+      unit: '초',
+      def: DEFAULT_SETTINGS.overlapSeconds,
+      get: () => s.overlapSeconds,
+      set: (v) => (s.overlapSeconds = v),
+    });
+    this.addNumber(adv, {
+      name: '최근 회의 수',
+      desc: '맥락으로 함께 쓸 이전 회의 개수입니다.',
+      min: 0,
+      max: 10,
+      integer: true,
+      def: DEFAULT_SETTINGS.recentMeetings,
+      get: () => s.recentMeetings,
+      set: (v) => (s.recentMeetings = v),
+    });
+    this.addNumber(adv, {
+      name: '프롬프트 최대 글자 수',
+      desc: 'GPT에 보내려고 복사하거나 질문할 때의 길이 상한입니다.',
+      min: 5000,
+      max: 400000,
+      integer: true,
+      def: DEFAULT_SETTINGS.maxPromptChars,
+      get: () => s.maxPromptChars,
+      set: (v) => (s.maxPromptChars = v),
+    });
+  }
+
+  private langSetting(el: HTMLElement, name: string, desc: string, get: () => string, set: (v: string) => void, def: string): void {
+    const st = new Setting(el).setName(name).setDesc(`${desc} 기본값: ${def}`);
+    st.addDropdown((d) => {
+      const opts = [...LANGUAGE_OPTIONS];
+      if (!opts.some((o) => o.value === get())) opts.unshift({ value: get(), label: `${get()} (목록에 없음)` });
+      for (const o of opts) d.addOption(o.value, o.label);
+      d.setValue(get());
+      d.onChange(async (v) => {
+        set(v);
+        await this.save();
+      });
+    });
   }
 }

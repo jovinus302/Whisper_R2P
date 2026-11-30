@@ -3,6 +3,7 @@ import { UNSORTED_PROJECT } from '../../vault';
 import { confirmModal } from '../ConfirmModal';
 import { deleteJob, unfinishedDetail, listUnfinishedJobs, type UnfinishedJob } from '../logic/jobs';
 import { keysReady } from '../logic/hubActions';
+import { setupSteps } from '../logic/settingsLogic';
 import type { WidthClass } from '../logic/layout';
 import {
   dayParts,
@@ -16,6 +17,7 @@ import {
 import type { Route } from '../logic/route';
 import { adapterJobIO } from '../../platform/jobio';
 import { openAssignProject } from './AssignProjectModal';
+import { RunCard } from './RunPanel';
 import { activateOnKey, emptyState, iconButton, pill, section, textButton } from './dom';
 import type { Screen, ScreenContext } from './types';
 
@@ -132,7 +134,7 @@ export class MeetingList {
 
     const badges = row.createDiv({ cls: 'r2p-row-badges' });
     const unsorted = r.project === null || r.project === UNSORTED_PROJECT;
-    if (unsorted) pill(badges, '미분류', 'muted');
+    if (unsorted) pill(badges, r.suggestedProject ? `미분류 · 추천: ${r.suggestedProject}` : '미분류', 'muted');
     else pill(badges, r.project as string, 'accent');
     if (r.reviewed) pill(badges, '검토 완료');
     if (!r.hasTranscript) pill(badges, '전사 없음', 'muted');
@@ -142,7 +144,7 @@ export class MeetingList {
       const b = badges.createEl('button', { cls: 'r2p-row-assign', text: '프로젝트 지정', attr: { type: 'button' } });
       b.addEventListener('click', (e) => {
         e.stopPropagation();
-        openAssignProject(host, { meetingPath: r.path, meetingTitle: r.title });
+        openAssignProject(host, { meetingPath: r.path, meetingTitle: r.title, suggestion: r.suggestedProject });
       });
       b.addEventListener('keydown', (e) => e.stopPropagation());
     }
@@ -175,6 +177,8 @@ export class HomeScreen implements Screen {
   private unsubscribe: (() => void) | null = null;
   private facetEls: HTMLElement[] = [];
   private jobsEl: HTMLElement | null = null;
+  private runCard: RunCard | null = null;
+  private runUnsub: (() => void) | null = null;
   private projBarEl: HTMLElement | null = null;
   private inboxEl: HTMLElement | null = null;
   private projectsEl: HTMLElement | null = null;
@@ -224,9 +228,16 @@ export class HomeScreen implements Screen {
     const body = root.createDiv({ cls: 'r2p-body r2p-home' });
     const k = keysReady(host.settings);
     if (!k.transcribe || !k.llm) {
-      const banner = body.createDiv({ cls: 'r2p-banner' });
-      banner.createSpan({ text: '먼저 API 키를 설정하세요. 설정에서 서버 주소와 API 키를 입력하면 바로 쓸 수 있습니다.' });
-      textButton(banner, '설정 열기', () => host.actions.openSettings());
+      const card = body.createDiv({ cls: 'r2p-setup-card r2p-home-setup' });
+      card.createDiv({ cls: 'r2p-setup-title', text: '처음 설정이 필요합니다' });
+      card.createDiv({
+        cls: 'r2p-setup-text',
+        text: '회사 LLM 게이트웨이의 서버 주소와 API 키를 입력한 뒤 연결을 확인하면 녹음을 올려 회의록을 만들 수 있습니다.',
+      });
+      const ol = card.createEl('ol', { cls: 'r2p-setup-steps' });
+      for (const step of setupSteps(host.settings, false)) ol.createEl('li', { cls: step.done ? 'r2p-setup-step is-done' : 'r2p-setup-step', text: step.label });
+      const row = card.createDiv({ cls: 'r2p-setup-actions' });
+      textButton(row, '설정 열기', () => host.actions.openSettings(), { cta: true, icon: 'settings' });
     }
     const layout = body.createDiv({ cls: 'r2p-home-layout' });
     const side = layout.createEl('aside', { cls: 'r2p-side' });
@@ -235,6 +246,22 @@ export class HomeScreen implements Screen {
     this.facetEls.push(facets);
     const main = layout.createEl('main', { cls: 'r2p-home-main' });
     this.hero(main);
+    const runEl = main.createDiv({ cls: 'r2p-run' });
+    this.runCard = new RunCard(runEl, host, {
+      openMeeting: (path, tab) => ctx.navigate({ screen: 'meeting', path, tab }, 'push'),
+      openHome: () => undefined,
+    });
+    let wasRunning = host.runner.isBusy();
+    this.runUnsub = host.runner.subscribe((snap) => {
+      if (this.disposed) return;
+      if (snap && snap.phase !== 'finished') wasRunning = true;
+      if (snap && snap.phase === 'finished' && wasRunning) {
+        wasRunning = false;
+        void this.loadJobs();
+        // Still on the home screen when the run finished: go to the new meeting (the result card stays on this screen).
+        if (snap.outcome?.type === 'done') ctx.navigate({ screen: 'meeting', path: snap.outcome.notePath, tab: 'summary' }, 'push');
+      }
+    });
     this.jobsEl = main.createDiv({ cls: 'r2p-jobs' });
     this.projBarEl = main.createDiv({ cls: 'r2p-projbar' });
     this.inboxEl = main.createDiv({ cls: 'r2p-inbox' });
@@ -258,9 +285,8 @@ export class HomeScreen implements Screen {
   private hero(parent: HTMLElement): void {
     const { actions } = this.ctx.host;
     const hero = parent.createDiv({ cls: 'r2p-hero' });
-    const done = (p: string): void => this.ctx.navigate({ screen: 'meeting', path: p, tab: 'summary' }, 'push');
-    textButton(hero, '새 녹음 올리기', () => actions.processRecording({ onDone: done }), { cta: true, icon: 'upload', cls: 'r2p-bigbtn' });
-    textButton(hero, '전사문 붙여넣기', () => actions.pasteTranscript({ onDone: done }), { icon: 'clipboard-paste', cls: 'r2p-bigbtn' });
+    textButton(hero, '새 녹음 올리기', () => actions.processRecording(), { cta: true, icon: 'upload', cls: 'r2p-bigbtn' });
+    textButton(hero, '전사문 붙여넣기', () => actions.pasteTranscript(), { icon: 'clipboard-paste', cls: 'r2p-bigbtn' });
   }
 
   private renderFacets(): void {
@@ -320,9 +346,10 @@ export class HomeScreen implements Screen {
           t.createDiv({ cls: 'r2p-row-title', text: r.title });
           t.createDiv({ cls: 'r2p-row-meta', text: [r.date, rowMetaLine(r)].filter((x) => x !== '').join(' · ') });
           const open = (): void => ctx.navigate({ screen: 'meeting', path: r.path, tab: 'summary' }, 'push');
+          if (r.suggestedProject) t.createDiv({ cls: 'r2p-suggest', text: `추천: ${r.suggestedProject}` });
           t.addEventListener('click', open);
           activateOnKey(t, open);
-          textButton(item, '프로젝트 지정', () => openAssignProject(ctx.host, { meetingPath: r.path, meetingTitle: r.title }), { cls: 'r2p-inbox-assign' });
+          textButton(item, '프로젝트 지정', () => openAssignProject(ctx.host, { meetingPath: r.path, meetingTitle: r.title, suggestion: r.suggestedProject }), { cls: 'r2p-inbox-assign' });
         }
         if (un.length > 3) {
           const more = textButton(body, `미분류 ${un.length}개 모두 보기 ›`, () => {
@@ -373,7 +400,10 @@ export class HomeScreen implements Screen {
     try {
       const all = await listUnfinishedJobs(adapterJobIO(host.app.vault.adapter), host.pluginDir);
       const store = host.buildDeps().jobs;
+      const live = host.runner.snapshot();
+      const running = live && live.phase !== 'finished' && live.kind === 'recording' ? live.fileName : null;
       for (const j of all) {
+        if (running !== null && j.fileName === running) continue;
         if ((await store.isProcessed(j.fingerprint).catch(() => null)) === null) jobs.push(j);
       }
     } catch {
@@ -421,6 +451,10 @@ export class HomeScreen implements Screen {
     this.disposed = true;
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.runUnsub?.();
+    this.runUnsub = null;
+    this.runCard?.dispose();
+    this.runCard = null;
     this.list?.dispose();
     this.list = null;
   }

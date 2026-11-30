@@ -84,6 +84,23 @@ export class MeetingForm {
     }
   }
 
+  /** Restores saved values (a draft). A project that is not in the list becomes a new project name. */
+  setValues(v: Partial<MeetingFormValues>): void {
+    if (v.title !== undefined) this.titleEl.value = v.title;
+    if (v.project !== undefined) {
+      const has = Array.from(this.projectEl.options).some((o) => o.value === v.project && o.value !== AUTO && o.value !== NEW);
+      if (v.project === '') this.projectEl.value = AUTO;
+      else if (has) this.projectEl.value = v.project;
+      else {
+        this.projectEl.value = NEW;
+        this.newProjectEl.value = v.project;
+      }
+      this.newProjectEl.toggleClass('r2p-hidden', this.projectEl.value !== NEW);
+    }
+    if (v.attendees !== undefined) this.attendeesEl.value = v.attendees.join(', ');
+    if (v.startedAt !== undefined) this.setDate(v.startedAt);
+  }
+
   setTitleIfEmpty(title: string): void {
     if (this.titleEl && this.titleEl.value.trim() === '') this.titleEl.value = title;
   }

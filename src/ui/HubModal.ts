@@ -116,8 +116,11 @@ export class HubModal extends Modal {
       case 'copy-part':
         if (path) this.actions.copyPart(path);
         return;
+      case 'show-progress':
+        this.actions.openView();
+        return;
       default:
-        return; // show-progress / resume-job arrive with the run controller
+        return; // resume-job: the home screen of the R2P view lists unfinished jobs
     }
   }
 

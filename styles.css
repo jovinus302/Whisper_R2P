@@ -562,3 +562,81 @@ span.r2p-spk-chip { cursor: default; }
 .r2p-app.r2p-touch button.r2p-source-link { min-height: 44px; display: inline-flex; align-items: center; }
 .r2p-app button.r2p-link-btn { background: none; border: none; box-shadow: none; }
 .r2p-app button.r2p-actions-more { width: 100%; margin-top: 6px; }
+
+/* ---- M5: processing card, run bar, settings ---- */
+.r2p-run:empty { display: none; }
+.r2p-run { margin: 0 0 16px; }
+.r2p-runcard { padding: 14px 16px; border: 1px solid var(--background-modifier-border); border-left: 3px solid var(--interactive-accent); border-radius: var(--radius-m); background: var(--background-secondary); }
+.r2p-runcard.is-finished.is-error, .r2p-runcard.is-finished.is-partial { border-left-color: var(--text-error); }
+.r2p-runcard.is-finished.is-cancelled, .r2p-runcard.is-finished.is-duplicate, .r2p-runcard.is-finished.is-locked, .r2p-runcard.is-finished.is-aborted { border-left-color: var(--text-warning); }
+.r2p-runcard.is-finished.is-done { border-left-color: var(--text-success); }
+.r2p-run-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-bottom: 8px; }
+.r2p-run-title { font-weight: 600; overflow-wrap: anywhere; }
+.r2p-run-file { color: var(--text-muted); font-size: var(--font-ui-smaller); overflow-wrap: anywhere; }
+.r2p-run-headline { font-weight: 700; font-size: var(--font-ui-medium); margin-bottom: 2px; }
+.r2p-run-status { margin: 6px 0; font-weight: 500; }
+.r2p-run-body { margin: 8px 0; display: flex; flex-direction: column; gap: 8px; }
+.r2p-run-lines { display: flex; flex-direction: column; gap: 2px; font-size: var(--font-ui-small); }
+.r2p-run-sub { color: var(--text-muted); font-size: var(--font-ui-smaller); }
+.r2p-run-note { font-size: var(--font-ui-small); color: var(--text-muted); margin-top: 6px; }
+.r2p-run-hint { margin-top: 8px; }
+.r2p-run-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.r2p-run-gaps { display: block; margin: 0; }
+.r2p-run-gaps ul { margin: 4px 0 0; padding-left: 20px; }
+.r2p-run-gaps-title { font-weight: 600; }
+.r2p-steps { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 0 0 8px; }
+.r2p-step { padding: 4px 12px; border-radius: 999px; font-size: var(--font-ui-smaller); background: var(--background-modifier-hover); color: var(--text-muted); }
+.r2p-step.is-active { background: var(--interactive-accent); color: var(--text-on-accent); font-weight: 600; }
+.r2p-step.is-done { color: var(--text-success); }
+.r2p-step.is-done::before { content: '✓ '; }
+.r2p-bar.r2p-runbar { width: 100%; height: 10px; display: block; }
+.r2p-times { font-size: var(--font-ui-small); color: var(--text-muted); margin-top: 6px; font-variant-numeric: tabular-nums; }
+.r2p-banner-warn { border-left: 3px solid var(--text-warning); }
+.r2p-suggest { color: var(--text-accent); font-size: var(--font-ui-smaller); }
+.r2p-written .r2p-link { display: block; padding: 4px 0; cursor: pointer; color: var(--text-accent); }
+.r2p-filepick-btn { width: 100%; min-height: 48px; margin-bottom: 6px; }
+.r2p-runbar-wrap:empty { display: none; }
+.r2p-runstrip { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--background-secondary); border-top: 1px solid var(--background-modifier-border); font-size: var(--font-ui-small); flex-wrap: wrap; }
+.r2p-runstrip.is-running { cursor: pointer; flex-wrap: nowrap; }
+.r2p-runstrip-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.r2p-runstrip.is-finished .r2p-runstrip-text { white-space: normal; }
+.r2p-runstrip-bar { flex: 0 0 90px; height: 6px; }
+.r2p-runstrip-btn { flex: 0 0 auto; }
+.r2p-app.r2p-touch .r2p-run-actions button, .r2p-app.r2p-touch .r2p-runstrip-btn { min-height: 44px; }
+.r2p-app.r2p-touch .r2p-runstrip { min-height: 44px; }
+.r2p-w-narrow .r2p-runstrip-bar { flex-basis: 56px; }
+.r2p-w-narrow .r2p-run-actions button { flex: 1 1 auto; }
+
+/* Setup card (settings tab and home) */
+.r2p-setup-card { padding: 14px 16px; margin: 0 0 16px; border: 1px solid var(--interactive-accent); border-radius: var(--radius-m); background: var(--background-secondary); }
+.r2p-setup-title { font-weight: 700; margin-bottom: 4px; }
+.r2p-setup-text { color: var(--text-muted); font-size: var(--font-ui-small); }
+.r2p-setup-steps { margin: 8px 0; padding-left: 22px; }
+.r2p-setup-step { padding: 2px 0; }
+.r2p-setup-step.is-done { color: var(--text-success); }
+.r2p-setup-step.is-done::after { content: ' ✓'; }
+.r2p-setup-actions { display: flex; gap: 8px; margin-top: 8px; }
+.r2p-app.r2p-touch .r2p-setup-actions button, .is-mobile .r2p-setup-actions button { min-height: 44px; }
+
+/* Settings tab */
+.r2p-settings .r2p-field-error { border-color: var(--text-error) !important; }
+.r2p-field-error-text { color: var(--text-error); font-size: var(--font-ui-smaller); min-height: 0; }
+.r2p-field-error-text:empty { display: none; }
+.r2p-model-custom-wrap { margin: -4px 0 8px; }
+.r2p-model-custom { width: 100%; }
+.r2p-settings .r2p-test-result { margin-top: 6px; overflow-wrap: anywhere; }
+.r2p-adv { margin-top: 24px; border-top: 1px solid var(--background-modifier-border); padding-top: 8px; }
+.r2p-adv > summary { cursor: pointer; font-weight: 600; padding: 8px 0; }
+.is-mobile .r2p-settings button, .is-mobile .r2p-settings select, .is-mobile .r2p-settings input[type='text'] { min-height: 44px; }
+.is-mobile .r2p-settings .clickable-icon { min-width: 44px; min-height: 44px; }
+.is-mobile .r2p-adv > summary { min-height: 44px; display: flex; align-items: center; }
+
+/* M5: keep long model names and key placeholders from squeezing the setting description. */
+.r2p-settings .setting-item-control select.dropdown {
+  max-width: 220px;
+  text-overflow: ellipsis;
+}
+.r2p-settings .setting-item-control input[type='password'],
+.r2p-settings .setting-item-control input[type='text'] {
+  max-width: 220px;
+}

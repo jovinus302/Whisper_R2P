@@ -3,6 +3,7 @@ import { contextPackText, setActionDone } from '../../app/meetingEdits';
 import { loadProjectOverview, type ProjectOverview } from '../../app/meetingReadModel';
 import { NoteNotFoundError, localDate, meetingNotePath, normalizeRoot, type ActionItem } from '../../vault';
 import { actionDoneNotice, isOverdue } from '../logic/summaryView';
+import { RunBar } from './RunPanel';
 import { actionGroups, groupDecisionsByMonth, packCopiedText, packSizeHint, stateParagraphs } from '../logic/projectView';
 import { noticeError, renderError, writeClipboard } from '../util';
 import { emptyState, iconButton, textButton } from './dom';
@@ -18,6 +19,7 @@ type ProjectRoute = Extract<Route, { screen: 'project' }>;
 export class ProjectScreen implements Screen {
   private overview: ProjectOverview | null = null;
   private disposed = false;
+  private runBar: RunBar | null = null;
   private seq = 0;
   private suppressUntil = 0;
   private bodyEl: HTMLElement | null = null;
@@ -52,6 +54,10 @@ export class ProjectScreen implements Screen {
     const actions = top.createDiv({ cls: 'r2p-topbar-actions' });
     textButton(actions, '노트 열기', () => ctx.host.actions.openNoteFile(this.overview?.context.path ?? ''), { icon: 'file-text', cls: 'r2p-open-note' });
     iconButton(actions, 'more-vertical', '더 보기', (e) => this.showMore(e));
+    this.runBar = new RunBar(header.createDiv({ cls: 'r2p-runbar-wrap' }), ctx.host, {
+      openMeeting: (path, tab) => ctx.navigate({ screen: 'meeting', path, tab }, 'push'),
+      openHome: () => ctx.up(),
+    });
     this.bodyEl = root.createDiv({ cls: 'r2p-body r2p-project' });
     this.unsubscribe = ctx.host.index.subscribe(() => {
       if (!this.disposed) this.renderMeetings();
@@ -419,6 +425,8 @@ export class ProjectScreen implements Screen {
     this.disposed = true;
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.runBar?.dispose();
+    this.runBar = null;
     this.list?.dispose();
     this.list = null;
     if (this.copiedTimer !== null) window.clearTimeout(this.copiedTimer);

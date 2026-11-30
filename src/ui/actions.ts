@@ -1,21 +1,17 @@
-import { Notice, type App, type PluginManifest } from 'obsidian';
+import { Notice } from 'obsidian';
 import { copyForGpt, ensureScaffold, type AppDeps } from '../app';
-import type { R2PSettings } from '../types';
 import type { ClipboardKind } from '../vault';
 import { CopyChooserModal } from './HubModal';
 import type { UnfinishedJob } from './logic/jobs';
 import { meetingPathFor } from './logic/meetingPath';
 import type { Route } from './logic/route';
-import { PasteTranscriptModal, ProcessRecordingModal, type ModalDoneOptions } from './ProcessModals';
+import { PasteTranscriptModal, ProcessRecordingModal, type RecordingModalOptions } from './ProcessModals';
+import { HOME } from './logic/route';
+import type { ViewHost } from './view/types';
 import { AskModal, CopyPartModal, PasteAnswerModal, SpeakersModal } from './ShareModals';
 import { noticeError, noticeWithAction, openNote, writeClipboard } from './util';
 
-export interface ActionsHost {
-  app: App;
-  manifest: PluginManifest;
-  settings: R2PSettings;
-  buildDeps(): AppDeps;
-}
+export type ActionsHost = ViewHost;
 
 const COPY_DONE: Record<ClipboardKind['kind'], string> = {
   summary: '정리본을 복사했습니다',
@@ -56,21 +52,26 @@ export class R2PActions {
     }
   }
 
-  processRecording(opts: ModalDoneOptions = {}): void {
-    if (!this.ensureKeys('transcribe', 'llm')) return;
-    new ProcessRecordingModal(this.host.app, this.getDeps, this.onOpenSettings, opts).open();
+  /** One run at a time: a second request gets a clear message and a way to see the running one. */
+  private busy(): boolean {
+    if (!this.host.runner.isBusy()) return false;
+    noticeWithAction('이미 처리 중인 작업이 있습니다. 끝난 뒤에 새로 시작할 수 있습니다.', '진행 보기', () => this.openView(HOME), 8000);
+    return true;
   }
 
-  pasteTranscript(opts: ModalDoneOptions = {}): void {
-    if (!this.ensureKeys('llm')) return;
-    new PasteTranscriptModal(this.host.app, this.getDeps, this.onOpenSettings, opts).open();
+  processRecording(opts: RecordingModalOptions = {}): void {
+    if (this.busy() || !this.ensureKeys('transcribe', 'llm')) return;
+    new ProcessRecordingModal(this.host, this.getDeps, opts).open();
+  }
+
+  pasteTranscript(): void {
+    if (this.busy() || !this.ensureKeys('llm')) return;
+    new PasteTranscriptModal(this.host, this.getDeps).open();
   }
 
   /** Unfinished recording job: the user picks the same file again and finished segments are skipped. */
-  resumeJob(job: UnfinishedJob, opts: ModalDoneOptions = {}): void {
-    if (!this.ensureKeys('transcribe', 'llm')) return;
-    new ProcessRecordingModal(this.host.app, this.getDeps, this.onOpenSettings, opts).open();
-    new Notice(`같은 녹음 파일(‘${job.fileName}’)을 다시 고르면 끝난 구간 ${job.done}개는 건너뜁니다.`, 10000);
+  resumeJob(job: UnfinishedJob): void {
+    this.processRecording({ resume: job });
   }
 
   /** Opens the note in a new tab (never replaces the R2P view). */
