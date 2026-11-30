@@ -48,6 +48,36 @@ describe('reprocess recovery', () => {
     if (retry.status === 'done') expect(retry.resumed).toBe(true);
   });
 
+  it('retranscribe recreates the job from basePlan after a run-time split, without a plan-mismatch prompt', async () => {
+    const { llm } = routingLlm();
+    const { deps, io } = makeDeps(llm);
+    await processRecording(deps, input(), {});
+    const key = [...io.files.keys()].find((k) => k.includes('/jobs/') && k.endsWith('.json'))!;
+    const job = JSON.parse(io.files.get(key)!);
+    const basePlan = structuredClone(job.plan);
+    const it0 = job.plan.items[0];
+    const mid = (it0.startSec + it0.endSec) / 2;
+    job.basePlan = basePlan;
+    job.plan = { ...job.plan, items: [{ ...it0, index: 0, endSec: mid }, { ...it0, index: 1, startSec: mid }] };
+    expect(job.completedAt).toBeDefined();
+    io.files.set(key, JSON.stringify(job));
+
+    let mismatches = 0;
+    const r = await processRecording(deps, input(), {
+      allowDuplicate: true,
+      retranscribe: true,
+      onPlanMismatch: async () => {
+        mismatches++;
+        return 'abort';
+      },
+    });
+    expect(r.status).toBe('done');
+    expect(mismatches).toBe(0);
+    const after = JSON.parse(io.files.get(key)!);
+    expect(after.plan).toEqual(basePlan);
+    expect(after.basePlan).toBeUndefined();
+  });
+
   it('glossary: settings and project glossary terms reach the summarize call (recording and pasted transcript)', async () => {
     const { llm, calls } = routingLlm();
     const { deps, vault } = makeDeps(llm, { glossary: ['온보딩봇'] });

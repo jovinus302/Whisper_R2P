@@ -140,7 +140,7 @@ export async function processRecording(
     // Processing again needs a fresh summary: drop the cached one (and the transcript when asked to).
     if (priorJob.completedAt !== undefined) {
       if (opts.retranscribe) {
-        priorJob = await deps.jobs.createJob(pre.fingerprint, source.name, priorJob.plan);
+        priorJob = await deps.jobs.createJob(pre.fingerprint, source.name, priorJob.basePlan ?? priorJob.plan);
       } else {
         delete priorJob.completedAt;
         await deps.jobs.setSummary(priorJob, null);
