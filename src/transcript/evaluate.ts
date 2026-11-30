@@ -9,6 +9,11 @@ import type { Utterance } from '../types';
 export interface EvalOptions {
   /** Planned segment length; enables boundary and label-drift analysis. */
   segmentSeconds?: number;
+  /**
+   * Explicit segment boundaries (global seconds, e.g. the real `plan.items[k].startSec` for k >= 1). When given they replace the
+   * multiples of `segmentSeconds` for the boundary windows and the label-drift segments, and enable that analysis on their own.
+   */
+  boundaries?: number[];
   /** Half-width (s) of the window around each segment boundary. Default 20. */
   boundaryWindowSec?: number;
   /** Time band (s) for the alignment: only characters whose estimated times differ by at most this may match. Default 90. */
@@ -301,6 +306,17 @@ export interface RunEval {
   speakerAccuracy: number;
   /** Mean of the per-reference-speaker accuracies (each speaker weighs the same, unlike the char-weighted figure). */
   macroSpeakerAccuracy: number;
+  /** Like `macroSpeakerAccuracy`, but only over reference speakers with at least 50 reference chars (tiny speakers are noise). */
+  macroSpeakerAccuracyMin50: number;
+  /**
+   * Speaker accuracy after merging hypothesis labels: every label is mapped to its argmax reference speaker (many-to-one),
+   * accuracy = sum of the per-label maxima / matched. This is what the user gets after merging labels in the UI.
+   */
+  mergedSpeakerAccuracy: number;
+  /** Per hypothesis label: matched chars, share of them belonging to the label's dominant reference speaker, and that speaker. */
+  labelPurity: Record<string, { chars: number; purity: number; topRef: string }>;
+  /** Lowest purity among labels with at least 100 matched chars (null when there is none). */
+  minLabelPurity: number | null;
   mapping: SpeakerMapping;
   refSpeakerChars: Record<string, number>;
   /** confusion[ref][label] = matched ref chars of `ref` aligned to hyp text labelled `label`. */
@@ -467,14 +483,30 @@ export function evaluateRun(refUtts: Utterance[], hypUtts: Utterance[], opts: Ev
   });
   for (const c of [all, sh, lg, ut]) c.share = ratio(c.omitted, c.total);
 
+  // Label purity and merged accuracy (many-to-one label -> reference speaker).
+  const byLabel: Record<string, Record<string, number>> = {};
+  for (const [r, row] of Object.entries(tab)) for (const [l, c] of Object.entries(row)) (byLabel[l] ??= {})[r] = c;
+  const labelPurity: RunEval['labelPurity'] = {};
+  let mergedOk = 0;
+  for (const [l, col] of Object.entries(byLabel)) {
+    const tot = Object.values(col).reduce((x, y) => x + y, 0);
+    const top = argmaxRow(col);
+    const mx = top ? col[top] : 0;
+    mergedOk += mx;
+    labelPurity[l] = { chars: tot, purity: ratio(mx, tot), topRef: top ?? '-' };
+  }
+  const bigPurities = Object.values(labelPurity).filter((x) => x.chars >= 100).map((x) => x.purity);
+
   const segSec = opts.segmentSeconds;
+  const explicit = opts.boundaries ? [...opts.boundaries].sort((a, b) => a - b) : null;
   let boundary: BoundaryStats | null = null;
   let drift: RunEval['drift'] = null;
-  if (segSec && segSec > 0) {
+  if (explicit || (segSec && segSec > 0)) {
     const win = opts.boundaryWindowSec ?? 20;
     const lastT = n ? al.ref.time[n - 1] : 0;
     const bs: number[] = [];
-    for (let t = segSec; t < lastT; t += segSec) bs.push(t);
+    if (explicit) bs.push(...explicit);
+    else for (let t = segSec!; t < lastT; t += segSec!) bs.push(t);
     const inWin = (t: number) => bs.some((b) => Math.abs(t - b) <= win);
     const stat = (want: boolean, lo = -Infinity, hi = Infinity) => {
       let rc = 0;
@@ -502,14 +534,15 @@ export function evaluateRun(refUtts: Utterance[], hypUtts: Utterance[], opts: Ev
     };
 
     // Label drift per segment.
-    const segCount = Math.max(1, Math.ceil(lastT / segSec));
+    const edges = explicit ? [0, ...bs, Math.max(lastT, bs.length ? bs[bs.length - 1] : 0) + 1] : null;
+    const segCount = edges ? edges.length - 1 : Math.max(1, Math.ceil(lastT / segSec!));
     const minChars = opts.driftMinChars ?? 100;
     const segs: SegmentDrift[] = [];
     const seenLabels = new Set<string>();
     const earlier: Record<string, string> = {}; // ref -> dominant label seen so far (first segment where it had enough chars)
     for (let s = 0; s < segCount; s++) {
-      const from = s * segSec;
-      const to = (s + 1) * segSec;
+      const from = edges ? edges[s] : s * segSec!;
+      const to = edges ? edges[s + 1] : (s + 1) * segSec!;
       const st = table(al, ids, (i) => al.ref.time[i] >= from && al.ref.time[i] < to);
       const sm = assign(st, refIds);
       const permuted: SegmentDrift['permuted'] = [];
@@ -547,6 +580,13 @@ export function evaluateRun(refUtts: Utterance[], hypUtts: Utterance[], opts: Ev
       const v = Object.values(perSpeakerAccuracy).filter((x): x is number => x !== null);
       return v.length ? v.reduce((a, b) => a + b, 0) / v.length : 0;
     })(),
+    macroSpeakerAccuracyMin50: (() => {
+      const v = refIds.filter((r) => (refSpeakerChars[r] ?? 0) >= 50).map((r) => perSpeakerAccuracy[r]).filter((x): x is number => x !== null);
+      return v.length ? v.reduce((a, b) => a + b, 0) / v.length : 0;
+    })(),
+    mergedSpeakerAccuracy: ratio(mergedOk, matched),
+    labelPurity,
+    minLabelPurity: bigPurities.length ? Math.min(...bigPurities) : null,
     mapping: { map, unmappedHypLabels: unmapped },
     refSpeakerChars,
     confusion: tab,
@@ -596,6 +636,9 @@ export function evaluateRuns(refUtts: Utterance[], hyps: Utterance[][], opts: Ev
   const pick: Record<string, (r: RunEval) => number | null> = {
     speakerAccuracy: (r) => r.speakerAccuracy,
     macroSpeakerAccuracy: (r) => r.macroSpeakerAccuracy,
+    macroSpeakerAccuracyMin50: (r) => r.macroSpeakerAccuracyMin50,
+    mergedSpeakerAccuracy: (r) => r.mergedSpeakerAccuracy,
+    minLabelPurity: (r) => r.minLabelPurity,
     coverage: (r) => r.coverage,
     precision: (r) => r.precision,
     omittedSentenceShare: (r) => r.omissions.all.share,

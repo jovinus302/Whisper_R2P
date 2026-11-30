@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { formatTranscript, postprocessUtterances, renameSpeakers, stitchTranscript } from '../../src/transcript';
+import { findAnchor, formatTranscript, postprocessUtterances, renameSpeakers, stitchTranscript } from '../../src/transcript';
+import { anchorEnd } from '../../src/transcript/stitch';
 import type { SegmentPlan, SegmentTranscript, Transcript, Utterance } from '../../src/types';
 
 const item = (index: number, startSec: number, endSec: number, leadOverlapSec: number) => ({
@@ -197,5 +198,65 @@ describe('formatTranscript', () => {
       gaps: [],
     };
     expect(formatTranscript(t)).toBe('[00:00:00] 화자1: 안녕\n[01:02:05] 김철수: 반가워\n[00:01:01] 화자 없음');
+  });
+});
+
+describe('stitchTranscript: utterances straddling the cut without an anchor', () => {
+  const plan2: SegmentPlan = { ...plan3, items: plan3.items.slice(0, 2) };
+  const TAIL = '프로젝트 일정은 다음 주까지 정리하겠습니다';
+  const LATER = '다음 안건으로 넘어가겠습니다 예산 관련입니다';
+  // part 1 starts at global 357 (cut 360): local 2 = global 359, local 12 = global 369.
+
+  it('keeps a new utterance that starts before the cut but runs well past it, starting at the cut', () => {
+    const t = stitchTranscript(
+      [part(0, [U(300, '화자1', TAIL)]), part(1, [U(2, '화자2', '완전히 새로운 주제인 예산 편성 이야기입니다'), U(12, '화자1', LATER)])],
+      plan2,
+      720,
+    );
+    expect(t.utterances.map((u) => u.text)).toEqual([TAIL, '완전히 새로운 주제인 예산 편성 이야기입니다', LATER]);
+    expect(t.utterances[1].startSec).toBe(360);
+  });
+
+  it('drops a straddling utterance that only rewords the tail', () => {
+    const tail = '이번 분기 매출 목표는 백이십 퍼센트입니다 그리고 비용도 줄입니다';
+    const t = stitchTranscript(
+      [part(0, [U(340, '화자1', tail)]), part(1, [U(2, '화자1', '이번 분기 매출 목표가 백이십 퍼센트예요 그리고 비용도 줄여요'), U(12, '화자2', LATER)])],
+      plan2,
+      720,
+    );
+    expect(t.utterances.map((u) => u.text)).toEqual([tail, LATER]);
+  });
+
+  it('keeps only the remainder when the straddling utterance starts with the end of the tail', () => {
+    const tail = '프로젝트 일정은 다음 주까지 정리하겠습니다 그리고 예산도 확인합니다';
+    const t = stitchTranscript(
+      [part(0, [U(340, '화자1', tail)]), part(1, [U(2, '화자2', '정리하겠습니다 그리고 예산도 확인합니다 아울러 인력 계획도 공유드립니다'), U(12, '화자1', LATER)])],
+      plan2,
+      720,
+    );
+    expect(t.utterances.map((u) => u.text)).toEqual([tail, '아울러 인력 계획도 공유드립니다', LATER]);
+  });
+
+  it('still drops an utterance wholly inside the repeated part', () => {
+    const t = stitchTranscript(
+      [part(0, [U(300, '화자1', TAIL)]), part(1, [U(1, '화자2', '전혀 다른 말투로 다시 적힌 반복 구간입니다'), U(4, '화자1', LATER)])],
+      plan2,
+      720,
+    );
+    expect(t.utterances.map((u) => u.text)).toEqual([TAIL, LATER]);
+  });
+
+  it('backs the anchor off when the last words of the tail are garbled', () => {
+    const base = '출시 일정은 다음 달 초로 확정하고 마케팅 준비를 시작합니다';
+    const tail = `${base} 가나다라마바사아`;
+    const cand = `${base} 하타카파햐탸캬퍄 그리고 새로운 내용을 추가합니다`;
+    expect(anchorEnd(cand, tail)).toBe(-1);
+    expect(findAnchor(cand, tail)).toBeGreaterThan(0);
+    const t = stitchTranscript(
+      [part(0, [U(340, '화자1', tail)]), part(1, [U(2, '화자1', cand), U(20, '화자2', LATER)])],
+      plan2,
+      720,
+    );
+    expect(t.utterances.map((u) => u.text)).toEqual([`${tail} 그리고 새로운 내용을 추가합니다`, LATER]);
   });
 });

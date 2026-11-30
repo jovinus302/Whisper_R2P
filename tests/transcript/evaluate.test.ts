@@ -182,3 +182,47 @@ describe('evaluateRuns', () => {
     expect(p02.mappedAgreement).toBeLessThan(1);
   });
 });
+
+describe('merged accuracy, label purity and explicit boundaries', () => {
+  const ref = makeRef();
+
+  it('two labels for one reference speaker: merged accuracy 100%, one-to-one below 100%', () => {
+    // Ann is split over two labels by alternating utterances; the others keep one label each.
+    let k = 0;
+    const hyp = relabel(ref, (u) => (u.speaker === 'Ann' ? (k++ % 2 === 0 ? 'A1' : 'A2') : LBL[u.speaker!]));
+    const r = evaluateRun(ref, hyp);
+    expect(r.mergedSpeakerAccuracy).toBe(1);
+    expect(r.speakerAccuracy).toBeLessThan(1);
+    expect(Object.values(r.labelPurity).every((x) => x.purity === 1)).toBe(true);
+    expect(r.minLabelPurity).toBe(1);
+  });
+
+  it('one label covering two reference speakers has purity below 1', () => {
+    const hyp = relabel(ref, (u) => (u.speaker === 'Cy' ? LBL.Ben : LBL[u.speaker!]));
+    const r = evaluateRun(ref, hyp);
+    const p = r.labelPurity[LBL.Ben];
+    expect(p.purity).toBeLessThan(1);
+    expect(p.purity).toBeGreaterThan(0.4);
+    expect(r.mergedSpeakerAccuracy).toBeLessThan(1);
+    expect(r.minLabelPurity).toBeCloseTo(p.purity, 10);
+  });
+
+  it('macro accuracy over >=50-char speakers ignores a tiny speaker', () => {
+    const tiny: Utterance[] = [...ref, { startSec: 700, speaker: 'Zed', text: 'ok yes.' }];
+    const hyp = relabel(tiny, (u) => (u.speaker === 'Zed' ? 'x' : LBL[u.speaker!]));
+    const r = evaluateRun(tiny, hyp);
+    expect(r.macroSpeakerAccuracyMin50).toBe(1);
+  });
+
+  it('explicit boundaries override the multiples of the segment length', () => {
+    const hyp = relabel(ref, (u) => LBL[u.speaker!]);
+    const a = evaluateRun(ref, hyp, { segmentSeconds: 300 });
+    expect(a.boundary?.boundaries).toEqual([300]);
+    const b = evaluateRun(ref, hyp, { segmentSeconds: 300, boundaries: [200, 450] });
+    expect(b.boundary?.boundaries).toEqual([200, 450]);
+    expect(b.drift?.segments.map((x) => [x.fromSec, x.segment])).toEqual([[0, 0], [200, 1], [450, 2]]);
+    const c = evaluateRun(ref, hyp, { boundaries: [250] });
+    expect(c.boundary?.boundaries).toEqual([250]);
+    expect(c.drift?.segments.length).toBe(2);
+  });
+});

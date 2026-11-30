@@ -2,11 +2,13 @@
 // Node end-to-end runner for src/pipeline/transcribeRecording: m4a -> segments -> gateway -> transcript.
 // Usage:
 //   node scripts/e2e-transcribe.mjs <audio.m4a> <outDir> [--max-seconds 900] [--max-bytes 15000000] [--overlap 8]
-//        [--model m] [--glossary a,b] [--attendees x,y] [--allow-gaps] [--fail-segment N] [--restart]
+//        [--model m] [--glossary a,b] [--attendees x,y] [--allow-gaps] [--fail-segment N] [--restart] [--redo i,j]
 // Reads ANTHROPIC_BASE_URL / ANTHROPIC_API_KEY from the repo's .env (which wins over the ambient environment; the key is never printed).
 // Resumable: job state lives in <outDir>/job, so rerunning with the same settings only requests pending/failed segments.
 //   --fail-segment N  makes segment N fail in this run (to test resume); rerun without it.
 //   --restart         on a plan mismatch restart instead of aborting (default: abort).
+//   --redo i,j        marks the stored segments i,j as failed before running, so only those are requested again
+//                     (continuity for them is rebuilt from the stored earlier segments). Needs an existing job in <outDir>/job.
 // Writes <outDir>/transcript.json and <outDir>/transcript.md ([hh:mm:ss] speaker: text). Prints progress/statistics only, no transcript text.
 // No dependencies beyond the installed esbuild (the TS sources are bundled into a temp file and imported).
 import fs from 'node:fs';
@@ -123,7 +125,7 @@ const hms = (s) => {
 async function main() {
   const { pos, o } = parseArgs(process.argv.slice(2));
   if (pos.length !== 2) {
-    console.error('usage: node scripts/e2e-transcribe.mjs <audio.m4a> <outDir> [--max-seconds n] [--max-bytes n] [--overlap s] [--model m] [--glossary a,b] [--attendees x,y] [--allow-gaps] [--fail-segment N] [--restart]');
+    console.error('usage: node scripts/e2e-transcribe.mjs <audio.m4a> <outDir> [--max-seconds n] [--max-bytes n] [--overlap s] [--model m] [--glossary a,b] [--attendees x,y] [--allow-gaps] [--fail-segment N] [--restart] [--redo i,j]');
     process.exit(2);
   }
   const [audioPath, outDir] = pos.map((p) => path.resolve(p));
@@ -155,6 +157,24 @@ async function main() {
     },
   };
   const jobs = new mods.JobStore(fsJobIO(), path.join(outDir, 'job'));
+  if (o.redo) {
+    // Job files are named <fingerprint>.json; an outDir holds the job of one recording.
+    const jobsDir = path.join(outDir, 'job', 'jobs');
+    const files = fs.existsSync(jobsDir) ? fs.readdirSync(jobsDir).filter((f) => /^[0-9a-f]{64}\.json$/.test(f)) : [];
+    if (files.length !== 1) {
+      console.error(`--redo needs exactly one stored job in ${jobsDir} (found ${files.length})`);
+      process.exit(2);
+    }
+    const stored = await jobs.loadJob(files[0].replace(/\.json$/, ''));
+    if (!stored) {
+      console.error('could not load the stored job');
+      process.exit(2);
+    }
+    for (const i of String(o.redo).split(',').map((x) => Number(x.trim()))) {
+      await jobs.markFailed(stored, i, 'redo');
+      console.log(`segment ${i} marked for redo`);
+    }
+  }
   const stat = fs.statSync(audioPath);
   const source = { blob: new FileBlob(audioPath), name: path.basename(audioPath), lastModified: stat.mtimeMs };
 

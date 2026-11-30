@@ -91,6 +91,21 @@ export function anchorEnd(cand: string, tail: string, anchorChars = 10, minScore
   return best >= minScore ? bestEnd : -1;
 }
 
+/**
+ * Like `anchorEnd`, but tolerant of a garbled ending: the previous segment's last few words at the cut are often
+ * wrong, so when the full 10-char anchor does not match, the anchor is moved back by 8, 16 and 24 characters.
+ * Returns the end of the match (shifted forward by the amount backed off, capped at the candidate length), or -1.
+ */
+export function findAnchor(candText: string, tail: string): number {
+  const t = normalizeText(tail);
+  for (const back of [0, 8, 16, 24]) {
+    if (t.length - back < 8) break;
+    const e = anchorEnd(candText, t.slice(0, t.length - back));
+    if (e >= 0) return Math.min(normalizeText(candText).length, e + back);
+  }
+  return -1;
+}
+
 /** Text after the first `n` letters/digits of `text` (leading punctuation/space trimmed). */
 function textAfterNormalized(text: string, n: number): string {
   let count = 0;
@@ -102,6 +117,9 @@ function textAfterNormalized(text: string, n: number): string {
   }
   return text.slice(i).replace(/^[^\p{L}\p{N}"'“‘(\[]+/u, '').trim();
 }
+
+/** An utterance whose estimated end is at most this far past the cut counts as wholly inside the repeated part. */
+const WHOLLY_INSIDE_SLACK_SEC = 2;
 
 export interface StitchOptions {
   /** How many trailing characters of already-stitched text are compared with (default 300). */
@@ -123,7 +141,11 @@ function tailText(out: Utterance[], chars: number): string {
  * previous segment produced are searched (fuzzily) in the lead utterances of the next one.
  *  - Anchor found: the lead utterance is the same speech up to the cut; only what follows the anchor is appended
  *    (merged into the previous utterance when the speaker is the same). Everything after that point is new.
- *  - No anchor and the utterance starts before the cut: dropped (the previous segment is authoritative before the cut).
+ *    The anchor search backs off over a garbled tail (see `findAnchor`).
+ *  - No anchor and the utterance starts before the cut: dropped only when it lies wholly inside the repeated part
+ *    (its estimated end, the next utterance's start, is at most 2 s past the cut) or is a rewording of the tail
+ *    (trigram coverage >= 0.6). An utterance that runs past the cut is kept from the cut on: a repeated prefix is
+ *    removed, otherwise the whole text is kept with its start moved to the cut.
  *  - An early post-cut utterance that merely repeats the tail (timestamp drifted late) is dropped.
  * If the previous segment is missing, nothing is trimmed (no duplicate to remove) and a gap is recorded.
  */
@@ -153,17 +175,24 @@ export function stitchTranscript(parts: SegmentTranscript[], plan: SegmentPlan, 
     const upper = Math.min(durationSec, item.endSec);
     let dedupe = prevHadPart && item.leadOverlapSec > 0 && out.length > 0;
     let lastInPart = -Infinity;
-
-    for (const u of part.utterances) {
+    const starts: number[] = part.utterances.map((u) => {
       let start = offset + u.startSec;
       start = Math.min(Math.max(start, 0), Math.max(upper, 0));
       start = Math.max(start, lastInPart); // keep order inside the part when timestamps regress
       lastInPart = start;
+      return start;
+    });
+    // Estimated end of each utterance: the next one's start (the last one runs to the end of the segment).
+    const endEst = starts.map((_, i) => (i + 1 < starts.length ? starts[i + 1] : upper));
+
+    for (let i = 0; i < part.utterances.length; i++) {
+      const u = part.utterances[i];
+      const start = starts[i];
       const cand: Utterance = { startSec: start, speaker: u.speaker, text: u.text };
 
       if (dedupe && start < cut + item.leadOverlapSec + 2) {
         const tail = tailText(out, tailChars);
-        const e = anchorEnd(cand.text, tail);
+        const e = findAnchor(cand.text, tail);
         if (e >= 0) {
           dedupe = false; // from here on everything is new speech
           const rest = textAfterNormalized(cand.text, e);
@@ -176,7 +205,13 @@ export function stitchTranscript(parts: SegmentTranscript[], plan: SegmentPlan, 
           cand.text = rest;
           cand.startSec = Math.max(cut, cand.startSec);
         } else if (start < cut) {
-          continue; // time-based trim: the previous segment is authoritative before the cut
+          if (endEst[i] <= cut + WHOLLY_INSIDE_SLACK_SEC) continue; // wholly inside the repeated part
+          if (textCoverage(cand.text, tail) >= 0.6) continue; // same speech, different wording
+          const ov = prefixOverlap(cand.text, tail);
+          const rest = ov > 0 ? textAfterNormalized(cand.text, ov) : cand.text;
+          if (normalizeText(rest).length < 4) continue;
+          cand.text = rest;
+          cand.startSec = cut;
         } else {
           const ov = prefixOverlap(cand.text, tail);
           if (ov >= 8 && ov >= normalizeText(cand.text).length * 0.85) continue; // drifted timestamp, same speech

@@ -2,7 +2,9 @@
 // Evaluate plugin transcripts against a reference transcript (speaker attribution, completeness, boundary effects, stability).
 // Usage:
 //   node scripts/eval-transcript.mjs --ref <reference.txt> --hyp <a.md> [--hyp <b.md> ...] [--out report.json]
-//        [--segment-seconds 300] [--overlap 8] [--window 20] [--band 90] [--min-run 3] [--show-names]
+//        [--segment-seconds 300] [--job <job.json>] [--overlap 8] [--window 20] [--band 90] [--min-run 3] [--show-names]
+// --job takes the boundaries (and the drift segments) from the real plan of a stored job (plan.items[k].startSec, k >= 1)
+// instead of multiples of --segment-seconds.
 // Reference and hypotheses are parsed with the repo's tolerant transcript parser (`[mm:ss] speaker: text`, or `name / mm:ss` header
 // blocks followed by text lines). Reference speakers are printed as R1..Rn (descending size) unless --show-names is given.
 // Reads local files only; makes no network calls. Prints metrics, never transcript text.
@@ -45,7 +47,7 @@ function printRun(name, r) {
   const L = [];
   L.push(`== ${name} ==`);
   L.push(`chars: ref ${r.refChars}, hyp ${r.hypChars}, matched ${r.matchedChars}`);
-  L.push(`speaker accuracy ${pct(r.speakerAccuracy)} (per-speaker mean ${pct(r.macroSpeakerAccuracy)}) | coverage (recall) ${pct(r.coverage)} | precision ${pct(r.precision)}`);
+  L.push(`speaker accuracy ${pct(r.speakerAccuracy)} (per-speaker mean ${pct(r.macroSpeakerAccuracy)}, per-speaker mean over >=50-char speakers ${pct(r.macroSpeakerAccuracyMin50)}) | merged-label accuracy ${pct(r.mergedSpeakerAccuracy)} | coverage (recall) ${pct(r.coverage)} | precision ${pct(r.precision)}`);
   const m = r.mapping;
   L.push(`mapping: ${Object.entries(m.map).map(([k, v]) => `${k}->${v ?? '-'}`).join(', ')}${m.unmappedHypLabels.length ? ` | unmapped hyp labels: ${m.unmappedHypLabels.join(', ')}` : ''}`);
   L.push('confusion (share of each reference speaker\'s matched chars, by hyp label):');
@@ -56,6 +58,7 @@ function printRun(name, r) {
   }
   for (const s of r.splits) L.push(`  split: ${s.ref} spread over ${s.labels.map((l) => `${l.label} ${pct(l.share)}`).join(', ')}`);
   for (const s of r.merges) L.push(`  merge: label ${s.label} covers ${s.refs.map((l) => `${l.ref} ${pct(l.share)}`).join(', ')}`);
+  L.push(`label purity (label: matched chars, share of dominant reference speaker): ${Object.entries(r.labelPurity).sort((a, b) => b[1].chars - a[1].chars).map(([l, x]) => `${l}: ${x.chars}, ${pct(x.purity)} ${x.topRef}`).join(' | ')}; lowest among labels with >=100 chars ${pct(r.minLabelPurity)}`);
   const o = r.omissions;
   const c = (x) => `${x.omitted}/${x.total} (${pct(x.share)})`;
   L.push(`omitted (<${o.threshold * 100}% matched) sentences: all ${c(o.all)}, short ${c(o.short)}, long ${c(o.long)}; whole utterances ${c(o.utterances)}`);
@@ -77,12 +80,13 @@ function printRun(name, r) {
 async function main() {
   const o = parseArgs(process.argv.slice(2));
   if (!o.ref || o.hyp.length === 0) {
-    console.error('usage: node scripts/eval-transcript.mjs --ref <reference.txt> --hyp <a.md> [--hyp <b.md> ...] [--out report.json] [--segment-seconds 300] [--overlap 8] [--window 20] [--band 90] [--min-run 3] [--show-names]');
+    console.error('usage: node scripts/eval-transcript.mjs --ref <reference.txt> --hyp <a.md> [--hyp <b.md> ...] [--out report.json] [--segment-seconds 300] [--job job.json] [--overlap 8] [--window 20] [--band 90] [--min-run 3] [--show-names]');
     process.exit(2);
   }
   const mods = await loadModules();
   const opts = {
     segmentSeconds: o['segment-seconds'] ? Number(o['segment-seconds']) : undefined,
+    boundaries: o.job ? JSON.parse(fs.readFileSync(path.resolve(o.job), 'utf8')).plan.items.filter((it) => it.index >= 1).map((it) => it.startSec) : undefined,
     boundaryWindowSec: o.window ? Number(o.window) : undefined,
     bandSec: o.band ? Number(o.band) : undefined,
     minRun: o['min-run'] ? Number(o['min-run']) : undefined,
@@ -92,7 +96,7 @@ async function main() {
   const hyps = o.hyp.map((f) => readUtts(mods, path.resolve(f)));
   const res = mods.evaluateRuns(ref, hyps, opts);
   const names = o.hyp.map((f, k) => `run ${k + 1}`);
-  const lines = [`reference: ${ref.length} utterances; segment ${opts.segmentSeconds ?? '-'}s overlap ${o.overlap ?? '-'}s (the overlap is informational; boundaries are at multiples of the segment length)`];
+  const lines = [`reference: ${ref.length} utterances; segment ${opts.segmentSeconds ?? '-'}s${opts.boundaries ? ` (boundaries from job: ${opts.boundaries.map((b) => b.toFixed(1)).join(', ')})` : ''} overlap ${o.overlap ?? '-'}s (the overlap is informational; boundaries are at multiples of the segment length)`];
   res.runs.forEach((r, k) => lines.push('', printRun(names[k], r)));
   if (res.runs.length > 1) {
     lines.push('', '== stability across runs ==');
