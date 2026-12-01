@@ -111,8 +111,9 @@ export class RunCard {
     if (s.grew) notes.push('일부 구간을 더 잘게 나눠 처리하느라 구간 수가 늘었습니다. 남은 시간 예상이 늘어날 수 있습니다.');
     setText(r.note, notes.join(' '));
     r.note.toggleClass('r2p-hidden', notes.length === 0);
-    setText(r.banner, s.hiddenSecLast > 0 ? hiddenBanner(s.hiddenSecLast) : '');
-    r.banner.toggleClass('r2p-hidden', s.hiddenSecLast <= 0);
+    const showBanner = s.hiddenSecLast > 0 && !s.waitingBackground;
+    setText(r.banner, showBanner ? hiddenBanner(s.hiddenSecLast) : '');
+    r.banner.toggleClass('r2p-hidden', !showBanner);
     r.cancel.disabled = s.phase === 'cancelling';
   }
 

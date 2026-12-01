@@ -2,6 +2,7 @@ import type { ChatMessage, ChatPart, ChatRequest, ChatResult, EndpointConfig, Ht
 import { bytesToBase64 } from './base64';
 import { classifyHttpError, classifyThrown, GatewayError } from './errors';
 import { parseJsonLoose, validateAgainstSchema } from './schema';
+import type { VisibilitySource } from './visibility';
 
 export interface GatewayOptions {
   /** Injectable sleep (tests). */
@@ -14,6 +15,19 @@ export interface GatewayOptions {
   baseDelayMs?: number;
   /** Default request timeout when ChatRequest.timeoutMs is absent (default 300000). */
   defaultTimeoutMs?: number;
+  /**
+   * Page visibility. A network failure while the page was in the background (or any network failure that exhausted the
+   * normal attempts) is retried automatically once the page is visible again, up to `maxResumeRetries` times.
+   */
+  visibility?: VisibilitySource;
+  /** Polled while waiting for the page to come back; true ends the wait (the original error is thrown). */
+  isCancelled?: () => boolean;
+  /** Called with true while the client waits for the page to become visible, false afterwards. */
+  onBackgroundWait?: (waiting: boolean) => void;
+  /** Automatic retries after a background interruption per request (default 3). */
+  maxResumeRetries?: number;
+  /** Pause after the page is visible again, multiplied by the retry number (default 2000). */
+  resumeDelayMs?: number;
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -69,8 +83,10 @@ class Transport {
   private readonly baseDelayMs: number;
   readonly defaultTimeoutMs: number;
   readonly root: string;
+  private readonly opts: GatewayOptions;
 
   constructor(private readonly http: HttpClient, private readonly cfg: EndpointConfig, opts: GatewayOptions = {}) {
+    this.opts = opts;
     this.sleep = opts.sleep ?? defaultSleep;
     this.random = opts.random ?? Math.random;
     this.maxAttempts = Math.max(1, opts.maxAttempts ?? 3);
@@ -91,13 +107,27 @@ class Transport {
     let last: GatewayError | undefined;
     const attempts = this.maxAttempts;
     let timeouts = 0;
+    let resumes = 0;
+    const vis = this.opts.visibility;
+    const maxResumes = this.opts.maxResumeRetries ?? 3;
     for (let attempt = 1; attempt <= attempts; attempt++) {
+      const hiddenBefore = vis?.hiddenCount() ?? 0;
       try {
         return parse(await this.once(method, path, body, timeoutMs));
       } catch (e) {
         const err = classifyThrown(e);
         last = err;
         if (err.kind === 'timeout') timeouts++;
+        if (vis && resumes < maxResumes && (err.kind === 'network' || err.kind === 'timeout')) {
+          const hiddenDuring = !vis.isVisible() || vis.hiddenCount() !== hiddenBefore;
+          if (hiddenDuring || (err.kind === 'network' && attempt === attempts)) {
+            resumes++;
+            if (!(await this.waitForForeground(vis, resumes))) throw err;
+            if (err.kind === 'timeout') timeouts = Math.max(0, timeouts - 1);
+            attempt--; // an interrupted attempt does not use up the normal ones
+            continue;
+          }
+        }
         if (!err.retryable || attempt === attempts) throw err;
         if (err.kind === 'timeout' && maxTimeoutAttempts !== undefined && timeouts >= Math.max(1, maxTimeoutAttempts)) throw err;
         const exp = Math.min(this.baseDelayMs * 2 ** (attempt - 1), MAX_BACKOFF_MS);
@@ -107,6 +137,27 @@ class Transport {
       }
     }
     throw last ?? new GatewayError('network');
+  }
+
+  /** Waits (cancellably) until the page is visible, then pauses briefly. False when cancelled. */
+  private async waitForForeground(vis: VisibilitySource, resumeNo: number): Promise<boolean> {
+    const cancelled = (): boolean => this.opts.isCancelled?.() === true;
+    let announced = false;
+    try {
+      while (!vis.isVisible()) {
+        if (cancelled()) return false;
+        if (!announced) {
+          announced = true;
+          this.opts.onBackgroundWait?.(true);
+        }
+        await Promise.race([vis.waitVisible(), this.sleep(500)]);
+      }
+    } finally {
+      if (announced) this.opts.onBackgroundWait?.(false);
+    }
+    if (cancelled()) return false;
+    await this.sleep((this.opts.resumeDelayMs ?? 2000) * resumeNo);
+    return !cancelled();
   }
 
   private async once(method: 'GET' | 'POST', path: string, body: string | undefined, timeoutMs: number): Promise<HttpResponse> {

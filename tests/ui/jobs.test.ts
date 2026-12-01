@@ -61,6 +61,12 @@ describe('toUnfinished / describe', () => {
     expect(describeUnfinished({ ...j, hasSummary: true }, now)).toBe('회의.m4a · 노트 저장만 남음 · 2일 전');
   });
 
+  it('labels a job of an already processed recording as an update of an existing meeting', () => {
+    const now = 10 * 24 * 3600 * 1000;
+    const j = { fingerprint: 'f', fileName: '회의.m4a', done: 1, failed: 0, total: 4, hasSummary: false, updatedAt: now, reprocess: true };
+    expect(describeUnfinished(j, now)).toBe('회의.m4a · 기존 회의 다시 처리 중 · 4개 구간 중 1개 완료 · 방금');
+  });
+
   it('relativeTime boundaries', () => {
     expect(relativeTime(1000, 1000 + 59_000)).toBe('방금');
     expect(relativeTime(0, 60_000)).toBe('1분 전');

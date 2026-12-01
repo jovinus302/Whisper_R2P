@@ -1,6 +1,7 @@
 import { Platform, Plugin, TFile, type WorkspaceLeaf } from 'obsidian';
 import { listSpeakers, loadMeeting, type AppDeps } from './app';
 import { createLlmClient, listModels } from './gateway';
+import { documentVisibility } from './gateway/visibility';
 import { JobStore } from './jobs/store';
 import { obsidianHttpClient } from './platform/http';
 import { adapterJobIO } from './platform/jobio';
@@ -35,6 +36,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
   flows!: FlowStore;
   runner!: RunController;
   private headerActions: MeetingHeaderActions | null = null;
+  private readonly visibility = documentVisibility();
 
   async onload(): Promise<void> {
     await this.loadSettings();
@@ -105,14 +107,12 @@ export default class R2PPlugin extends Plugin implements ViewHost {
       // never block start-up
     }
     try {
-      const k = this.buildDeps();
       const week = 7 * 24 * 3600 * 1000;
       const now = Date.now();
       const notified = loadLocal<Record<string, number>>(this.app, LOCAL_KEYS.jobNotified, {}) ?? {};
       const open = (await listUnfinishedJobs(adapterJobIO(this.app.vault.adapter), this.pluginDir)).filter((j) => now - j.updatedAt < week);
       const fresh = [];
       for (const j of open) {
-        if ((await k.jobs.isProcessed(j.fingerprint).catch(() => null)) !== null) continue;
         if (now - (notified[j.fingerprint] ?? 0) < 24 * 3600 * 1000) continue;
         fresh.push(j);
       }
@@ -205,9 +205,14 @@ export default class R2PPlugin extends Plugin implements ViewHost {
   buildDeps(): AppDeps {
     const s = this.settings;
     const http = obsidianHttpClient();
-    const llm = createLlmClient(http, { baseUrl: s.llm.baseUrl, apiKey: s.llm.apiKey });
+    const gw = {
+      visibility: this.visibility,
+      isCancelled: () => this.runner?.isCancelling() === true,
+      onBackgroundWait: (w: boolean) => this.runner?.setBackgroundWait(w),
+    };
+    const llm = createLlmClient(http, { baseUrl: s.llm.baseUrl, apiKey: s.llm.apiKey }, gw);
     const same = s.llm.baseUrl === s.transcribe.baseUrl && s.llm.apiKey === s.transcribe.apiKey;
-    const transcribeLlm = same ? llm : createLlmClient(http, { baseUrl: s.transcribe.baseUrl, apiKey: s.transcribe.apiKey });
+    const transcribeLlm = same ? llm : createLlmClient(http, { baseUrl: s.transcribe.baseUrl, apiKey: s.transcribe.apiKey }, gw);
     const pluginDir = this.pluginDir;
     return {
       vault: obsidianVaultAdapter(this.app),

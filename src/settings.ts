@@ -490,8 +490,8 @@ export class R2PSettingTab extends PluginSettingTab {
     // ---- 화면 ----
     new Setting(containerEl).setName('화면').setHeading();
     new Setting(containerEl)
-      .setName('시작할 때 R2P 회의 열기')
-      .setDesc('이 기기에서 Obsidian을 열면 R2P 회의 화면을 먼저 보여줍니다. 다른 기기에는 영향을 주지 않습니다.')
+      .setName('시작할 때 R2P 회의 화면 열기')
+      .setDesc('이 기기에서 Obsidian을 열면 R2P 회의 화면을 먼저 보여줍니다. 모바일에서는 기본으로 켜져 있고, 다른 기기에는 영향을 주지 않습니다. 모바일 도구 막대에는 "회의 화면 열기" 명령을 추가해 쓸 수 있습니다.')
       .addToggle((t) =>
         t.setValue(loadViewPrefs(this.app).openOnStart).onChange((v) => {
           saveViewPrefs(this.app, { openOnStart: v });

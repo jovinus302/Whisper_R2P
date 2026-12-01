@@ -60,6 +60,8 @@ export class R2PView extends ItemView {
     contentEl.addClass('r2p-view');
     this.rootEl = contentEl.createDiv({ cls: 'r2p-app' });
     if (Platform.isMobile) this.rootEl.addClass('r2p-touch');
+    // Header action (also in the mobile "..." view menu): always a way back to the home screen.
+    this.addAction('home', 'R2P 홈으로', () => this.navigate(this.lastHome, 'push'));
     this.applyWidth(widthClass(contentEl.clientWidth || 800), false);
     this.observer = new ResizeObserver(() => {
       const w = this.contentEl.clientWidth;

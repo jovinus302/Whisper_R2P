@@ -17,6 +17,7 @@ const snap = (o: Partial<RunSnapshot>): RunSnapshot => ({
   remainingSec: 240,
   fraction: 0.3,
   hiddenSecLast: 0,
+  waitingBackground: false,
   resumed: false,
   targetPath: null,
   outcome: null,

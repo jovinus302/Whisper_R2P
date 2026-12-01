@@ -227,3 +227,17 @@ export function assignActionIds(
   let next = nextIndex;
   return items.map((it, i) => ({ ...it, id: ids[i] ?? `${prefix}-${next++}` }));
 }
+
+/**
+ * After `assignActionIds`: an item that kept the id of a ticked earlier item stays ticked (with its done date), so a
+ * reprocess never loses what the user checked. Items that are new or whose earlier twin disappeared are untouched.
+ */
+export function carryOverDone(items: ActionItem[], prior: ActionItem[]): ActionItem[] {
+  const ticked = new Map<string, ActionItem>();
+  for (const p of prior) if (p.done && !ticked.has(p.id)) ticked.set(p.id, p);
+  return items.map((it) => {
+    const p = ticked.get(it.id);
+    if (!p || it.done) return it;
+    return { ...it, done: true, doneDate: it.doneDate ?? p.doneDate };
+  });
+}

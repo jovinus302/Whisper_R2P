@@ -123,6 +123,7 @@ export class RunController {
   private targetPath: string | null = null;
   private lastNotePath: string | null = null;
   private cancelling = false;
+  private waitingBackground = false;
 
   // Time the app spent in the background.
   private hiddenAt: number | null = null;
@@ -204,6 +205,18 @@ export class RunController {
     this.emit();
   }
 
+  /** True once the user asked to stop (the gateway client polls it while waiting for the app to return). */
+  isCancelling(): boolean {
+    return this.cancelling;
+  }
+
+  /** The gateway client waits for the app to come back to the foreground before retrying. */
+  setBackgroundWait(waiting: boolean): void {
+    if (this.waitingBackground === waiting) return;
+    this.waitingBackground = waiting;
+    if (this.running) this.emit();
+  }
+
   /** Clears a finished snapshot after the user has seen the result. */
   dismiss(): void {
     if (this.running) return;
@@ -243,6 +256,7 @@ export class RunController {
     this.hiddenSecLast = 0;
     this.timerHiddenAtStart = 0;
     this.cancelling = false;
+    this.waitingBackground = false;
   }
 
   private async execute(): Promise<void> {
@@ -429,6 +443,7 @@ export class RunController {
       remainingSec: remaining,
       fraction: this.fraction,
       hiddenSecLast: this.hiddenSecLast,
+      waitingBackground: this.waitingBackground,
       resumed: this.resumed,
       targetPath: this.targetPath,
       outcome: null,

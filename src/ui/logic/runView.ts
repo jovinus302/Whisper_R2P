@@ -3,10 +3,13 @@ import type { RunOutcome, RunSnapshot } from './runTypes';
 
 export { gapNote, gapNotes } from './transcriptRows';
 
+export const BACKGROUND_WAIT_TEXT = '앱이 백그라운드로 가서 잠시 멈췄습니다. 돌아오면 이어서 처리합니다';
+
 /** One status line, e.g. '전사 중 · 구간 3/5'. */
 export function statusText(s: RunSnapshot): string {
   if (s.phase === 'cancelling') return '취소하는 중 — 진행 중인 단계가 끝나면 멈춥니다';
   if (s.phase === 'finished') return outcomeHeadline(s.outcome);
+  if (s.waitingBackground) return BACKGROUND_WAIT_TEXT;
   switch (s.step) {
     case 'split':
       return '녹음 파일 확인·분할 중';

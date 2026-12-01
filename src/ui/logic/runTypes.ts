@@ -44,6 +44,8 @@ export interface RunSnapshot {
   fraction: number;
   /** Length of the last period the app was in the background (>= 30 s), 0 when none. */
   hiddenSecLast: number;
+  /** A request was interrupted by the app going to the background and is retried automatically on return. */
+  waitingBackground: boolean;
   /** A job from an earlier attempt is being continued. */
   resumed: boolean;
   /** Meeting note being rewritten (a reprocess of an existing meeting), when known. */

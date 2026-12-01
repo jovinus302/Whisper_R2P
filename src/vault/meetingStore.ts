@@ -4,7 +4,7 @@
  * and byte preservation outside managed blocks.
  */
 import type { MeetingMeta, Transcript, VaultAdapter } from '../types';
-import { shouldLinkOwner, actionIdPrefix, assignActionIds, maxActionIndex } from './actions';
+import { shouldLinkOwner, actionIdPrefix, assignActionIds, carryOverDone, maxActionIndex } from './actions';
 import {
   BLOCK,
   appendEntryText,
@@ -279,7 +279,7 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
     // Re-derived actions keep the ids of the earlier run (same task) so the project note does not collect copies.
     const n = normalizeSummary(input.summary);
     const prior = [...(existingDoc.canonical?.summary?.actionItems ?? []), ...(input.priorActions ?? [])];
-    summary = { ...n, actionItems: assignActionIds(n.actionItems, prior, prefix, maxActionIndex(existingText, prefix) + 1) };
+    summary = { ...n, actionItems: carryOverDone(assignActionIds(n.actionItems, prior, prefix, maxActionIndex(existingText, prefix) + 1), prior) };
   } else summary = withFinalIds(input.summary, prefix, 1);
 
   let attendees = realNames(meta.attendees);

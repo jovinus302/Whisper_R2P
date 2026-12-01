@@ -404,7 +404,8 @@ export class HomeScreen implements Screen {
       const running = live && live.phase !== 'finished' && live.kind === 'recording' ? live.fileName : null;
       for (const j of all) {
         if (running !== null && j.fileName === running) continue;
-        if ((await store.isProcessed(j.fingerprint).catch(() => null)) === null) jobs.push(j);
+        const done = (await store.isProcessed(j.fingerprint).catch(() => null)) !== null;
+        jobs.push(done ? { ...j, reprocess: true } : j);
       }
     } catch {
       jobs = [];

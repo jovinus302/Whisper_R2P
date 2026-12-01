@@ -108,6 +108,60 @@ describe('writeMeetingNotes: reprocess in place', () => {
     expect((await readMeetingDoc(vault, MEETING_PATH)).history).toHaveLength(1);
   });
 
+  describe('ticked action items survive a reprocess', () => {
+    async function seededTicked(ticked: string[]) {
+      const { vault, first } = await seeded();
+      let text = vault.get(MEETING_PATH)!;
+      for (const t of ticked) text = text.replace(`- [ ] ${t}`, `- [x] ${t}`);
+      await vault.write(MEETING_PATH, text);
+      return { vault, first };
+    }
+    const reprocess = (vault: FakeVault, actionItems: ReturnType<typeof newAction>[]) =>
+      writeMeetingNotes(vault, ROOT, makeInput({ summary: makeSummary({ actionItems }), reprocessPath: MEETING_PATH, now: LATER }));
+
+    it('keeps the tick of an identical item and does not tick the unticked one', async () => {
+      const { vault } = await seededTicked(['견적서 발송']);
+      const r = await reprocess(vault, [
+        newAction({ task: '견적서 발송', owner: '홍길동' }),
+        newAction({ task: '일정표 갱신', owner: '김하늘' }),
+      ]);
+      expect(r.summary?.actionItems.map((a) => a.done)).toEqual([true, false]);
+      expect((await readMeetingDoc(vault, MEETING_PATH)).canonical?.summary?.actionItems.map((a) => a.done)).toEqual([true, false]);
+    });
+
+    it('keeps the tick of a reworded but same item (same id)', async () => {
+      const { vault, first } = await seededTicked(['일정표 갱신']);
+      const r = await reprocess(vault, [newAction({ task: '일정표 갱신하기', owner: '김하늘' })]);
+      const old = first.summary!.actionItems[1];
+      expect(r.summary?.actionItems[0].id).toBe(old.id);
+      expect(r.summary?.actionItems[0].done).toBe(true);
+    });
+
+    it('drops an item that disappeared, and a new item starts unticked', async () => {
+      const { vault } = await seededTicked(['견적서 발송']);
+      const r = await reprocess(vault, [newAction({ task: '완전히 새로운 안건 정리', owner: '이바다' })]);
+      expect(r.summary?.actionItems).toHaveLength(1);
+      expect(r.summary?.actionItems[0].done).toBe(false);
+      expect(r.summary?.actionItems[0].task).toBe('완전히 새로운 안건 정리');
+    });
+
+    it('also honours a tick held in priorActions (project note)', async () => {
+      const { vault, first } = await seeded();
+      const id = first.summary!.actionItems[0].id;
+      const r = await writeMeetingNotes(
+        vault,
+        ROOT,
+        makeInput({
+          summary: makeSummary({ actionItems: [newAction({ task: '견적서 발송', owner: '홍길동' })] }),
+          reprocessPath: MEETING_PATH,
+          priorActions: [{ ...task('견적서 발송', '홍길동', id), done: true, doneDate: '2026-12-01' }],
+          now: LATER,
+        }),
+      );
+      expect(r.summary?.actionItems[0]).toMatchObject({ id, done: true, doneDate: '2026-12-01' });
+    });
+  });
+
   it('uses priorActions held elsewhere to reuse ids', async () => {
     const { vault } = await seeded();
     const r = await writeMeetingNotes(
