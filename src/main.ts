@@ -6,6 +6,7 @@ import { documentVisibility } from './gateway/visibility';
 import { JobStore } from './jobs/store';
 import { obsidianHttpClient } from './platform/http';
 import { AudioCache } from './jobs/audioCache';
+import { clonePlain } from './platform/clone';
 import { adapterAudioIO, adapterJobIO } from './platform/jobio';
 import { getSecretStore, loadApiKeys, storeApiKeys } from './platform/secret';
 import { obsidianVaultAdapter } from './platform/vault';
@@ -32,7 +33,7 @@ import { R2PView } from './ui/view/R2PView';
 import type { ViewHost } from './ui/view/types';
 
 export default class R2PPlugin extends Plugin implements ViewHost {
-  settings: R2PSettings = structuredClone(DEFAULT_SETTINGS);
+  settings: R2PSettings = clonePlain(DEFAULT_SETTINGS);
   actions!: R2PActions;
   index!: MeetingIndex;
   flows!: FlowStore;
@@ -290,7 +291,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
     const saved = migrateSettings(raw);
     const migrated = saved !== null && (raw as { settingsVersion?: unknown } | null)?.settingsVersion !== saved.settingsVersion;
     const merged: R2PSettings = {
-      ...structuredClone(DEFAULT_SETTINGS),
+      ...clonePlain(DEFAULT_SETTINGS),
       ...saved,
       transcribe: { ...DEFAULT_SETTINGS.transcribe, ...saved?.transcribe },
       llm: { ...DEFAULT_SETTINGS.llm, ...saved?.llm },
