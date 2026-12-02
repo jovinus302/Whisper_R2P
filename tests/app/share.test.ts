@@ -240,6 +240,14 @@ describe('assignSpeakers', () => {
     expect(await copyForGpt(s.deps, s.meetingPath, { kind: 'transcript' })).toContain('박구름: 알파 일정부터');
   });
 
+  it('keeps multi-line blocks when renaming', async () => {
+    const s = await seedLabeled();
+    const tp = 'R2P/Transcripts/2026/11/2026-11-30 1400 라벨회의 (transcript).md';
+    await s.vault.write(tp, (s.vault.get(tp) ?? '').replace('알파 일정부터 확인하겠습니다 오늘은.', '알파 일정부터\n확인하겠습니다 오늘은.'));
+    await assignSpeakers(s.deps, s.meetingPath, { '화자 2': '이바다' });
+    expect(s.vault.get(tp)).toContain('알파 일정부터\n확인하겠습니다 오늘은.');
+  });
+
   it('is a no-op for empty input and rejects unknown labels', async () => {
     const s = await seedLabeled();
     s.vault.writes.length = 0;

@@ -25,7 +25,7 @@ const SEARCH_DEBOUNCE_MS = 150;
 
 export interface TranscriptTabHooks {
   /** A speaker name/avatar was pressed (named or unnamed label; not the unknown speaker). */
-  onSpeaker(evt: MouseEvent, label: string): void;
+  onSpeaker(evt: MouseEvent, label: string, row?: UtteranceRow): void;
   /** Distinguishing avatar text per speaker name (see avatarLabels); falls back to the plain initial. */
   avatars?: Map<string, string>;
   /** Audio seams: no behaviour yet. */
@@ -273,7 +273,7 @@ export class TranscriptTab {
     }
     const act = target?.closest<HTMLElement>('[data-act]')?.dataset.act;
     if (act === 'speaker' && it.row.speaker) {
-      this.hooks.onSpeaker(e, it.row.speaker);
+      this.hooks.onSpeaker(e, it.row.speaker, it.row);
     } else if (act === 'time') {
       this.hooks.onTimestampActivate?.(it.row);
     } else if (window.getSelection()?.isCollapsed ?? true) {

@@ -5,7 +5,7 @@ import type { WidthClass } from '../logic/layout';
 import { formatMeetingDate, formatMinutes } from '../logic/meetingRows';
 import { TAB_LABELS, tabStates, type MeetingTab, type Route } from '../logic/route';
 import { avatarLabels } from '../logic/avatar';
-import { UNKNOWN_SPEAKER, speakerColorMap } from '../logic/transcriptRows';
+import { UNKNOWN_SPEAKER, speakerColorMap, type UtteranceRow } from '../logic/transcriptRows';
 import { renderError } from '../util';
 import { emptyState, iconButton, pill, textButton } from './dom';
 import { MeetingList } from './HomeScreen';
@@ -345,7 +345,7 @@ export class MeetingScreen implements Screen {
       await this.summary.render(pane);
     } else if (tab === 'transcript') {
       this.transcript = new TranscriptTab(this.ctx, d, {
-        onSpeaker: (evt, label) => this.openSpeaker(evt, label),
+        onSpeaker: (evt, label, row) => this.openSpeaker(evt, label, row),
         avatars: this.avatars,
       });
       this.transcript.render(pane, { renderAll: (this.scrollPos.get('transcript') ?? 0) > 0 && keep !== null, query: keep?.query });
@@ -395,12 +395,13 @@ export class MeetingScreen implements Screen {
     this.suppressUntil = Date.now() + 2500;
   }
 
-  private openSpeaker(evt: MouseEvent, label: string): void {
+  private openSpeaker(evt: MouseEvent, label: string, row?: UtteranceRow): void {
     const d = this.detail;
-    if (!d) return;
+    if (!d || this.editing > 0) return;
     openSpeakerMenu(this.ctx, evt, {
       meetingPath: this.route.path,
       label,
+      row: row ? { index: row.index, startSec: row.startSec } : undefined,
       detail: d,
       onStart: () => {
         this.editing++;

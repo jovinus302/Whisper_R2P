@@ -151,3 +151,38 @@ describe('renderTranscriptLines', () => {
     expect(renderTranscriptLines({ ...transcript, utterances: [], gaps: [] })).toBe('');
   });
 });
+
+describe('renderTranscriptNote keepTurns', () => {
+  it('keeps one block per utterance and inner line breaks', () => {
+    const t: Transcript = {
+      ...transcript,
+      gaps: [],
+      utterances: [
+        { startSec: 5, speaker: '화자1', text: '가\n나' },
+        { startSec: 12, speaker: '화자1', text: '다' },
+      ],
+    };
+    const out = renderTranscriptNote({ ...input, transcript: t, keepTurns: true });
+    expect(out).toContain('**[00:00:05] 화자1**\n가\n나\n\n**[00:00:12] 화자1**\n다\n');
+  });
+
+  it('round-trips parsed notes, including escaped structural lines and empty utterances', () => {
+    const t: Transcript = {
+      ...transcript,
+      gaps: [],
+      utterances: [
+        { startSec: 5, speaker: '화자1', text: '**[00:00:09] 가짜**\n본문' },
+        { startSec: 6, speaker: '화자2', text: '' },
+        { startSec: 7, speaker: null, text: '미상' },
+      ],
+    };
+    const back = parseTranscriptNote(renderTranscriptNote({ ...input, transcript: t, keepTurns: true }));
+    expect(back.utterances).toEqual(t.utterances);
+  });
+
+  it('re-rendering a parsed note without changes is byte-identical', () => {
+    const base = renderTranscriptNote(input);
+    const again = renderTranscriptNote({ ...input, transcript: parseTranscriptNote(base), keepTurns: true });
+    expect(again).toBe(base);
+  });
+});

@@ -644,3 +644,9 @@ span.r2p-spk-chip { cursor: default; }
 .r2p-run-outage { flex-direction: column; align-items: flex-start; }
 .r2p-run-outage-line { font-weight: var(--font-semibold); }
 .r2p-app.r2p-touch .r2p-run-retrynow { min-height: 44px; }
+
+.r2p-choice { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+.r2p-choice-btn { display: flex; flex-direction: column; align-items: flex-start; min-height: 48px; height: auto; padding: 8px 12px; text-align: left; white-space: normal; }
+.r2p-choice-title { font-weight: 600; }
+.r2p-choice-detail { font-size: var(--font-ui-small); color: var(--text-muted); }
+.mod-cta .r2p-choice-detail { color: inherit; opacity: .85; }

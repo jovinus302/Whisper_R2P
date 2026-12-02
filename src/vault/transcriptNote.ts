@@ -11,6 +11,11 @@ export interface TranscriptNoteInput {
   date: IsoDate;
   transcript: Transcript;
   fingerprint: string | null;
+  /**
+   * Re-render of a parsed note: one block per utterance, inner line breaks kept, empty utterances kept,
+   * so parse(render(t)) has the same utterance count/order as t.
+   */
+  keepTurns?: boolean;
 }
 
 const HEADER_RE = /^\*\*\[(\d{2,3}:\d{2}:\d{2})\](?: (.+?))?\*\*$/;
@@ -60,7 +65,20 @@ export function renderTranscriptNote(input: TranscriptNoteInput): string {
     while (gi < gaps.length && gaps[gi].startSec <= before) parts.push(gapLine(gaps[gi++]));
   };
 
-  const utts = t.utterances.filter((u) => oneLine(u.text) !== '');
+  const headerOf = (u: Utterance): string =>
+    `**[${formatHms(u.startSec)}]${u.speaker !== null && u.speaker !== '' ? ` ${u.speaker}` : ''}**`;
+  const utts = input.keepTurns ? [] : t.utterances.filter((u) => oneLine(u.text) !== '');
+  if (input.keepTurns) {
+    for (const u of t.utterances) {
+      const lines = u.text
+        .split(/\r?\n/)
+        .map(oneLine)
+        .filter((l) => l !== '')
+        .map(escapeTextLine);
+      flushGaps(u.startSec);
+      parts.push(lines.length > 0 ? `${headerOf(u)}\n${lines.join('\n')}` : headerOf(u));
+    }
+  }
   let i = 0;
   while (i < utts.length) {
     const first = utts[i];
@@ -71,7 +89,7 @@ export function renderTranscriptNote(input: TranscriptNoteInput): string {
       j++;
     }
     flushGaps(first.startSec);
-    parts.push(`**[${formatHms(first.startSec)}]${first.speaker !== null && first.speaker !== '' ? ` ${first.speaker}` : ''}**\n${lines.join('\n')}`);
+    parts.push(`${headerOf(first)}\n${lines.join('\n')}`);
     i = j;
   }
   while (gi < gaps.length) parts.push(gapLine(gaps[gi++]));

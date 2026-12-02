@@ -103,3 +103,59 @@ export function promptText(
 ): Promise<string | null> {
   return new Promise((resolve) => new PromptModal(app, o, resolve).open());
 }
+
+export interface ChoiceOption<T> {
+  value: T;
+  title: string;
+  detail: string;
+  cta?: boolean;
+}
+
+class ChoiceModal<T> extends Modal {
+  private settled = false;
+
+  constructor(
+    app: App,
+    private readonly o: { title: string; body: string; options: ChoiceOption<T>[]; cancel: string },
+    private readonly done: (v: T | null) => void,
+  ) {
+    super(app);
+  }
+
+  onOpen(): void {
+    this.modalEl.addClass('r2p-modal');
+    this.titleEl.setText(this.o.title);
+    this.contentEl.createDiv({ cls: 'r2p-confirm-body', text: this.o.body });
+    const list = this.contentEl.createDiv({ cls: 'r2p-choice' });
+    for (const opt of this.o.options) {
+      const b = list.createEl('button', { cls: `r2p-choice-btn${opt.cta ? ' mod-cta' : ''}` });
+      b.createSpan({ cls: 'r2p-choice-title', text: opt.title });
+      b.createSpan({ cls: 'r2p-choice-detail', text: opt.detail });
+      b.addEventListener('click', () => this.finish(opt.value));
+    }
+    const bar = this.contentEl.createDiv({ cls: 'r2p-buttons r2p-footer' });
+    bar.createEl('button', { text: this.o.cancel }).addEventListener('click', () => this.finish(null));
+  }
+
+  private finish(v: T | null): void {
+    if (this.settled) return;
+    this.settled = true;
+    this.done(v);
+    this.close();
+  }
+
+  onClose(): void {
+    if (!this.settled) {
+      this.settled = true;
+      this.done(null);
+    }
+    this.contentEl.empty();
+  }
+}
+
+export function chooseOption<T>(
+  app: App,
+  o: { title: string; body: string; options: ChoiceOption<T>[]; cancel: string },
+): Promise<T | null> {
+  return new Promise((resolve) => new ChoiceModal<T>(app, o, resolve).open());
+}
