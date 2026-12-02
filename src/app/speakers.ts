@@ -7,6 +7,7 @@ import {
   ensurePeopleStubs,
   noteNameFromPath,
   normalizeRoot,
+  renameMeetingAttendees,
   renderTranscriptNote,
 } from '../vault';
 import { notesConfig, type AppDeps } from './deps';
@@ -116,6 +117,13 @@ export async function assignSpeakers(
   } catch (e) {
     if (!(e instanceof NotesError)) throw e;
     warnings.push(`요약/프로젝트 노트의 화자 이름을 갱신하지 못했습니다: ${e.message}`);
+  }
+  try {
+    const r = await renameMeetingAttendees(deps.vault, meetingPath, map);
+    for (const w of r.written) if (!written.includes(w)) written.push(w);
+  } catch (e) {
+    if (!(e instanceof NotesError)) throw e;
+    warnings.push(`참석자 목록의 화자 이름을 갱신하지 못했습니다: ${e.message}`);
   }
   return { renamed: map, written, peopleCreated: stubs.created, warnings };
 }

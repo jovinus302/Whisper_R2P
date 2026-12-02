@@ -65,6 +65,7 @@ import { normalizeSummary, parseCanonicalBody, renderCanonicalBody } from './sum
 import { parseTranscriptNote, renderTranscriptNote, sameTranscript } from './transcriptNote';
 import { compactDate, localDate, localDateTime } from './time';
 import { parseFrontmatter, patchFrontmatter } from './yaml';
+import { unwikilink } from './paths';
 import type { YamlValue } from './yaml';
 
 const ANALYSES_PLACEMENT: MissingBlockPlacement = { kind: 'before-heading', heading: '정리 이력', ownHeading: '추가 분석' };
@@ -558,6 +559,44 @@ export async function setMeetingProject(
     [['project', value]],
     project === UNSORTED_PROJECT ? [] : ['suggested_project'],
   );
+  if (next === text) return { written: [] };
+  await commitMeetingNote(vault, meetingPath, next, text);
+  return { written: [meetingPath] };
+}
+
+/**
+ * Follows a whole-meeting speaker rename in the `attendees` frontmatter: an entry equal to an old label becomes the
+ * new name (a `[[wikilink]]` stays a wikilink; a plain unnamed label such as `화자 1` becomes a wikilink like any real
+ * name, other plain entries stay plain). Order is kept, a name already present is not duplicated, entries that are
+ * not renamed and `attendees_inferred` are untouched. Labels not in the list are not added. Names must be normalised.
+ */
+export async function renameMeetingAttendees(
+  vault: VaultAdapter,
+  meetingPath: string,
+  map: Record<string, string>,
+): Promise<{ written: string[] }> {
+  const text = await readText(vault, meetingPath);
+  parseMeetingNote(meetingPath, text); // validates type and markers
+  const raw = parseFrontmatter(text).data['attendees'];
+  const entries = Array.isArray(raw) ? raw.map((x) => String(x)) : typeof raw === 'string' && raw !== '' ? [raw] : [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  let changed = false;
+  for (const entry of entries) {
+    const name = unwikilink(entry);
+    const to = Object.prototype.hasOwnProperty.call(map, name) ? map[name] : undefined;
+    const value = to === undefined ? entry : /^\s*['"]?\[\[/.test(entry) || SPEAKER_LABEL_RE.test(name) ? `[[${to}]]` : to;
+    const key = unwikilink(value);
+    if (seen.has(key)) {
+      changed = true;
+      continue;
+    }
+    seen.add(key);
+    if (to !== undefined) changed = true;
+    out.push(value);
+  }
+  if (!changed) return { written: [] };
+  const next = patchFrontmatter(text, [['attendees', out]]);
   if (next === text) return { written: [] };
   await commitMeetingNote(vault, meetingPath, next, text);
   return { written: [meetingPath] };

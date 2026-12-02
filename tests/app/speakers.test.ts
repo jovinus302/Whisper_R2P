@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { patchFrontmatter, renameMeetingAttendees } from '../../src/vault';
+import { assignSpeakers } from '../../src/app';
 import {
   loadMeeting,
   normalizeSpeakerName,
@@ -132,5 +134,104 @@ describe('reassignSpeaker', () => {
     expect(s.vault.get(TP)).toBe(afterFirst);
     await reassignSpeaker(s.deps, s.meetingPath, at(s, 2, '김하늘', 'one', '박구름'));
     await expect(undoSpeakerReassign(s.deps, s.meetingPath, again.undo!)).rejects.toThrow('되돌릴 수 없습니다');
+  });
+});
+
+describe('attendees follow a whole-meeting rename', () => {
+  const fmLine = (s: Seed, key: string) => new RegExp(`^${key}:.*(?:\n[ \t]+-.*|\n- .*)*`, 'm').exec(s.vault.get(s.meetingPath)!)?.[0] ?? '';
+  async function withAttendees(list: string[], inferred = false) {
+    const s = await seed();
+    s.vault.files.set(
+      s.meetingPath,
+      patchFrontmatter(s.vault.get(s.meetingPath)!, [
+        ['attendees', list],
+        ['attendees_inferred', inferred],
+      ]),
+    );
+    return s;
+  }
+  const attendeesOf = async (s: Seed) => (await loadMeeting(s.deps, s.meetingPath)).doc.frontmatter.attendees;
+
+  it('swaps keep order and do not add labels that are not attendees', async () => {
+    const s = await withAttendees(['[[이바다]]', '[[화자 2]]', '[[최노을]]'], true);
+    await assignSpeakers(s.deps, s.meetingPath, { '화자 1': '박구름', '화자 2': '화자 1' });
+    expect(await attendeesOf(s)).toEqual(['이바다', '화자 1', '최노을']);
+  });
+
+  it('renames an attendee entry, preserving wikilink format and marker', async () => {
+    const s = await withAttendees(['[[화자 1]]', '[[이바다]]'], true);
+    const r = await assignSpeakers(s.deps, s.meetingPath, { '화자 1': '김하늘' });
+    expect(await attendeesOf(s)).toEqual(['김하늘', '이바다']);
+    expect(fmLine(s, 'attendees')).toContain('[[김하늘]]');
+    expect(s.vault.get(s.meetingPath)).toContain('attendees_inferred: true');
+    expect(r.written).toContain(s.meetingPath);
+  });
+
+  it('keeps plain real-name entries plain and untouched', async () => {
+    const t = await withAttendees(['화자 1', '이바다']);
+    await assignSpeakers(t.deps, t.meetingPath, { '화자 1': '김하늘' });
+    expect(await attendeesOf(t)).toEqual(['김하늘', '이바다']);
+    expect(fmLine(t, 'attendees')).toContain('[[김하늘]]'); // a label becomes a real name, written as new notes do
+    expect(fmLine(t, 'attendees')).not.toContain('[[이바다]]');
+    const u = await withAttendees(['Lee A', '이바다']);
+    const before = u.vault.get(u.meetingPath);
+    await assignSpeakers(u.deps, u.meetingPath, { '화자 1': 'Lee A' });
+    expect(u.vault.get(u.meetingPath)).toBe(before);
+  });
+
+  it('de-duplicates when the new name is already an attendee (merge)', async () => {
+    const s = await withAttendees(['[[화자 1]]', '[[이바다]]', '[[김하늘]]']);
+    await assignSpeakers(s.deps, s.meetingPath, { '화자 1': '김하늘' });
+    expect(await attendeesOf(s)).toEqual(['김하늘', '이바다']);
+    const s2 = await withAttendees(['[[이바다]]', '[[김하늘]]', '[[화자 1]]']);
+    await assignSpeakers(s2.deps, s2.meetingPath, { '화자 1': '김하늘' });
+    expect(await attendeesOf(s2)).toEqual(['이바다', '김하늘']);
+  });
+
+  it('does not add a named speaker that is not an attendee', async () => {
+    const s = await withAttendees(['[[이바다]]']);
+    await assignSpeakers(s.deps, s.meetingPath, { '화자 1': '김하늘' });
+    expect(await attendeesOf(s)).toEqual(['이바다']);
+  });
+
+  it('leaves attendees alone for partial scopes', async () => {
+    const s = await withAttendees(['[[화자 1]]', '[[이바다]]']);
+    const before = s.vault.get(s.meetingPath);
+    await reassignSpeaker(s.deps, s.meetingPath, at(s, 2, '화자 1', 'one', '김하늘'));
+    await reassignSpeaker(s.deps, s.meetingPath, at(s, 4, '화자 1', 'fromHere', '박구름'));
+    expect(s.vault.get(s.meetingPath)).toBe(before);
+  });
+
+  it('updates attendees for scope all and for a promoted partial change', async () => {
+    const s = await withAttendees(['[[화자 1]]', '[[이바다]]']);
+    await reassignSpeaker(s.deps, s.meetingPath, at(s, 2, '화자 1', 'all', '김하늘'));
+    expect(await attendeesOf(s)).toEqual(['김하늘', '이바다']);
+    const p = await withAttendees(['[[화자 1]]', '[[이바다]]']);
+    const r = await reassignSpeaker(p.deps, p.meetingPath, at(p, 0, '화자 1', 'fromHere', '김하늘'));
+    expect(r.scope).toBe('all');
+    expect(await attendeesOf(p)).toEqual(['김하늘', '이바다']);
+  });
+
+  it('is idempotent and preserves the rest of the note', async () => {
+    const s = await withAttendees(['[[화자 1]]', '[[이바다]]']);
+    await assignSpeakers(s.deps, s.meetingPath, { '화자 1': '김하늘' });
+    const once = s.vault.get(s.meetingPath)!;
+    const res = await renameMeetingAttendees(s.vault, s.meetingPath, { '화자 1': '김하늘' });
+    expect(res.written).toEqual([]);
+    expect(s.vault.get(s.meetingPath)).toBe(once);
+    expect(once).toContain('type: meeting');
+    expect(once).toContain('## 메모');
+  });
+
+  it('reports a failure as a warning, not a failed rename', async () => {
+    const s = await withAttendees(['[[화자 1]]']);
+    const orig = s.vault.write.bind(s.vault);
+    s.vault.write = async (p: string, c: string) => {
+      if (p === s.meetingPath && c.includes('[[김하늘]]') && c.includes('attendees')) throw new Error('disk full');
+      return orig(p, c);
+    };
+    const r = await assignSpeakers(s.deps, s.meetingPath, { '화자 1': '김하늘' });
+    expect(await speakersOf(s)).toContain('김하늘');
+    expect(r.warnings.join(' ')).toContain('참석자');
   });
 });
