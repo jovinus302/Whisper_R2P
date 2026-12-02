@@ -32,6 +32,8 @@ export interface GatewayOptions {
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const MAX_BACKOFF_MS = 15000;
+/** Request bodies at least this long (about 1 MiB) get a status probe after a connection failure. */
+const PROBE_BODY_CHARS = 1024 * 1024;
 
 /** Base URL without trailing slashes and without a trailing /v1, so "/v1/..." can always be appended. */
 export function normalizeBaseUrl(baseUrl: string): string {
@@ -160,6 +162,32 @@ class Transport {
     return !cancelled();
   }
 
+  /**
+   * A gateway that rejects a request early (503 auth_unavailable, 401...) closes the connection while a large body is
+   * still being sent, which the platform reports as a broken pipe: no response, so it looks like a network failure.
+   * A cheap GET shows what the gateway really says; its HTTP error replaces the misleading network error.
+   */
+  private async explainNetworkFailure(original: GatewayError): Promise<void> {
+    let probe: HttpResponse;
+    try {
+      probe = await this.http({
+        url: `${this.root}/v1/models`,
+        method: 'GET',
+        headers: { Authorization: `Bearer ${this.cfg.apiKey}` },
+        timeoutMs: 10000,
+      });
+    } catch {
+      return; // the gateway is really unreachable
+    }
+    if (probe.status >= 200 && probe.status < 300) return;
+    const real = classifyHttpError(probe.status, probe.text ?? '', this.cfg.apiKey, probe.headers?.['retry-after']);
+    throw new GatewayError(real.kind, {
+      ...(real.status !== undefined ? { status: real.status } : {}),
+      detail: `${real.detail ?? ''} (upload cut: ${original.detail ?? 'no response'})`.trim(),
+      ...(real.retryAfterMs !== undefined ? { retryAfterMs: real.retryAfterMs } : {}),
+    });
+  }
+
   private async once(method: 'GET' | 'POST', path: string, body: string | undefined, timeoutMs: number): Promise<HttpResponse> {
     let res: HttpResponse;
     try {
@@ -175,7 +203,9 @@ class Transport {
         timeoutMs: Number.isFinite(timeoutMs) ? Math.max(1, Math.round(timeoutMs)) : timeoutMs,
       });
     } catch (e) {
-      throw classifyThrown(e);
+      const err = classifyThrown(e);
+      if (err.kind === 'network' && method === 'POST' && body !== undefined && body.length >= PROBE_BODY_CHARS) await this.explainNetworkFailure(err);
+      throw err;
     }
     if (res.status >= 200 && res.status < 300) return res;
     throw classifyHttpError(res.status, res.text ?? '', this.cfg.apiKey, res.headers?.['retry-after']);

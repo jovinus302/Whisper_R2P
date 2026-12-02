@@ -111,7 +111,8 @@ export function classifyThrown(e: unknown): GatewayError {
   }
   // A bug in our own code (bad argument, out-of-range value) is not a connectivity problem: let it surface as it is.
   if ((e instanceof TypeError || e instanceof RangeError) && !FETCH_FAILURE.test(msg)) throw e;
-  return new GatewayError('network');
+  // The wrapped message (host + cause such as "Broken pipe") names the failure; it never holds headers or bodies.
+  return new GatewayError('network', { detail: msg.replace(/\s+/g, ' ').trim() });
 }
 
 /** Messages of the TypeErrors that fetch implementations raise for connection failures. */

@@ -123,3 +123,12 @@ export function friendlySegmentError(raw: string): FriendlyError {
   const row = m ? GATEWAY_ROWS[m[1] as GatewayErrorKind] : undefined;
   return { ...(row ?? GENERIC_ROW), detail: raw };
 }
+
+/** Next-step text of a partly failed transcription: a gateway-side error is not a network problem. */
+export function partialNext(error: string): string {
+  if (/Gateway (server|rate_limited)|HTTP 5\d\d|HTTP 429/.test(error)) {
+    return '서버(게이트웨이)가 일시적으로 요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요. 끝난 구간은 다시 하지 않습니다.';
+  }
+  if (/Gateway auth|HTTP 40[13]/.test(error)) return 'API 키 또는 권한을 확인해 주세요. 끝난 구간은 다시 하지 않습니다.';
+  return '네트워크를 확인하고 다시 시도해 주세요. 끝난 구간은 다시 하지 않습니다.';
+}

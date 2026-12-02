@@ -1,6 +1,7 @@
 import { Platform } from 'obsidian';
 import { UNSORTED_PROJECT } from '../../vault';
 import { confirmModal } from '../ConfirmModal';
+import { partialNext } from '../logic/errors';
 import { PASTED_STEPS, STEPS, formatClock, formatDuration } from '../logic/progress';
 import type { MeetingTab } from '../logic/route';
 import type { RunOutcome, RunSnapshot } from '../logic/runTypes';
@@ -159,7 +160,7 @@ export class RunCard {
         textButton(bar, '닫기', dismiss);
         break;
       case 'partial':
-        renderError(body, o.failed[0]?.error ? { message: '일부 구간을 전사하지 못했습니다.', next: '네트워크를 확인하고 다시 시도해 주세요. 끝난 구간은 다시 하지 않습니다.', action: 'retry', detail: o.failed[0].error } : new Error('전사 실패'), {
+        renderError(body, o.failed[0]?.error ? { message: '일부 구간을 전사하지 못했습니다.', next: partialNext(o.failed[0].error), action: 'retry', detail: o.failed[0].error } : new Error('전사 실패'), {
           retry: () => runner.rerun(),
         });
         textButton(bar, '다시 시도', () => runner.rerun(), { cta: true });
