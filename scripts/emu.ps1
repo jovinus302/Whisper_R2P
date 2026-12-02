@@ -3,15 +3,18 @@
 #   .\scripts\emu.ps1 start     boot the emulator (proxy + corporate CA), wait until ready
 #   .\scripts\emu.ps1 deploy    build the plugin and copy it into the vault on the emulator
 #   .\scripts\emu.ps1 vault     copy the notes of the PC vault (r2pvault) onto the emulator
+#   .\scripts\emu.ps1 config    write the gateway address and key from .env into the plugin settings on the emulator
+#   .\scripts\emu.ps1 push -File <path>   copy a file (e.g. a recording) to /sdcard/Download on the emulator
 #   .\scripts\emu.ps1 open      (re)start Obsidian on the emulator
 #   .\scripts\emu.ps1 stop      shut the emulator down
 #
 # Files go in through `adb exec-in` (a stdin stream) because `adb push` is reset on this network.
 # The corporate CA is mounted over the system store in RAM, so it is re-applied on every start.
 param(
-  [Parameter(Position = 0)][ValidateSet('start', 'deploy', 'vault', 'open', 'stop')][string]$Command = 'start',
+  [Parameter(Position = 0)][ValidateSet('start', 'deploy', 'vault', 'config', 'push', 'open', 'stop')][string]$Command = 'start',
   [string]$Avd = 'Galaxy_Tab_S6_API31',
   [string]$PcVault,
+  [string]$File,
   [string]$DeviceVault = '/sdcard/Documents/r2pvault',
   [string]$CaDir = (Join-Path $env:USERPROFILE '.android\r2p-emulator\ca'),
   [switch]$NoBuild
@@ -109,6 +112,35 @@ switch ($Command) {
     $items = @(Get-ChildItem $PcVault -Force | Where-Object { $_.Name -notin '.git', '.obsidian', '.trash' } | ForEach-Object { $_.Name })
     Send-Tree $PcVault $DeviceVault $items
     Write-Host "copied notes from $PcVault to $DeviceVault (.git and .obsidian left out)"
+  }
+  'config' {
+    if (-not (Test-Running)) { throw 'emulator is not running: .\scripts\emu.ps1 start' }
+    # Keys go from .env straight into the emulator's data.json; they are never printed.
+    $envFile = Join-Path $repo '.env'
+    if (-not (Test-Path $envFile)) { throw "missing $envFile" }
+    $vars = @{}
+    foreach ($line in Get-Content $envFile) { if ($line -match '^\s*([A-Z_]+)\s*=\s*"?(.*?)"?\s*$') { $vars[$Matches[1]] = $Matches[2] } }
+    if (-not $vars.ANTHROPIC_BASE_URL -or -not $vars.ANTHROPIC_API_KEY) { throw '.env needs ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY' }
+    $data = "$DeviceVault/.obsidian/plugins/$pluginId/data.json"
+    $current = "$(& $adb shell "cat '$data' 2>/dev/null")"
+    $settings = if ($current.Trim()) { $current | ConvertFrom-Json } else { [pscustomobject]@{} }
+    foreach ($section in 'transcribe', 'llm') {
+      if (-not $settings.$section) { $settings | Add-Member -NotePropertyName $section -NotePropertyValue ([pscustomobject]@{}) -Force }
+      $settings.$section | Add-Member -NotePropertyName baseUrl -NotePropertyValue $vars.ANTHROPIC_BASE_URL -Force
+      $settings.$section | Add-Member -NotePropertyName apiKey -NotePropertyValue $vars.ANTHROPIC_API_KEY -Force
+    }
+    $tmp = New-TemporaryFile
+    try { [IO.File]::WriteAllText($tmp, ($settings | ConvertTo-Json -Depth 20)); Send-File $tmp "cat > '$data'" } finally { Remove-Item $tmp }
+    & $adb shell am force-stop $app | Out-Null
+    Write-Host "wrote gateway address and key into $data"
+  }
+  'push' {
+    if (-not (Test-Running)) { throw 'emulator is not running: .\scripts\emu.ps1 start' }
+    if (-not $File -or -not (Test-Path $File)) { throw 'pass -File <existing file>' }
+    $name = [IO.Path]::GetFileName($File) -replace "'", ''
+    Send-File (Resolve-Path $File).Path "cat > '/sdcard/Download/$name'"
+    & $adb shell "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file:///sdcard/Download/$name'" | Out-Null
+    Write-Host "copied to /sdcard/Download/$name"
   }
   'open' {
     & $adb shell am force-stop $app | Out-Null
