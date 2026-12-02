@@ -62,6 +62,8 @@ export interface TranscribeRecordingOptions {
   onPlanMismatch?: () => Promise<'restart' | 'abort'>;
   /** Called once the job of this recording is known (new or stored). */
   onJob?: (job: JobState) => void;
+  /** Awaited right after `onJob`, before the first segment is requested (must not throw). */
+  beforeTranscribe?: (job: JobState) => Promise<void>;
   /**
    * True once automatic retrying of an unavailable server was given up in this run: the segment in progress stays
    * failed and the walk stops (the remaining segments would only wait and fail the same way).
@@ -162,6 +164,7 @@ export async function transcribeRecording(
     }
     if (!job) job = await jobs.createJob(info.fingerprint, source.name, plan);
     opts.onJob?.(job);
+    await opts.beforeTranscribe?.(job);
 
     const model = opts.model ?? settings.transcribe.model;
     const tailCount = opts.tailCount ?? 6;

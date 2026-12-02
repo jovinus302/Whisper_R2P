@@ -62,6 +62,7 @@ ${PROFILE_HINT_LINES[3]}
 export const GITIGNORE_LINES: readonly string[] = [
   '.obsidian/plugins/r2p-meeting-notes/data.json',
   '.obsidian/plugins/r2p-meeting-notes/jobs/',
+  '.obsidian/plugins/r2p-meeting-notes/audio-cache/',
   '.obsidian/workspace*.json',
   '.trash/',
   '*.m4a',

@@ -1,3 +1,4 @@
+import type { AudioCache } from '../jobs/audioCache';
 import type { JobStore } from '../jobs/store';
 import type { LlmClient, R2PSettings, VaultAdapter } from '../types';
 import { notesConfigFromSettings, type NotesConfig } from '../vault';
@@ -10,6 +11,8 @@ export interface AppDeps {
   /** Audio transcription. Same object as `llm` when both endpoints are identical. */
   transcribeLlm: LlmClient;
   jobs: JobStore;
+  /** Temporary copy of the audio of unfinished jobs; absent = no copies are kept. */
+  audioCache?: AudioCache;
   settings: R2PSettings;
   now: () => Date;
   /** Called after settings fields were changed by the controller (e.g. `scaffolded`), so the host can persist them. */

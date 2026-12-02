@@ -1,4 +1,5 @@
 import { DataAdapter, normalizePath } from 'obsidian';
+import type { AudioCacheIO } from '../jobs/audioCache';
 import type { JobFileIO } from '../jobs/store';
 
 /** JobFileIO backed by Obsidian's `app.vault.adapter` (works on desktop and mobile; text only). */
@@ -34,5 +35,21 @@ export function adapterJobIO(adapter: DataAdapter): JobFileIO {
       return (await adapter.list(f)).files;
     },
     mkdirp,
+  };
+}
+
+/** Binary IO for the temporary audio copy, on the same adapter (plugin config folder: not an indexed vault file). */
+export function adapterAudioIO(adapter: DataAdapter): AudioCacheIO {
+  const base = adapterJobIO(adapter);
+  return {
+    list: base.list,
+    remove: base.remove,
+    mkdirp: base.mkdirp,
+    exists: (path) => adapter.exists(normalizePath(path)),
+    writeBinary: (path, data) => adapter.writeBinary(normalizePath(path), data),
+    async readBinary(path) {
+      const p = normalizePath(path);
+      return (await adapter.exists(p)) ? adapter.readBinary(p) : null;
+    },
   };
 }

@@ -1,3 +1,4 @@
+import type { AudioCacheMeta } from './audioCache';
 import type { SegmentPlan, SegmentPlanItem, SegmentTranscript, Transcript } from '../types';
 
 /** Minimal text-file IO used by the job store (Obsidian adapter in prod, in-memory fake in tests). */
@@ -49,6 +50,8 @@ export interface JobState {
   completedAt?: number;
   /** Why the job was left unfinished, when the plugin knows ('server' = the server stayed unavailable). Cleared by progress. */
   stopReason?: 'server';
+  /** Temporary copy of the source audio kept while the job is unfinished (deleted when it finishes or is discarded). */
+  audioCache?: AudioCacheMeta;
 }
 
 export const COMPLETED_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
@@ -64,7 +67,7 @@ export function pendingSegments(job: JobState): number[] {
   return job.segments.filter((s) => s.status !== 'done').map((s) => s.index);
 }
 
-/** Resumable job state persisted as text JSON under `<pluginDir>/jobs/`. Never stores audio. */
+/** Resumable job state persisted as text JSON under `<pluginDir>/jobs/`. Never stores audio (see AudioCache for the temporary copy). */
 export class JobStore {
   private readonly jobsDir: string;
   private readonly processedPath: string;
@@ -253,8 +256,16 @@ export class JobStore {
     await this.persist(job);
   }
 
+  /** Records (or clears) where the temporary audio copy of this job is. */
+  async setAudioCache(job: JobState, meta: AudioCacheMeta | null): Promise<void> {
+    if (meta === null) delete job.audioCache;
+    else job.audioCache = meta;
+    await this.persist(job);
+  }
+
   async completeJob(job: JobState): Promise<void> {
     job.completedAt = this.now();
+    delete job.audioCache;
     await this.persist(job);
   }
 

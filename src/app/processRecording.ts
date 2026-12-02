@@ -109,6 +109,22 @@ export async function transcriptionGlossary(deps: AppDeps, project: string | und
 }
 
 /**
+ * While the job is unfinished, keeps a temporary copy of the audio so it can be resumed without picking the file again.
+ * Skipped when the setting is off or a valid copy exists already. Never throws: a failed write only means no copy.
+ */
+async function keepAudioCopy(deps: AppDeps, source: AudioSource, job: JobState): Promise<void> {
+  const cache = deps.audioCache;
+  if (!cache || deps.settings.keepAudioCopy === false) return;
+  try {
+    if (await cache.isValid(job.audioCache, source.blob.size)) return;
+    const meta = await cache.store(job.fingerprint, source);
+    if (meta) await deps.jobs.setAudioCache(job, meta);
+  } catch {
+    /* the run goes on without a copy */
+  }
+}
+
+/**
  * Recording -> transcript (resumable) -> summary -> notes. Duplicate recordings are detected through the processed
  * index. The summary is stored in the job before notes are written; a rerun after a failed write reuses it.
  */
@@ -170,6 +186,7 @@ export async function processRecording(
       signal: opts.signal,
       onPlanMismatch: opts.onPlanMismatch,
       onJob: opts.onJob,
+      beforeTranscribe: (job) => keepAudioCopy(deps, source, job),
       outageGaveUp: opts.outageGaveUp,
       onProgress: (p: PipelineProgress) => {
         segmentCount = p.segmentCount || segmentCount;
@@ -216,7 +233,8 @@ export async function processRecording(
   await deps.jobs.setNotes(job, final.written);
   // A copy must not take over the fingerprint: the default in-place target stays the original note.
   if (reprocessed !== 'copy') await deps.jobs.recordProcessed(info.fingerprint, notePath);
-  await deps.jobs.completeJob(job);
+  await deps.jobs.completeJob(job); // also drops the cache record from the job
+  await deps.audioCache?.remove(job.fingerprint);
   emit('done');
   return { status: 'done', notePath, segmentCount, resumed, reprocessed, final };
 }

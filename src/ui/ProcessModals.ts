@@ -3,7 +3,7 @@ import { inspectAudio, planSegments, releaseAudio } from '../audio';
 import { titleFromFileName } from '../app';
 import { MeetingForm } from './MeetingForm';
 import { loadDraft } from './RunController';
-import { deleteJob, type UnfinishedJob } from './logic/jobs';
+import { deleteJob, discardJobBody, resumeBannerText, type UnfinishedJob } from './logic/jobs';
 import { PRIOR_RATIO, SAVE_SEC, SUMMARIZE_SEC, formatClock, formatDuration } from './logic/progress';
 import { startTimeFromFile } from './logic/recordingMeta';
 import { HOME } from './logic/route';
@@ -14,7 +14,7 @@ import type { ViewHost } from './view/types';
 import { readClipboard, renderError } from './util';
 
 export interface RecordingModalOptions {
-  /** Resume an unfinished job: the user picks the same file again and finished segments are skipped. */
+  /** Resume an unfinished job: the kept copy is used, or the user picks the same file again; finished segments are skipped. */
   resume?: UnfinishedJob;
 }
 
@@ -119,10 +119,8 @@ export class ProcessRecordingModal extends RunModal {
     this.titleEl.setText(this.opts.resume ? '이어서 처리' : '녹음 처리');
     const job = this.opts.resume;
     if (job) {
-      contentEl.createDiv({
-        cls: 'r2p-banner',
-        text: `‘${job.fileName}’ 파일을 다시 골라 주세요. 이미 끝난 구간 ${job.done}개는 다시 전사하지 않습니다.`,
-      });
+      const banner = contentEl.createDiv({ cls: 'r2p-banner', text: resumeBannerText(job, job.audioCache ? 'checking' : 'pick') });
+      if (job.audioCache) void this.useKeptCopy(job, banner);
     }
     const pick = contentEl.createDiv({ cls: 'r2p-field' });
     pick.createEl('label', { text: '녹음 파일 (m4a)' });
@@ -131,12 +129,25 @@ export class ProcessRecordingModal extends RunModal {
     input.accept = 'audio/*,.m4a';
     const btn = pick.createEl('button', { cls: 'r2p-filepick-btn mod-cta', text: '녹음 파일 고르기' });
     btn.addEventListener('click', () => input.click());
-    this.fileInfoEl = pick.createDiv({ cls: 'r2p-hint r2p-fileinfo', text: '오디오는 볼트에 복사되지 않고 전사 서버로만 전송됩니다.' });
+    this.fileInfoEl = pick.createDiv({ cls: 'r2p-hint r2p-fileinfo', text: this.host.settings.keepAudioCopy === false ? '오디오는 볼트에 복사되지 않고 전사 서버로만 전송됩니다.' : '오디오는 노트로 저장되지 않고 전사 서버로만 전송됩니다. 처리가 끝나기 전까지 플러그인 폴더에 임시 사본을 두었다가 끝나면 지웁니다.' });
     input.addEventListener('change', () => void this.onPick(input.files?.[0] ?? null));
     this.form = new MeetingForm(this.getDeps(), { title: '', startedAt: new Date() });
     this.form.render(contentEl);
     this.buildFooter(contentEl);
     this.refreshButtons();
+  }
+
+  /** Resume without a file picker: loads the kept copy; when it is gone or does not match, the user picks the file as before. */
+  private async useKeptCopy(job: UnfinishedJob, banner: HTMLElement): Promise<void> {
+    const meta = job.audioCache;
+    const cache = this.getDeps().audioCache;
+    const file = meta && cache ? await cache.load(meta, job.fileName, job.fingerprint) : null;
+    if (!file) {
+      banner.setText(resumeBannerText(job, 'pick'));
+      return;
+    }
+    banner.setText(resumeBannerText(job, 'cached'));
+    await this.onPick(file);
   }
 
   private refreshButtons(): void {
@@ -153,7 +164,7 @@ export class ProcessRecordingModal extends RunModal {
               onClick: () => {
                 void confirmModal(this.app, {
                   title: '작업 기록 삭제',
-                  body: '끝난 구간 기록을 지웁니다. 같은 녹음을 다시 처리하면 처음부터 전사합니다.',
+                  body: discardJobBody(job),
                   ok: '삭제',
                   cancel: '취소',
                   danger: true,

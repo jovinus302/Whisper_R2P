@@ -5,7 +5,8 @@ import { OutageController } from './gateway/outage';
 import { documentVisibility } from './gateway/visibility';
 import { JobStore } from './jobs/store';
 import { obsidianHttpClient } from './platform/http';
-import { adapterJobIO } from './platform/jobio';
+import { AudioCache } from './jobs/audioCache';
+import { adapterAudioIO, adapterJobIO } from './platform/jobio';
 import { getSecretStore, loadApiKeys, storeApiKeys } from './platform/secret';
 import { obsidianVaultAdapter } from './platform/vault';
 import { R2PSettingTab, TestConnection } from './settings';
@@ -16,7 +17,7 @@ import { R2PActions } from './ui/actions';
 import { MeetingHeaderActions } from './ui/headerAction';
 import { confirmModal } from './ui/ConfirmModal';
 import { LOCAL_KEYS, loadLocal, loadViewPrefs, saveLocal } from './ui/localState';
-import { listUnfinishedJobs, relativeTime } from './ui/logic/jobs';
+import { keptAudioFingerprints, listUnfinishedJobs, relativeTime } from './ui/logic/jobs';
 import { etaText, statusText } from './ui/logic/runView';
 import { RunController } from './ui/RunController';
 import { noticeWithAction } from './ui/util';
@@ -85,7 +86,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
 
     // Housekeeping must never block start-up.
     this.app.workspace.onLayoutReady(() => {
-      void this.buildDeps().jobs.cleanup().catch(() => undefined);
+      void this.housekeeping();
       this.headerActions = new MeetingHeaderActions(
         this,
         (p) => meetingPathFor(p, this.settings.rootFolder) !== null,
@@ -97,6 +98,18 @@ export default class R2PPlugin extends Plugin implements ViewHost {
       this.headerActions.register();
       void this.onStartup();
     });
+  }
+
+  /** Drops stale job files, then temporary audio copies that no unfinished job needs. Best effort. */
+  private async housekeeping(): Promise<void> {
+    try {
+      const deps = this.buildDeps();
+      await deps.jobs.cleanup();
+      const keep = await keptAudioFingerprints(adapterJobIO(this.app.vault.adapter), this.pluginDir);
+      if (keep !== null) await deps.audioCache?.sweep(keep, () => this.runner.isBusy());
+    } catch {
+      /* never block start-up */
+    }
   }
 
   onunload(): void {
@@ -230,6 +243,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
       llm,
       transcribeLlm,
       jobs: new JobStore(adapterJobIO(this.app.vault.adapter), pluginDir),
+      audioCache: new AudioCache(adapterAudioIO(this.app.vault.adapter), pluginDir),
       settings: s,
       now: () => new Date(),
       persistSettings: () => this.saveSettings(),

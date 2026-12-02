@@ -1,7 +1,7 @@
 import { Menu, debounce, setIcon } from 'obsidian';
 import { UNSORTED_PROJECT } from '../../vault';
 import { confirmModal } from '../ConfirmModal';
-import { deleteJob, unfinishedDetail, listUnfinishedJobs, type UnfinishedJob } from '../logic/jobs';
+import { deleteJob, discardJobBody, unfinishedDetail, listUnfinishedJobs, type UnfinishedJob } from '../logic/jobs';
 import { keysReady } from '../logic/hubActions';
 import { setupSteps } from '../logic/settingsLogic';
 import type { WidthClass } from '../logic/layout';
@@ -430,7 +430,7 @@ export class HomeScreen implements Screen {
       textButton(bar, '기록 삭제', () => {
         void confirmModal(host.app, {
           title: '작업 기록 삭제',
-          body: '끝난 구간 기록을 지웁니다. 같은 녹음을 다시 처리하면 처음부터 전사합니다.',
+          body: discardJobBody(j),
           ok: '삭제',
           cancel: '취소',
           danger: true,

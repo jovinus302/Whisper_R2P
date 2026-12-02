@@ -469,6 +469,15 @@ export class R2PSettingTab extends PluginSettingTab {
       get: () => s.outageRetryMinutes,
       set: (v) => (s.outageRetryMinutes = v),
     });
+    new Setting(containerEl)
+      .setName('처리 중 녹음 사본 보관')
+      .setDesc('처리가 끝나기 전까지만 녹음 사본을 플러그인 폴더에 임시로 보관해, 중단된 작업을 파일을 다시 고르지 않고 이어서 처리합니다. 처리가 끝나거나 작업 기록을 삭제하면 사본도 지워집니다. 끄면 이어서 처리할 때 파일을 다시 골라야 합니다.')
+      .addToggle((t) =>
+        t.setValue(s.keepAudioCopy).onChange(async (v) => {
+          s.keepAudioCopy = v;
+          await this.save();
+        }),
+      );
     this.langSetting(containerEl, '음성 언어', '녹음에서 쓰는 말', () => s.language, (v) => (s.language = v), DEFAULT_SETTINGS.language);
     this.langSetting(containerEl, '정리본 언어', '회의록을 쓰는 언어', () => s.outputLanguage, (v) => (s.outputLanguage = v), DEFAULT_SETTINGS.outputLanguage);
     new Setting(containerEl)
