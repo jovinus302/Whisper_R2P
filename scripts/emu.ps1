@@ -3,7 +3,8 @@
 #   .\scripts\emu.ps1 start     boot the emulator (proxy + corporate CA), wait until ready
 #   .\scripts\emu.ps1 deploy    build the plugin and copy it into the vault on the emulator
 #   .\scripts\emu.ps1 vault     copy the notes of the PC vault (r2pvault) onto the emulator
-#   .\scripts\emu.ps1 config    write the gateway address and key from .env into the plugin settings on the emulator
+#   .\scripts\emu.ps1 config [-Provider gateway|openrouter]
+#                               put that provider's address, key (from .env) and models into the plugin on the emulator
 #   .\scripts\emu.ps1 push -File <path>   copy a file (e.g. a recording) to /sdcard/Download on the emulator
 #   .\scripts\emu.ps1 open      (re)start Obsidian on the emulator
 #   .\scripts\emu.ps1 stop      shut the emulator down
@@ -15,6 +16,7 @@ param(
   [string]$Avd = 'Galaxy_Tab_S6_API31',
   [string]$PcVault,
   [string]$File,
+  [ValidateSet('gateway', 'openrouter')][string]$Provider = 'gateway',
   [string]$DeviceVault = '/sdcard/Documents/r2pvault',
   [string]$CaDir = (Join-Path $env:USERPROFILE '.android\r2p-emulator\ca'),
   [switch]$NoBuild
@@ -120,19 +122,38 @@ switch ($Command) {
     if (-not (Test-Path $envFile)) { throw "missing $envFile" }
     $vars = @{}
     foreach ($line in Get-Content $envFile) { if ($line -match '^\s*([A-Z_]+)\s*=\s*"?(.*?)"?\s*$') { $vars[$Matches[1]] = $Matches[2] } }
-    if (-not $vars.ANTHROPIC_BASE_URL -or -not $vars.ANTHROPIC_API_KEY) { throw '.env needs ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY' }
+    # gateway: the plugin's built-in default models. openrouter: the models chosen in docs/spike-results.md.
+    if ($Provider -eq 'openrouter') {
+      if (-not $vars.OPENROUTER_API_KEY) { throw '.env needs OPENROUTER_API_KEY' }
+      $url = 'https://openrouter.ai/api'; $key = $vars.OPENROUTER_API_KEY
+      $models = @{ transcribe = @{ model = 'google/gemini-4-argon' }; llm = @{ summarizeModel = 'openai/gpt-6.2-sol'; lightModel = 'openai/gpt-5.4-mini'; adviseModel = 'openai/gpt-6.2-sol' } }
+    } else {
+      if (-not $vars.ANTHROPIC_BASE_URL -or -not $vars.ANTHROPIC_API_KEY) { throw '.env needs ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY' }
+      $url = $vars.ANTHROPIC_BASE_URL; $key = $vars.ANTHROPIC_API_KEY
+      $models = @{ transcribe = @{ model = 'gemini/gemini-3.5-flash' }; llm = @{ summarizeModel = 'gpt-5.4'; lightModel = 'gpt-5.4-mini'; adviseModel = 'gpt-5.4' } }
+    }
     $data = "$DeviceVault/.obsidian/plugins/$pluginId/data.json"
     $current = "$(& $adb shell "cat '$data' 2>/dev/null")"
     $settings = if ($current.Trim()) { $current | ConvertFrom-Json } else { [pscustomobject]@{} }
     foreach ($section in 'transcribe', 'llm') {
       if (-not $settings.$section) { $settings | Add-Member -NotePropertyName $section -NotePropertyValue ([pscustomobject]@{}) -Force }
-      $settings.$section | Add-Member -NotePropertyName baseUrl -NotePropertyValue $vars.ANTHROPIC_BASE_URL -Force
-      $settings.$section | Add-Member -NotePropertyName apiKey -NotePropertyValue $vars.ANTHROPIC_API_KEY -Force
+      $settings.$section | Add-Member -NotePropertyName baseUrl -NotePropertyValue $url -Force
+      $settings.$section | Add-Member -NotePropertyName apiKey -NotePropertyValue $key -Force
+      foreach ($name in $models[$section].Keys) { $settings.$section | Add-Member -NotePropertyName $name -NotePropertyValue $models[$section][$name] -Force }
     }
     $tmp = New-TemporaryFile
     try { [IO.File]::WriteAllText($tmp, ($settings | ConvertTo-Json -Depth 20)); Send-File $tmp "cat > '$data'" } finally { Remove-Item $tmp }
+    Write-Host "wrote $Provider address, key and models into $data"
+    # A key already in Obsidian's keychain wins over data.json, so have the running plugin adopt and save the values.
     & $adb shell am force-stop $app | Out-Null
-    Write-Host "wrote gateway address and key into $data"
+    Invoke-Adb shell monkey -p $app -c android.intent.category.LAUNCHER 1 | Out-Null
+    Start-Sleep -Seconds 10
+    $appPid = "$(& $adb shell pidof $app)".Trim()
+    & $adb forward tcp:9229 "localabstract:webview_devtools_remote_$appPid" | Out-Null
+    $env:NO_PROXY = '127.0.0.1,localhost'
+    try { & node (Join-Path $PSScriptRoot 'emu-apply-settings.mjs') 9229 $pluginId } finally { & $adb forward --remove tcp:9229 | Out-Null }
+    if ($LASTEXITCODE -eq 2) { Write-Host 'plugin is not enabled yet: enable it in Obsidian (Settings > Community plugins); the settings in data.json apply on first load' }
+    elseif ($LASTEXITCODE -ne 0) { throw 'could not apply the settings through the running plugin' }
   }
   'push' {
     if (-not (Test-Running)) { throw 'emulator is not running: .\scripts\emu.ps1 start' }
