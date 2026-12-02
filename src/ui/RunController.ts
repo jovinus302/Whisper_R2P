@@ -8,6 +8,8 @@ import {
   type ProcessRecordingResult,
   type RecordingProgress,
 } from '../app';
+import type { OutageController, OutageState } from '../gateway/outage';
+import type { JobState } from '../jobs/store';
 import type { MeetingFormValues } from './MeetingForm';
 import { LOCAL_KEYS, loadLocal, saveLocal } from './localState';
 import { friendlyError } from './logic/errors';
@@ -20,7 +22,7 @@ import {
   type SegmentTimer,
   type StepId,
 } from './logic/progress';
-import type { RunKind, RunOutcome, RunSnapshot } from './logic/runTypes';
+import type { OutageView, RunKind, RunOutcome, RunSnapshot } from './logic/runTypes';
 import type { GapNote } from './logic/transcriptRows';
 import { etaText, gapNotes, statusText } from './logic/runView';
 import { acquireWakeLock, noticeWithAction, type WakeLockHandle } from './util';
@@ -124,6 +126,10 @@ export class RunController {
   private lastNotePath: string | null = null;
   private cancelling = false;
   private waitingBackground = false;
+  private job: JobState | null = null;
+  private stopMarked = false;
+  private gaveUpMin: number | null = null;
+  private readonly unsubOutage: (() => void) | null;
 
   // Time the app spent in the background.
   private hiddenAt: number | null = null;
@@ -147,8 +153,10 @@ export class RunController {
     private readonly app: App,
     private readonly getDeps: () => AppDeps,
     private readonly hooks: RunHooks,
+    private readonly outage: OutageController | null = null,
   ) {
     document.addEventListener('visibilitychange', this.onVisibility);
+    this.unsubOutage = outage ? outage.subscribe((s) => this.onOutage(s)) : null;
   }
 
   snapshot(): RunSnapshot | null {
@@ -202,7 +210,13 @@ export class RunController {
     if (!this.running || this.cancelling) return;
     this.cancelling = true;
     this.abort?.abort();
+    this.outage?.cancel();
     this.emit();
+  }
+
+  /** "지금 다시 시도": ends the wait for an unavailable server at once. */
+  retryNow(): void {
+    this.outage?.retryNow();
   }
 
   /** True once the user asked to stop (the gateway client polls it while waiting for the app to return). */
@@ -227,6 +241,8 @@ export class RunController {
 
   dispose(): void {
     document.removeEventListener('visibilitychange', this.onVisibility);
+    this.unsubOutage?.();
+    this.outage?.cancel();
     this.abort?.abort();
     this.stopTimer();
     this.hideNotice();
@@ -257,6 +273,9 @@ export class RunController {
     this.timerHiddenAtStart = 0;
     this.cancelling = false;
     this.waitingBackground = false;
+    this.job = null;
+    this.stopMarked = false;
+    this.gaveUpMin = null;
   }
 
   private async execute(): Promise<void> {
@@ -267,6 +286,7 @@ export class RunController {
     const abort = new AbortController();
     this.abort = abort;
     this.snap = null;
+    this.outage?.beginRun();
     this.emit();
     this.timerId = window.setInterval(() => this.emit(), 1000);
     this.wake = await acquireWakeLock().catch(() => null);
@@ -282,6 +302,9 @@ export class RunController {
     this.wake = null;
     this.abort = null;
     this.running = false;
+    this.gaveUpMin = this.outage?.exhausted ? this.outage.totalMinutes() : null;
+    this.outage?.endRun();
+    if (outcome.type === 'cancelled' && this.stopMarked && this.job) void this.getDeps().jobs.setStopReason(this.job, null).catch(() => undefined);
     this.finish(outcome, r);
   }
 
@@ -306,6 +329,8 @@ export class RunController {
         retranscribe: opts.retranscribe,
         overwriteReviewed: opts.overwriteReviewed,
         onPlanMismatch: this.hooks.confirmPlanMismatch,
+        onJob: (job) => (this.job = job),
+        outageGaveUp: () => this.outage?.exhausted === true,
         onProgress: (p) => this.onProgress(p, req.segmentAudioSec),
       },
     );
@@ -403,6 +428,46 @@ export class RunController {
     return this.hiddenTotal + (this.hiddenAt !== null ? nowSec() - this.hiddenAt : 0);
   }
 
+  // ---------------------------------------------------------------- unavailable server
+
+  /** The outage controller started or ended a wait: remember it in the job, and keep the screen on only while working. */
+  private onOutage(s: OutageState | null): void {
+    if (!this.running) return;
+    if (s !== null && !this.stopMarked && this.job) {
+      this.stopMarked = true;
+      void this.getDeps().jobs.setStopReason(this.job, 'server').catch(() => undefined);
+    }
+    if (s !== null) {
+      const w = this.wake;
+      this.wake = null;
+      void w?.release().catch(() => undefined);
+    } else if (!this.wake) {
+      void acquireWakeLock()
+        .catch(() => null)
+        .then((w) => {
+          if (w && (!this.running || this.wake || this.outage?.state)) void w.release().catch(() => undefined);
+          else if (w) this.wake = w;
+        });
+    }
+    this.emit();
+  }
+
+  private outageView(): OutageView | null {
+    const o = this.outage;
+    const s = o?.state;
+    if (!o || !s) return null;
+    const now = o.now();
+    return {
+      kind: s.kind,
+      status: s.status ?? null,
+      attempt: s.attempt,
+      retryInSec: Math.max(0, (s.nextAt - now) / 1000),
+      probing: s.probing,
+      paused: s.paused,
+      giveUpInSec: Math.max(0, (s.giveUpAt - now) / 1000),
+    };
+  }
+
   // ---------------------------------------------------------------- snapshots
 
   private build(): RunSnapshot {
@@ -444,6 +509,8 @@ export class RunController {
       fraction: this.fraction,
       hiddenSecLast: this.hiddenSecLast,
       waitingBackground: this.waitingBackground,
+      outage: this.outageView(),
+      outageGaveUpMin: this.gaveUpMin,
       resumed: this.resumed,
       targetPath: this.targetPath,
       outcome: null,

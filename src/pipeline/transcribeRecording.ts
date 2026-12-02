@@ -60,6 +60,13 @@ export interface TranscribeRecordingOptions {
   allowGaps?: boolean;
   /** Called when a stored job exists for this file but was made with a different segmentation. Default: restart. */
   onPlanMismatch?: () => Promise<'restart' | 'abort'>;
+  /** Called once the job of this recording is known (new or stored). */
+  onJob?: (job: JobState) => void;
+  /**
+   * True once automatic retrying of an unavailable server was given up in this run: the segment in progress stays
+   * failed and the walk stops (the remaining segments would only wait and fail the same way).
+   */
+  outageGaveUp?: () => boolean;
   /** Overrides settings.transcribe.model. */
   model?: string;
   glossary?: string[];
@@ -154,6 +161,7 @@ export async function transcribeRecording(
       job = null;
     }
     if (!job) job = await jobs.createJob(info.fingerprint, source.name, plan);
+    opts.onJob?.(job);
 
     const model = opts.model ?? settings.transcribe.model;
     const tailCount = opts.tailCount ?? 6;
@@ -179,6 +187,7 @@ export async function transcribeRecording(
         continue;
       }
       if (opts.signal?.aborted) return { status: 'cancelled', info, job };
+      if (opts.outageGaveUp?.()) break;
       emit('transcribe', pos, job.plan.items.length, note);
       note = undefined;
 

@@ -458,6 +458,17 @@ export class R2PSettingTab extends PluginSettingTab {
       show: bytesToMb,
       store: mbToBytes,
     });
+    this.addNumber(containerEl, {
+      name: '서버 오류 시 자동 재시도 시간',
+      desc: '서버가 일시적으로 응답하지 않을 때(5xx, 요청 과다, 연결 끊김) 이 시간 동안 스스로 기다렸다가 다시 시도합니다. 0이면 끕니다.',
+      min: 0,
+      max: 480,
+      integer: true,
+      unit: '분',
+      def: DEFAULT_SETTINGS.outageRetryMinutes,
+      get: () => s.outageRetryMinutes,
+      set: (v) => (s.outageRetryMinutes = v),
+    });
     this.langSetting(containerEl, '음성 언어', '녹음에서 쓰는 말', () => s.language, (v) => (s.language = v), DEFAULT_SETTINGS.language);
     this.langSetting(containerEl, '정리본 언어', '회의록을 쓰는 언어', () => s.outputLanguage, (v) => (s.outputLanguage = v), DEFAULT_SETTINGS.outputLanguage);
     new Setting(containerEl)

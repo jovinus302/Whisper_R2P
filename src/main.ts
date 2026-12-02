@@ -1,6 +1,7 @@
 import { Platform, Plugin, TFile, type WorkspaceLeaf } from 'obsidian';
 import { listSpeakers, loadMeeting, type AppDeps } from './app';
 import { createLlmClient, listModels } from './gateway';
+import { OutageController } from './gateway/outage';
 import { documentVisibility } from './gateway/visibility';
 import { JobStore } from './jobs/store';
 import { obsidianHttpClient } from './platform/http';
@@ -37,6 +38,15 @@ export default class R2PPlugin extends Plugin implements ViewHost {
   runner!: RunController;
   private headerActions: MeetingHeaderActions | null = null;
   private readonly visibility = documentVisibility();
+  /** Waits out an unavailable server during a run (shared by every client built for it). */
+  private readonly outage = new OutageController({
+    totalMs: () => {
+      const m = this.settings.outageRetryMinutes;
+      return typeof m === 'number' && Number.isFinite(m) && m > 0 ? Math.round(m * 60_000) : 0;
+    },
+    visibility: this.visibility,
+    isCancelled: () => this.runner?.isCancelling() === true,
+  });
 
   async onload(): Promise<void> {
     await this.loadSettings();
@@ -59,7 +69,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
       openView: () => void this.openView(),
       openMeeting: (path) => void this.openView({ screen: 'meeting', path, tab: 'summary' }),
       viewIsOpen: () => this.app.workspace.getLeavesOfType(VIEW_TYPE_R2P).length > 0,
-    });
+    }, this.outage);
     this.flows = new FlowStore(realFlowOps(() => this.buildDeps()));
     this.registerView(VIEW_TYPE_R2P, (leaf) => new R2PView(leaf, this));
     this.actions.openViewImpl = (r) => void this.openView(r);
@@ -119,7 +129,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
       if (fresh.length === 0) return;
       const first = fresh[0];
       noticeWithAction(
-        `R2P: 끝나지 않은 녹음 처리 ${fresh.length}건이 있습니다 (${first.fileName}, ${first.done}/${first.total}개 구간 완료 · ${relativeTime(first.updatedAt, now)}).`,
+        `R2P: 끝나지 않은 녹음 처리 ${fresh.length}건이 있습니다 (${first.fileName}, ${first.done}/${first.total}개 구간 완료${first.serverStop ? ' · 서버 오류로 멈춤' : ''} · ${relativeTime(first.updatedAt, now)}).`,
         '이어서 하기',
         () => void this.openView(),
         15000,
@@ -209,6 +219,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
       visibility: this.visibility,
       isCancelled: () => this.runner?.isCancelling() === true,
       onBackgroundWait: (w: boolean) => this.runner?.setBackgroundWait(w),
+      outage: this.outage,
     };
     const llm = createLlmClient(http, { baseUrl: s.llm.baseUrl, apiKey: s.llm.apiKey }, gw);
     const same = s.llm.baseUrl === s.transcribe.baseUrl && s.llm.apiKey === s.transcribe.apiKey;

@@ -11,6 +11,8 @@ export interface UnfinishedJob {
   updatedAt: number;
   /** The recording was processed before: finishing this job updates the existing meeting. */
   reprocess?: boolean;
+  /** Stopped because the server stayed unavailable. */
+  serverStop?: boolean;
 }
 
 export const REPROCESS_LABEL = '기존 회의 다시 처리 중';
@@ -30,6 +32,7 @@ export function toUnfinished(job: unknown): UnfinishedJob | null {
     total: segs.length,
     hasSummary: j.summary !== null && j.summary !== undefined,
     updatedAt: typeof j.updatedAt === 'number' ? j.updatedAt : 0,
+    ...(j.stopReason === 'server' ? { serverStop: true } : {}),
   };
 }
 
@@ -76,7 +79,7 @@ export function relativeTime(ms: number, now: number): string {
 /** '12개 구간 중 7개 완료 · 2일 전' (hasSummary: '노트 저장만 남음 · 2일 전'). */
 export function unfinishedDetail(j: UnfinishedJob, now: number): string {
   const progress = j.hasSummary ? '노트 저장만 남음' : `${j.total}개 구간 중 ${j.done}개 완료`;
-  return `${j.reprocess ? `${REPROCESS_LABEL} · ` : ''}${progress} · ${relativeTime(j.updatedAt, now)}`;
+  return `${j.reprocess ? `${REPROCESS_LABEL} · ` : ''}${progress}${j.serverStop ? ' · 서버 오류로 멈춤' : ''} · ${relativeTime(j.updatedAt, now)}`;
 }
 
 /** '회의.m4a · 12개 구간 중 7개 완료 · 2일 전'. */

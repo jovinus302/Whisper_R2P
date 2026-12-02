@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RunOutcome, RunSnapshot } from '../../src/ui/logic/runTypes';
-import { etaText, gapNote, outcomeHeadline, statusText } from '../../src/ui/logic/runView';
+import { countdownText, etaText, gapNote, outageGaveUpText, outageText, outcomeHeadline, statusText } from '../../src/ui/logic/runView';
 
 const snap = (o: Partial<RunSnapshot>): RunSnapshot => ({
   kind: 'recording',
@@ -18,6 +18,8 @@ const snap = (o: Partial<RunSnapshot>): RunSnapshot => ({
   fraction: 0.3,
   hiddenSecLast: 0,
   waitingBackground: false,
+  outage: null,
+  outageGaveUpMin: null,
   resumed: false,
   targetPath: null,
   outcome: null,
@@ -67,5 +69,24 @@ describe('gapNote', () => {
     expect(gapNote({ startSec: 720, endSec: 900, reason: '이 구간의 전사가 중간에 끊겼을 수 있습니다' }).text).toBe('12:00–15:00 구간이 잘렸을 수 있습니다');
     expect(gapNote({ startSec: 0, endSec: 60, reason: '이 구간의 전사 형식이 깨져 일부가 빠졌을 수 있습니다' }).kind).toBe('collapsed');
     expect(gapNote({ startSec: 0, endSec: 60, reason: 'segment 1 has no transcript' }).kind).toBe('failed');
+  });
+});
+
+describe('waiting for an unavailable server', () => {
+  const o = { kind: 'server' as const, status: 503, attempt: 3, retryInSec: 120, probing: false, paused: false, giveUpInSec: 3000 };
+  it('says what happens next, with a countdown and the attempt number', () => {
+    expect(outageText(o)).toBe('서버가 일시적으로 응답하지 않습니다 (503). 2분 뒤 자동으로 다시 시도합니다 · 3번째 시도');
+    expect(outageText({ ...o, retryInSec: 45.2 })).toContain('46초 뒤');
+    expect(outageText({ ...o, retryInSec: 0 })).toContain('서버 상태를 확인하는 중');
+    expect(outageText({ ...o, probing: true })).toContain('서버 상태를 확인하는 중');
+    expect(outageText({ ...o, paused: true })).toContain('앱으로 돌아오면');
+    expect(outageText({ ...o, kind: 'network', status: null })).toContain('서버에 연결하지 못했습니다');
+    expect(outageText({ ...o, kind: 'rate_limited', status: 429 })).toContain('(429)');
+    expect([0, 59, 60, 90, 3600, 5400].map(countdownText)).toEqual(['0초', '59초', '1분', '1분 30초', '1시간', '1시간 30분']);
+    expect(outageGaveUpText(60)).toContain('60분');
+    expect(outageGaveUpText(60)).toContain('이어서 처리');
+  });
+  it('is the status line while waiting', () => {
+    expect(statusText(snap({ outage: o }))).toContain('2분 뒤 자동으로 다시 시도합니다');
   });
 });

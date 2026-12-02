@@ -47,6 +47,8 @@ export interface JobState {
   createdAt: number;
   updatedAt: number;
   completedAt?: number;
+  /** Why the job was left unfinished, when the plugin knows ('server' = the server stayed unavailable). Cleared by progress. */
+  stopReason?: 'server';
 }
 
 export const COMPLETED_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
@@ -144,6 +146,14 @@ export class JobStore {
     seg.attempts += 1;
     seg.result = result;
     delete seg.error;
+    delete job.stopReason;
+    await this.persist(job);
+  }
+
+  /** Marks the job as stopped because the server was unavailable (or clears the mark). */
+  async setStopReason(job: JobState, reason: 'server' | null): Promise<void> {
+    if (reason === null) delete job.stopReason;
+    else job.stopReason = reason;
     await this.persist(job);
   }
 
@@ -234,6 +244,7 @@ export class JobStore {
 
   async setSummary(job: JobState, summary: unknown): Promise<void> {
     job.summary = summary;
+    if (summary !== null) delete job.stopReason;
     await this.persist(job);
   }
 

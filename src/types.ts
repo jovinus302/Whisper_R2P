@@ -198,6 +198,8 @@ export interface R2PSettings {
   recentMeetings: number;
   maxPromptChars: number;
   saveTranscript: boolean;
+  /** Minutes the plugin keeps retrying by itself while the server is down (5xx, rate limit, no connection). 0 = off. */
+  outageRetryMinutes: number;
   /** Default vocabulary handed to transcription as hints (project glossaries are added on top). */
   glossary: string[];
   /** Set after the vault folder structure was created once (scaffoldVault is create-only, so rerunning is harmless). */
@@ -230,6 +232,7 @@ export const DEFAULT_SETTINGS: R2PSettings = {
   recentMeetings: 3,
   maxPromptChars: 40000,
   saveTranscript: true,
+  outageRetryMinutes: 60,
   glossary: [],
   scaffolded: false,
 };

@@ -1,14 +1,45 @@
 import { formatDuration } from './progress';
-import type { RunOutcome, RunSnapshot } from './runTypes';
+import type { OutageView, RunOutcome, RunSnapshot } from './runTypes';
 
 export { gapNote, gapNotes } from './transcriptRows';
 
 export const BACKGROUND_WAIT_TEXT = '앱이 백그라운드로 가서 잠시 멈췄습니다. 돌아오면 이어서 처리합니다';
 
+/** '45초', '2분', '1분 30초'. */
+export function countdownText(sec: number): string {
+  const s = Math.max(0, Math.ceil(Number.isFinite(sec) ? sec : 0));
+  if (s < 60) return `${s}초`;
+  if (s < 3600) {
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return r === 0 ? `${m}분` : `${m}분 ${r}초`;
+  }
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return m === 0 ? `${h}시간` : `${h}시간 ${m}분`;
+}
+
+/** What went wrong while waiting, e.g. '서버가 일시적으로 응답하지 않습니다 (503)'. */
+function outageCause(o: OutageView): string {
+  const code = o.status !== null ? ` (${o.status})` : '';
+  if (o.kind === 'network') return '서버에 연결하지 못했습니다';
+  if (o.kind === 'rate_limited') return `서버가 요청을 잠시 제한하고 있습니다${code}`;
+  return `서버가 일시적으로 응답하지 않습니다${code}`;
+}
+
+/** The waiting line: '서버가 일시적으로 응답하지 않습니다 (503). 2분 뒤 자동으로 다시 시도합니다 · 3번째 시도'. */
+export function outageText(o: OutageView): string {
+  const nth = `${o.attempt}번째 시도`;
+  if (o.paused) return `${outageCause(o)}. 앱으로 돌아오면 바로 다시 시도합니다 · ${nth}`;
+  if (o.probing || o.retryInSec <= 0) return `${outageCause(o)}. 서버 상태를 확인하는 중입니다 · ${nth}`;
+  return `${outageCause(o)}. ${countdownText(o.retryInSec)} 뒤 자동으로 다시 시도합니다 · ${nth}`;
+}
+
 /** One status line, e.g. '전사 중 · 구간 3/5'. */
 export function statusText(s: RunSnapshot): string {
   if (s.phase === 'cancelling') return '취소하는 중 — 진행 중인 단계가 끝나면 멈춥니다';
   if (s.phase === 'finished') return outcomeHeadline(s.outcome);
+  if (s.outage) return outageText(s.outage);
   if (s.waitingBackground) return BACKGROUND_WAIT_TEXT;
   switch (s.step) {
     case 'split':
@@ -27,6 +58,11 @@ export function statusText(s: RunSnapshot): string {
 /** '약 4분 남음' or '남은 시간 계산 중'. */
 export function etaText(s: Pick<RunSnapshot, 'remainingSec'>): string {
   return s.remainingSec === null ? '남은 시간 계산 중' : `${formatDuration(s.remainingSec)} 남음`;
+}
+
+/** Shown when the automatic retrying ran out of time (partial or error outcome). */
+export function outageGaveUpText(minutes: number): string {
+  return `서버가 ${minutes}분 동안 계속 응답하지 않아 자동 재시도를 멈췄습니다. 서버가 복구되면 “이어서 처리”로 계속할 수 있고, 끝난 구간은 다시 하지 않습니다.`;
 }
 
 export function outcomeHeadline(o: RunOutcome | null): string {

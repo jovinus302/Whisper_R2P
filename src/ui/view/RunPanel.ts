@@ -5,7 +5,17 @@ import { partialNext } from '../logic/errors';
 import { PASTED_STEPS, STEPS, formatClock, formatDuration } from '../logic/progress';
 import type { MeetingTab } from '../logic/route';
 import type { RunOutcome, RunSnapshot } from '../logic/runTypes';
-import { BACKGROUND_HINT_DESKTOP, BACKGROUND_HINT_MOBILE, etaText, hiddenBanner, outcomeHeadline, statusText } from '../logic/runView';
+import {
+  BACKGROUND_HINT_DESKTOP,
+  BACKGROUND_HINT_MOBILE,
+  countdownText,
+  etaText,
+  hiddenBanner,
+  outageGaveUpText,
+  outageText,
+  outcomeHeadline,
+  statusText,
+} from '../logic/runView';
 import { groupWrittenPaths } from '../logic/written';
 import { renderError } from '../util';
 import { openAssignProject } from './AssignProjectModal';
@@ -38,6 +48,9 @@ export class RunCard {
     times: HTMLElement;
     note: HTMLElement;
     banner: HTMLElement;
+    outageBox: HTMLElement;
+    outageLine: HTMLElement;
+    outageSub: HTMLElement;
     cancel: HTMLButtonElement;
     pasted: boolean;
   } | null = null;
@@ -86,10 +99,14 @@ export class RunCard {
     const times = card.createDiv({ cls: 'r2p-times' });
     const note = card.createDiv({ cls: 'r2p-run-note r2p-hidden' });
     const banner = card.createDiv({ cls: 'r2p-banner r2p-banner-warn r2p-hidden' });
+    const outageBox = card.createDiv({ cls: 'r2p-banner r2p-banner-warn r2p-run-outage r2p-hidden', attr: { role: 'alert' } });
+    const outageLine = outageBox.createDiv({ cls: 'r2p-run-outage-line' });
+    const outageSub = outageBox.createDiv({ cls: 'r2p-hint r2p-run-outage-sub' });
+    textButton(outageBox, '지금 다시 시도', () => this.host.runner.retryNow(), { cta: true, cls: 'r2p-run-retrynow' });
     card.createDiv({ cls: 'r2p-hint r2p-run-hint', text: Platform.isMobile ? BACKGROUND_HINT_MOBILE : BACKGROUND_HINT_DESKTOP });
     const actions = card.createDiv({ cls: 'r2p-run-actions' });
     const cancel = textButton(actions, '중단', () => this.host.runner.cancel(), { cls: 'r2p-run-cancel' });
-    this.refs = { steps, status, bar, times, note, banner, cancel, pasted: s.kind === 'pasted' };
+    this.refs = { steps, status, bar, times, note, banner, outageBox, outageLine, outageSub, cancel, pasted: s.kind === 'pasted' };
   }
 
   private update(s: RunSnapshot): void {
@@ -115,6 +132,13 @@ export class RunCard {
     const showBanner = s.hiddenSecLast > 0 && !s.waitingBackground;
     setText(r.banner, showBanner ? hiddenBanner(s.hiddenSecLast) : '');
     r.banner.toggleClass('r2p-hidden', !showBanner);
+    const o = s.outage;
+    r.outageBox.toggleClass('r2p-hidden', o === null);
+    if (o) {
+      setText(r.outageLine, outageText(o));
+      setText(r.outageSub, `끝난 구간은 다시 하지 않습니다. ${countdownText(o.giveUpInSec)} 안에 서버가 돌아오지 않으면 자동 재시도를 멈추고, 나중에 “이어서 처리”로 계속할 수 있습니다.`);
+    }
+    setText(r.cancel, o ? '취소' : '중단');
     r.cancel.disabled = s.phase === 'cancelling';
   }
 
@@ -160,6 +184,7 @@ export class RunCard {
         textButton(bar, '닫기', dismiss);
         break;
       case 'partial':
+        if (s.outageGaveUpMin !== null) body.createDiv({ cls: 'r2p-banner r2p-banner-warn', text: outageGaveUpText(s.outageGaveUpMin) });
         renderError(body, o.failed[0]?.error ? { message: '일부 구간을 전사하지 못했습니다.', next: partialNext(o.failed[0].error), action: 'retry', detail: o.failed[0].error } : new Error('전사 실패'), {
           retry: () => runner.rerun(),
         });
@@ -176,6 +201,7 @@ export class RunCard {
         textButton(bar, '닫기', dismiss, { cta: true });
         break;
       case 'error':
+        if (s.outageGaveUpMin !== null) body.createDiv({ cls: 'r2p-banner r2p-banner-warn', text: outageGaveUpText(s.outageGaveUpMin) });
         renderError(body, o.error, { retry: () => runner.rerun(), 'open-settings': () => actions.openSettings(), 'pick-file': dismiss });
         textButton(bar, '다시 시도', () => runner.rerun(), { cta: true });
         textButton(bar, '닫기', dismiss);

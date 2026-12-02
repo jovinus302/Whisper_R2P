@@ -25,6 +25,23 @@ export type RunOutcome =
   | { type: 'aborted' }
   | { type: 'error'; error: unknown };
 
+/** The run is waiting for an unavailable server (automatic retry). */
+export interface OutageView {
+  kind: 'server' | 'rate_limited' | 'network';
+  /** HTTP status of the failure, when there is one. */
+  status: number | null;
+  /** Number of the next automatic attempt (1-based). */
+  attempt: number;
+  /** Seconds until that attempt (0 = now). */
+  retryInSec: number;
+  /** The server is being checked with a small request right now. */
+  probing: boolean;
+  /** Waiting for the app to come back to the foreground. */
+  paused: boolean;
+  /** Seconds until the automatic retrying gives up. */
+  giveUpInSec: number;
+}
+
 export interface RunSnapshot {
   kind: RunKind;
   title: string;
@@ -46,6 +63,10 @@ export interface RunSnapshot {
   hiddenSecLast: number;
   /** A request was interrupted by the app going to the background and is retried automatically on return. */
   waitingBackground: boolean;
+  /** Waiting for an unavailable server, null otherwise. */
+  outage: OutageView | null;
+  /** Minutes of automatic retrying that ran out without the server coming back (set once the run has ended), else null. */
+  outageGaveUpMin: number | null;
   /** A job from an earlier attempt is being continued. */
   resumed: boolean;
   /** Meeting note being rewritten (a reprocess of an existing meeting), when known. */

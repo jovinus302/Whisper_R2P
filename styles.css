@@ -640,3 +640,7 @@ span.r2p-spk-chip { cursor: default; }
 .r2p-settings .setting-item-control input[type='text'] {
   max-width: 220px;
 }
+
+.r2p-run-outage { flex-direction: column; align-items: flex-start; }
+.r2p-run-outage-line { font-weight: var(--font-semibold); }
+.r2p-app.r2p-touch .r2p-run-retrynow { min-height: 44px; }

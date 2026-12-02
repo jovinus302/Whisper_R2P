@@ -1,6 +1,7 @@
 import type { ChatMessage, ChatPart, ChatRequest, ChatResult, EndpointConfig, HttpClient, HttpResponse, LlmClient } from '../types';
 import { bytesToBase64 } from './base64';
 import { classifyHttpError, classifyThrown, GatewayError } from './errors';
+import { isTransientError, type OutageController } from './outage';
 import { parseJsonLoose, validateAgainstSchema } from './schema';
 import type { VisibilitySource } from './visibility';
 
@@ -28,6 +29,11 @@ export interface GatewayOptions {
   maxResumeRetries?: number;
   /** Pause after the page is visible again, multiplied by the retry number (default 2000). */
   resumeDelayMs?: number;
+  /**
+   * Waiting state for transient failures: when the quick retries are used up on a server error, rate limit or lost
+   * connection, chat requests wait (growing delays, probe before resending) instead of failing. See OutageController.
+   */
+  outage?: OutageController;
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -97,7 +103,10 @@ class Transport {
     this.root = normalizeBaseUrl(cfg.baseUrl);
   }
 
-  /** One HTTP exchange with retry; resolves with a 2xx response or throws GatewayError. */
+  /**
+   * One HTTP exchange with retry; resolves with a 2xx response or throws GatewayError. With `longWait`, a transient
+   * failure that outlasts the quick retries is waited out (see OutageController) before it is thrown.
+   */
   async send<T>(
     method: 'GET' | 'POST',
     path: string,
@@ -105,9 +114,57 @@ class Transport {
     timeoutMs: number,
     parse: (res: HttpResponse) => T,
     maxTimeoutAttempts?: number,
+    longWait = false,
+  ): Promise<T> {
+    const outage = longWait ? this.opts.outage : undefined;
+    if (!outage) return this.sendQuick(method, path, body, timeoutMs, parse, maxTimeoutAttempts, this.maxAttempts);
+    for (;;) {
+      // Short bursts once an outage is known: the probe already said the server is back, so a failure is not retried at length.
+      const attempts = outage.exhausted ? 1 : outage.inEpisode ? Math.min(2, this.maxAttempts) : this.maxAttempts;
+      try {
+        const r = await this.sendQuick(method, path, body, timeoutMs, parse, maxTimeoutAttempts, attempts);
+        outage.noteSuccess();
+        return r;
+      } catch (e) {
+        if (!outage.enabled || !isTransientError(e)) throw e;
+        if (!(await outage.wait(e, () => this.probe()))) throw e;
+      }
+    }
+  }
+
+  /** Cheap GET /v1/models. Null = the server answers (or answers with something other than an outage). */
+  async probe(): Promise<GatewayError | null> {
+    let res: HttpResponse;
+    try {
+      res = await this.http({
+        url: `${this.root}/v1/models`,
+        method: 'GET',
+        headers: { Authorization: `Bearer ${this.cfg.apiKey}` },
+        timeoutMs: 10000,
+      });
+    } catch (e) {
+      let err: GatewayError;
+      try {
+        err = classifyThrown(e);
+      } catch {
+        return null; // a bug of ours, not the server: let the real request surface it
+      }
+      return new GatewayError('network', { detail: err.detail ?? err.kind });
+    }
+    if (res.status >= 200 && res.status < 300) return null;
+    return classifyHttpError(res.status, res.text ?? '', this.cfg.apiKey, res.headers?.['retry-after']);
+  }
+
+  private async sendQuick<T>(
+    method: 'GET' | 'POST',
+    path: string,
+    body: string | undefined,
+    timeoutMs: number,
+    parse: (res: HttpResponse) => T,
+    maxTimeoutAttempts: number | undefined,
+    attempts: number,
   ): Promise<T> {
     let last: GatewayError | undefined;
-    const attempts = this.maxAttempts;
     let timeouts = 0;
     let resumes = 0;
     const vis = this.opts.visibility;
@@ -267,6 +324,7 @@ export function createLlmClient(http: HttpClient, cfg: EndpointConfig, opts: Gat
       req.timeoutMs ?? transport.defaultTimeoutMs,
       (res) => parseChatResponse(res, req.allowEmpty === true),
       req.maxTimeoutAttempts,
+      true,
     );
   }
 

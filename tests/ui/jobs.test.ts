@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { JobStore } from '../../src/jobs/store';
-import { deleteJob, describeUnfinished, listUnfinishedJobs, relativeTime, toUnfinished } from '../../src/ui/logic/jobs';
+import { deleteJob, describeUnfinished, listUnfinishedJobs, relativeTime, toUnfinished, unfinishedDetail } from '../../src/ui/logic/jobs';
 import { FakeIO } from '../app/helpers';
 
 const DIR = '.obsidian/plugins/r2p-meeting-notes';
@@ -73,5 +73,15 @@ describe('toUnfinished / describe', () => {
     expect(relativeTime(0, 59 * 60_000)).toBe('59분 전');
     expect(relativeTime(0, 60 * 60_000)).toBe('1시간 전');
     expect(relativeTime(0, 24 * 3600_000)).toBe('1일 전');
+  });
+});
+
+describe('server stop reason', () => {
+  it('shows why an unfinished job stopped', () => {
+    const base = { version: 1, fingerprint: 'f', fileName: 'a.m4a', segments: [{ status: 'done' }, { status: 'pending' }], summary: null, updatedAt: Date.now() };
+    const plain = toUnfinished(base)!;
+    expect(unfinishedDetail(plain, Date.now())).not.toContain('서버 오류');
+    const stopped = toUnfinished({ ...base, stopReason: 'server' })!;
+    expect(unfinishedDetail(stopped, Date.now())).toContain('서버 오류로 멈춤');
   });
 });

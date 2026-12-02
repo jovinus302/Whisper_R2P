@@ -7,6 +7,7 @@ import {
   type PipelineProgress,
   type PipelineStage,
 } from '../pipeline/transcribeRecording';
+import type { JobState } from '../jobs/store';
 import type { AudioSource, MeetingMeta } from '../types';
 import {
   CanonicalLockedError,
@@ -57,6 +58,10 @@ export interface ProcessRecordingOptions {
   /** Allow replacing the summary of a note that was marked reviewed. Default false (result 'locked'). */
   overwriteReviewed?: boolean;
   onPlanMismatch?: () => Promise<'restart' | 'abort'>;
+  /** The job of this recording is known (new or stored). */
+  onJob?: (job: JobState) => void;
+  /** Automatic retrying of an unavailable server was given up: stop walking the segments. */
+  outageGaveUp?: () => boolean;
 }
 
 export type ProcessRecordingResult =
@@ -164,6 +169,8 @@ export async function processRecording(
       allowGaps: opts.allowGaps,
       signal: opts.signal,
       onPlanMismatch: opts.onPlanMismatch,
+      onJob: opts.onJob,
+      outageGaveUp: opts.outageGaveUp,
       onProgress: (p: PipelineProgress) => {
         segmentCount = p.segmentCount || segmentCount;
         opts.onProgress?.(p);
