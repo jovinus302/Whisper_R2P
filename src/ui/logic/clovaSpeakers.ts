@@ -1,5 +1,6 @@
 /** Korean preview / result text for the Clova speaker import (pure). */
 import type { ClovaSpeakerApplyResult, ClovaSpeakerPreview } from '../../app';
+import { peopleTrashedText } from './speakers';
 import { formatClock } from './transcriptRows';
 
 export const CLOVA_RUNNING_MSG = '이 회의를 처리하는 중이라 지금은 화자를 가져올 수 없습니다. 처리가 끝난 뒤 다시 시도해 주세요.';
@@ -93,7 +94,7 @@ export function clovaPreviewView(p: ClovaSpeakerPreview): ClovaPreviewView {
 export function clovaResultNotice(r: ClovaSpeakerApplyResult): string {
   if (r.changed > 0) {
     const renames = Object.keys(r.renamed).length;
-    return `클로바 노트의 화자를 가져왔습니다. 블록 ${r.changed}개를 바꿨습니다.${renames > 0 ? ' 요약·프로젝트 노트의 화자 표기도 함께 바꿨습니다.' : ''}`;
+    return `클로바 노트의 화자를 가져왔습니다. 블록 ${r.changed}개를 바꿨습니다.${renames > 0 ? ' 요약·프로젝트 노트의 화자 표기도 함께 바꿨습니다.' : ''}${peopleTrashedText(r.peopleTrashed)}`;
   }
-  return '참석자 목록을 클로바 노트에 맞췄습니다.';
+  return `참석자 목록을 클로바 노트에 맞췄습니다.${peopleTrashedText(r.peopleTrashed)}`;
 }

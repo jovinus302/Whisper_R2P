@@ -76,3 +76,10 @@ export function reassignNoticeText(
   else base = `화자 이름을 바꿨습니다. ‘${label}’ → ‘${name}’`;
   return r.warnings.length > 0 ? `${base} ${r.warnings.join(' ')}` : base;
 }
+
+/** Notice suffix when untouched People notes of replaced names were moved to the trash. */
+export function peopleTrashedText(names: string[]): string {
+  if (names.length === 0) return '';
+  const shown = names.length === 1 ? `‘${names[0]}’` : `‘${names[0]}’ 외 ${names.length - 1}개`;
+  return ` 쓰지 않는 인물 노트 ${shown}를 휴지통으로 옮겼습니다.`;
+}

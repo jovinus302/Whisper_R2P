@@ -2,7 +2,7 @@ import { Menu, Notice } from 'obsidian';
 import { assignSpeakers, type SpeakerUndo, normalizeSpeakerName, reassignSpeaker, scopeIndices, undoSpeakerReassign } from '../../app';
 import type { MeetingDetail } from '../../app/meetingReadModel';
 import { chooseOption, confirmModal, promptText } from '../ConfirmModal';
-import { isUnnamedLabel, reassignNoticeText, renameConfirmBody, scopeChoiceBody, scopeOptions, speakerCandidates } from '../logic/speakers';
+import { isUnnamedLabel, peopleTrashedText, reassignNoticeText, renameConfirmBody, scopeChoiceBody, scopeOptions, speakerCandidates } from '../logic/speakers';
 import { formatClock } from '../logic/transcriptRows';
 import { noticeError, noticeWithAction } from '../util';
 import type { ScreenContext } from './types';
@@ -77,7 +77,9 @@ export function openSpeakerMenu(
       });
       const promoted = r.scope === 'all' && scope !== 'all' && r.changed.length > 0;
       const text =
-        reassignNoticeText(label, n, r) + (promoted ? ` 남은 ‘${label}’ 발언이 없어 회의·프로젝트 노트의 표기도 함께 바꿨습니다.` : '');
+        reassignNoticeText(label, n, r) +
+        (promoted ? ` 남은 ‘${label}’ 발언이 없어 회의·프로젝트 노트의 표기도 함께 바꿨습니다.` : '') +
+        peopleTrashedText(r.peopleTrashed);
       const u = r.undo;
       if (u) noticeWithAction(text, '되돌리기', () => void undo(u), 10000);
       else new Notice(text, r.warnings.length > 0 || promoted ? 10000 : undefined);
@@ -102,8 +104,10 @@ export function openSpeakerMenu(
     o.onStart?.();
     try {
       const r = await assignSpeakers(ctx.host.buildDeps(), o.meetingPath, { [label]: n });
-      const base = Object.keys(r.renamed).length === 0 ? '바꿀 이름이 없습니다.' : `화자 이름을 바꿨습니다. ‘${label}’ → ‘${n}’`;
-      new Notice(r.warnings.length > 0 ? `${base} ${r.warnings.join(' ')}` : base, r.warnings.length > 0 ? 10000 : undefined);
+      const base =
+        (Object.keys(r.renamed).length === 0 ? '바꿀 이름이 없습니다.' : `화자 이름을 바꿨습니다. ‘${label}’ → ‘${n}’`) +
+        peopleTrashedText(r.peopleTrashed);
+      new Notice(r.warnings.length > 0 ? `${base} ${r.warnings.join(' ')}` : base, r.warnings.length > 0 || r.peopleTrashed.length > 0 ? 10000 : undefined);
     } catch (e) {
       noticeError('이름을 바꾸지 못했습니다', e);
     }
@@ -143,5 +147,6 @@ export function openSpeakerMenu(
     }),
   );
   m.addItem((i) => i.setTitle('모든 화자 이름 지정…').setIcon('users').onClick(() => ctx.host.actions.nameSpeakers(o.meetingPath)));
+  m.addItem((i) => i.setTitle('사람 목록 관리…').setIcon('contact').onClick(() => ctx.navigate({ screen: 'people' }, 'push')));
   m.showAtMouseEvent(evt);
 }

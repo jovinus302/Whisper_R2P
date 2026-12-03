@@ -68,3 +68,12 @@ describe('glossary route', () => {
     expect(routeKey({ screen: 'glossary' })).toBe('glossary');
   });
 });
+
+describe('people route', () => {
+  it('parses, compares and keys', () => {
+    expect(parseRoute({ screen: 'people' })).toEqual({ screen: 'people' });
+    expect(sameRoute({ screen: 'people' }, { screen: 'people' })).toBe(true);
+    expect(sameRoute({ screen: 'people' }, { screen: 'glossary' })).toBe(false);
+    expect(routeKey({ screen: 'people' })).toBe('people');
+  });
+});

@@ -235,3 +235,62 @@ describe('attendees follow a whole-meeting rename', () => {
     expect(r.warnings.join(' ')).toContain('참석자');
   });
 });
+
+describe('orphan People stub cleanup after a whole rename', () => {
+  const stubOf = (n: string): string => `---\ntype: person\nstatus: stub\ncreated: 2026-11-30\n---\n# ${n}\n\n## 메모\n\n`;
+  const second = (s: Seed) =>
+    processPastedTranscript(s.deps, {
+      text: '화자 1 00:05\n다른 회의의 첫 발언입니다 충분히 길게.\n\n화자 2 01:10\n다른 회의의 두번째 발언입니다 충분히 길게.',
+      title: '다른회의',
+      project: '알파',
+      attendees: [],
+      startedAt: new Date(2026, 10, 30, 9, 0, 0),
+    });
+
+  it('trashes the unused stub of the replaced name and reports it', async () => {
+    const s = await seed();
+    await assignSpeakers(s.deps, s.meetingPath, { '화자 1': '이바다' });
+    expect(s.vault.files.has('R2P/People/이바다.md')).toBe(true);
+    const r = await assignSpeakers(s.deps, s.meetingPath, { 이바다: '김하늘' });
+    expect(r.peopleTrashed).toEqual(['이바다']);
+    expect(s.vault.files.has('R2P/People/이바다.md')).toBe(false);
+    expect(s.vault.files.has('R2P/People/김하늘.md')).toBe(true);
+  });
+
+  it('keeps the stub while another meeting still uses the name, or when the note has a memo', async () => {
+    const s = await seed();
+    const other = await second(s);
+    await assignSpeakers(s.deps, other.notePath, { '화자 1': '이바다' });
+    await assignSpeakers(s.deps, s.meetingPath, { '화자 1': '이바다' });
+    const r = await assignSpeakers(s.deps, s.meetingPath, { 이바다: '김하늘' });
+    expect(r.peopleTrashed).toEqual([]);
+    expect(s.vault.files.has('R2P/People/이바다.md')).toBe(true);
+
+    const t = await seed();
+    await assignSpeakers(t.deps, t.meetingPath, { '화자 1': '이바다' });
+    t.vault.files.set('R2P/People/이바다.md', `${stubOf('이바다')}직접 쓴 메모\n`);
+    expect((await assignSpeakers(t.deps, t.meetingPath, { 이바다: '김하늘' })).peopleTrashed).toEqual([]);
+  });
+
+  it('keeps stubs on a swap, for numbered labels, and after a partial reassign', async () => {
+    const s = await seed();
+    await assignSpeakers(s.deps, s.meetingPath, { '화자 1': '이바다', '화자 2': '박구름' });
+    const swap = await assignSpeakers(s.deps, s.meetingPath, { 이바다: '박구름', 박구름: '이바다' });
+    expect(swap.peopleTrashed).toEqual([]);
+    const t = await seed();
+    const r2 = await assignSpeakers(t.deps, t.meetingPath, { '화자 1': '화자 3' });
+    expect(r2.peopleTrashed).toEqual([]);
+    const u = await seed();
+    await assignSpeakers(u.deps, u.meetingPath, { '화자 1': '이바다' });
+    const utt = (await loadMeeting(u.deps, u.meetingPath)).transcript!.utterances;
+    const part = await reassignSpeaker(u.deps, u.meetingPath, {
+      fromIndex: 2,
+      label: '이바다',
+      startSec: utt[2].startSec,
+      scope: 'one',
+      name: '김하늘',
+    });
+    expect(part.peopleTrashed).toEqual([]);
+    expect(u.vault.files.has('R2P/People/이바다.md')).toBe(true);
+  });
+});

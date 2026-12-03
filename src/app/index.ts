@@ -13,3 +13,4 @@ export * from './undo';
 export * from './termFix';
 export * from './transcriptWrite';
 export * from './clovaSpeakers';
+export * from './people';

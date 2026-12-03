@@ -399,6 +399,7 @@ export class HomeScreen implements Screen {
     m.addItem((i) => i.setTitle('R2P 메뉴 열기').setIcon('mic').onClick(() => host.actions.openHub()));
     m.addItem((i) => i.setTitle('말로 시키기').setIcon('wand-2').onClick(() => openAssistant(host, { meetingPath: null })));
     m.addItem((i) => i.setTitle('용어집').setIcon('book-a').onClick(() => this.ctx.navigate({ screen: 'glossary' }, 'push')));
+    m.addItem((i) => i.setTitle('사람').setIcon('users').onClick(() => this.ctx.navigate({ screen: 'people' }, 'push')));
     m.addItem((i) => i.setTitle('설정').setIcon('settings').onClick(() => host.actions.openSettings()));
     m.addItem((i) => i.setTitle('볼트 폴더 만들기').setIcon('folder-plus').onClick(() => void host.actions.setup()));
     m.addItem((i) => i.setTitle('새로고침').setIcon('refresh-cw').onClick(() => host.index.invalidateAll()));

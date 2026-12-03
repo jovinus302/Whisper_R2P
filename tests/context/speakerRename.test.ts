@@ -4,6 +4,7 @@ import { BLOCK, contextPackPath, findBlock, projectNotePath } from '../../src/va
 import type { ActionItem, MeetingSummary } from '../../src/vault';
 import {
   applyContextUpdate,
+  countSpeakerLabels,
   buildMeetingContextUpdate,
   ensureProjectNote,
   renameSpeakersInMeetingNotes,
@@ -125,5 +126,13 @@ describe('typed actions stay parseable', () => {
     const ctx = parseProjectNote(PROJECT, NOTE_PATH, v.get(NOTE_PATH));
     const a = ctx.actions.find((x: ActionItem) => x.sourceNote === firstName)!;
     expect(a.owner).toBe('김하늘');
+  });
+});
+
+describe('countSpeakerLabels', () => {
+  it('counts whole labels only', () => {
+    expect(countSpeakerLabels('화자1 말, 화자10 말, 화자1', ['화자1'])).toBe(2);
+    expect(countSpeakerLabels('김하늘이 말했다. 최김하늘은 아니다', ['김하늘'])).toBe(1);
+    expect(countSpeakerLabels('아무것도', [])).toBe(0);
   });
 });

@@ -17,6 +17,7 @@ import {
 } from '../app';
 import { formatHms, type Advice, type AskResult, type AskScope, type ClipboardKind } from '../vault';
 import { friendlyError, friendlySegmentError, type ErrorAction, type FriendlyError } from './logic/errors';
+import { peopleTrashedText } from './logic/speakers';
 import { errorText, noticeError, parseTimeInput, readClipboard, renderError, writeClipboard } from './util';
 
 /** Raw error strings from the app layer: gateway kinds get the friendly row, anything else is shown as is. */
@@ -400,7 +401,7 @@ export class SpeakersModal extends Modal {
       void assignSpeakers(this.getDeps(), this.meetingPath, names).then(
         (r) => {
           const n = Object.keys(r.renamed).length;
-          const base = n === 0 ? '변경할 이름이 없습니다.' : `화자 ${n}명의 이름을 바꿨습니다.${r.peopleCreated.length ? ` 인물 노트 ${r.peopleCreated.length}개 생성` : ''}`;
+          const base = n === 0 ? '변경할 이름이 없습니다.' : `화자 ${n}명의 이름을 바꿨습니다.${r.peopleCreated.length ? ` 인물 노트 ${r.peopleCreated.length}개 생성` : ''}${peopleTrashedText(r.peopleTrashed)}`;
           new Notice(r.warnings.length > 0 ? `${base} ${r.warnings.join(' ')}` : base, r.warnings.length > 0 ? 10000 : undefined);
           this.close();
         },

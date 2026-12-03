@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ensurePeopleStubs, listPeople } from '../../src/vault/people';
+import { ensurePeopleStubs, isUntouchedStub, listPeople, personKey, readPeople, trashPersonNote } from '../../src/vault/people';
 import { FakeVault } from './fakeVault';
 import { NOW } from './fixtures';
 
@@ -47,5 +47,36 @@ describe('ensurePeopleStubs', () => {
     const vault = new FakeVault();
     await ensurePeopleStubs(vault, '', ['홍길동'], NOW);
     expect(vault.files.has('People/홍길동.md')).toBe(true);
+  });
+});
+
+describe('isUntouchedStub / personKey / trashPersonNote', () => {
+  const fresh = '---\ntype: person\nstatus: stub\ncreated: 2026-11-30\n---\n# 이바다\n\n## 메모\n\n';
+  it('recognises untouched stubs only', () => {
+    expect(isUntouchedStub(fresh)).toBe(true);
+    expect(isUntouchedStub(fresh.replace(/\n/g, '\r\n'))).toBe(true);
+    expect(isUntouchedStub(fresh.replace('# 이바다', '# 다른 제목'))).toBe(true);
+    expect(isUntouchedStub(fresh + '직접 쓴 메모\n')).toBe(false);
+    expect(isUntouchedStub(fresh.replace('status: stub', 'status: reviewed'))).toBe(false);
+    expect(isUntouchedStub(fresh.replace('created: 2026-11-30', 'created: 2026-11-30\nalias: x'))).toBe(false);
+    expect(isUntouchedStub('# 이바다\n\n## 메모\n')).toBe(false);
+  });
+  it('keys sanitized and case variants together', () => {
+    expect(personKey('박/구름')).toBe(personKey('박 구름'));
+    expect(personKey('Alice')).toBe(personKey('alice'));
+  });
+  it('readPeople flags stubs; trashPersonNote respects onlyStub', async () => {
+    const vault = new FakeVault({ 'R2P/People/이바다.md': fresh, 'R2P/People/김하늘.md': fresh + '메모\n' });
+    expect((await readPeople(vault, 'R2P')).map((p) => [p.name, p.stub])).toEqual([
+      ['김하늘', false],
+      ['이바다', true],
+    ]);
+    expect(await trashPersonNote(vault, 'R2P', '김하늘', { onlyStub: true })).toBe('touched');
+    expect(await trashPersonNote(vault, 'R2P', '이바다', { onlyStub: true })).toBe('trashed');
+    expect(await trashPersonNote(vault, 'R2P', '이바다', { onlyStub: true })).toBe('missing');
+    expect(await trashPersonNote(vault, 'R2P', '김하늘', { onlyStub: false })).toBe('trashed');
+    const noTrash = new FakeVault({ 'R2P/People/이바다.md': fresh });
+    (noTrash as { trash?: unknown }).trash = undefined;
+    expect(await trashPersonNote(noTrash, 'R2P', '이바다', { onlyStub: true })).toBe('unsupported');
   });
 });

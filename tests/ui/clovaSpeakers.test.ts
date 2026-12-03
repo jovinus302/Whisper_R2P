@@ -190,6 +190,7 @@ describe('clovaResultNotice', () => {
     renamed: {},
     written: [],
     peopleCreated: [],
+    peopleTrashed: [],
     warnings: [],
     undo: { label: 'x', files: [], trashed: [], tooLarge: false, createdAt: 0 },
     ...over,

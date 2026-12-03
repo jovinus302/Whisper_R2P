@@ -3,6 +3,7 @@ import {
   CLOVA_MOVING,
   CLOVA_STALE,
   applyClovaSpeakers,
+  assignSpeakers,
   loadMeeting,
   previewClovaSpeakers,
   processPastedTranscript,
@@ -130,5 +131,15 @@ describe('clova speaker import', () => {
     await expect(previewClovaSpeakers(s.deps, s.meetingPath, '그냥 일반 텍스트입니다.')).rejects.toBeInstanceOf(InvalidInputError);
     await expect(previewClovaSpeakers(s.deps, s.meetingPath, '  ')).rejects.toThrow('붙여넣거나');
     expect(s.vault.writes).toEqual([]);
+  });
+
+  it('trashes the unused stub of a name that the Clova speakers replaced', async () => {
+    const s = await seed();
+    await assignSpeakers(s.deps, s.meetingPath, { '화자 1': '이바다' });
+    expect(s.vault.files.has('R2P/People/이바다.md')).toBe(true);
+    const p = await previewClovaSpeakers(s.deps, s.meetingPath, clovaOf(['김하늘', '이준', '김하늘', '이준', '김하늘']));
+    const r = await applyClovaSpeakers(s.deps, p);
+    expect(r.peopleTrashed).toEqual(['이바다']);
+    expect(s.vault.files.has('R2P/People/이바다.md')).toBe(false);
   });
 });

@@ -36,7 +36,7 @@ class ClovaSpeakersModal extends Modal {
     const c = this.contentEl;
     c.createDiv({
       cls: 'r2p-hint',
-      text: '같은 녹음으로 만든 클로바노트에서 화자를 지정한 뒤 내보낸 텍스트를 붙여넣거나 .txt 파일을 고르세요. 전사 내용은 그대로 두고, 발언 시간이 겹치는 클로바 화자 이름만 가져옵니다.',
+      text: '같은 녹음으로 만든 클로바노트에서 화자를 지정한 뒤 내보낸 텍스트를 붙여넣거나 .txt 파일을 고르세요. 전사 내용은 그대로 두고, 각 블록의 문장을 클로바 노트와 먼저 맞춰 보고(안 맞으면 시간으로) 찾은 클로바 화자 이름을 붙입니다.',
     });
 
     const field = c.createDiv({ cls: 'r2p-field' });

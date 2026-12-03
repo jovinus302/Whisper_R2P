@@ -4,6 +4,7 @@ import type { Transcript } from '../types';
 import {
   InvalidInputError,
   NotesError,
+  SPEAKER_LABEL_RE,
   ensurePeopleStubs,
   normalizeRoot,
   normalizeSpeakerName,
@@ -11,7 +12,8 @@ import {
 } from '../vault';
 import { notesConfig, type AppDeps } from './deps';
 import { loadMeeting } from './meeting';
-import { writeTranscriptSpeakers } from './transcriptWrite';
+import { trashOrphanStubs } from './people';
+import { writeTranscriptSpeakers, type LoadedDoc } from './transcriptWrite';
 
 export { normalizeSpeakerName } from '../vault';
 
@@ -56,6 +58,8 @@ export interface AssignSpeakersResult {
   renamed: Record<string, string>;
   written: string[];
   peopleCreated: string[];
+  /** Untouched People stubs of the old names that no meeting uses any more (moved to the trash). */
+  peopleTrashed: string[];
   /** Non-fatal problems (e.g. the summary/project notes could not be updated). */
   warnings: string[];
 }
@@ -75,7 +79,7 @@ export async function assignSpeakers(
     const name = normalizeSpeakerName(raw);
     if (name !== '' && name !== label) map[label] = name;
   }
-  if (Object.keys(map).length === 0) return { renamed: {}, written: [], peopleCreated: [], warnings: [] };
+  if (Object.keys(map).length === 0) return { renamed: {}, written: [], peopleCreated: [], peopleTrashed: [], warnings: [] };
 
   const { doc, transcript } = await loadMeeting(deps, meetingPath);
   if (!transcript || !doc.transcriptPath) throw new InvalidInputError('전사 노트를 찾을 수 없습니다.');
@@ -84,12 +88,43 @@ export async function assignSpeakers(
     if (!known.has(label)) throw new InvalidInputError(`전사에 없는 화자입니다: ${label}`);
   }
 
-  const renamed = renameSpeakers(transcript, map);
-  await writeTranscriptSpeakers(deps, doc, transcript, renamed.utterances.map((u) => u.speaker), STALE);
-  const root = normalizeRoot(notesConfig(deps.settings).rootFolder);
-  const stubs = await ensurePeopleStubs(deps.vault, root, Object.values(map), deps.now());
-  const written = [doc.transcriptPath];
+  // transcript first (stale check), then the notes; People stubs are created after the transcript write succeeded
+  const w = await renameWholeNow(deps, meetingPath, doc, transcript, map);
+  const stubs = await ensurePeopleStubs(deps.vault, normalizeRoot(notesConfig(deps.settings).rootFolder), Object.values(map), deps.now());
+  const written = w.written;
+  const warnings = w.warnings;
+  let peopleTrashed: string[] = [];
+  try {
+    const old = Object.keys(map).filter((l) => !SPEAKER_LABEL_RE.test(l.trim()));
+    const c = await trashOrphanStubs(deps, old, Object.values(map));
+    peopleTrashed = c.trashed;
+    warnings.push(...c.warnings);
+  } catch {
+    warnings.push('쓰지 않는 인물 노트를 정리하지 못했습니다.');
+  }
+  return { renamed: map, written, peopleCreated: stubs.created, peopleTrashed, warnings };
+}
+
+/**
+ * The shared core of a whole-meeting rename: transcript headers in place (only when some utterance speaker is in
+ * `map`), then the summary/project notes, then the attendees. Names in `map` must be normalised. Calls no serial op.
+ */
+export async function renameWholeNow(
+  deps: AppDeps,
+  meetingPath: string,
+  doc: LoadedDoc,
+  transcript: Transcript | null,
+  map: Record<string, string>,
+): Promise<{ written: string[]; warnings: string[] }> {
+  const written: string[] = [];
   const warnings: string[] = [];
+  if (transcript && doc.transcriptPath) {
+    const renamed = renameSpeakers(transcript, map);
+    if (transcript.utterances.some((u) => u.speaker !== null && Object.prototype.hasOwnProperty.call(map, u.speaker))) {
+      await writeTranscriptSpeakers(deps, doc, transcript, renamed.utterances.map((u) => u.speaker), STALE);
+      written.push(doc.transcriptPath);
+    }
+  }
   try {
     const r = await renameSpeakersInMeetingNotes(deps.vault, notesConfig(deps.settings), meetingPath, map, deps.now());
     for (const w of r.written) if (!written.includes(w)) written.push(w);
@@ -104,7 +139,7 @@ export async function assignSpeakers(
     if (!(e instanceof NotesError)) throw e;
     warnings.push(`참석자 목록의 화자 이름을 갱신하지 못했습니다: ${e.message}`);
   }
-  return { renamed: map, written, peopleCreated: stubs.created, warnings };
+  return { written, warnings };
 }
 
 export type SpeakerScope = 'one' | 'fromHere' | 'all';
@@ -162,7 +197,7 @@ export async function reassignSpeaker(
   if (u.speaker !== input.label || u.startSec !== input.startSec) throw new InvalidInputError(STALE);
   const label = u.speaker;
   if (name === '' || name === label) {
-    return { renamed: {}, written: [], peopleCreated: [], warnings: [], scope: input.scope, changed: [], undo: null, notesUntouched: true };
+    return { renamed: {}, written: [], peopleCreated: [], peopleTrashed: [], warnings: [], scope: input.scope, changed: [], undo: null, notesUntouched: true };
   }
 
   const idx = scopeIndices(transcript, input.fromIndex, input.scope);
@@ -181,6 +216,7 @@ export async function reassignSpeaker(
     renamed: { [label]: name },
     written: [doc.transcriptPath],
     peopleCreated: stubs.created,
+    peopleTrashed: [],
     warnings: [],
     scope: input.scope,
     changed: idx,

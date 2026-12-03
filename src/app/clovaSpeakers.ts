@@ -14,6 +14,7 @@ import {
 import { serialMeetingOp } from './assignProject';
 import { notesConfig, type AppDeps } from './deps';
 import { loadMeeting } from './meeting';
+import { trashOrphanStubs } from './people';
 import { writeTranscriptSpeakers } from './transcriptWrite';
 import { recordingVault, type UndoRecord } from './undo';
 
@@ -54,6 +55,8 @@ export interface ClovaSpeakerApplyResult {
   renamed: Record<string, string>;
   written: string[];
   peopleCreated: string[];
+  /** Untouched People stubs of replaced names that no meeting uses any more (moved to the trash). */
+  peopleTrashed: string[];
   warnings: string[];
   undo: UndoRecord;
 }
@@ -169,12 +172,17 @@ export function applyClovaSpeakers(deps: AppDeps, preview: ClovaSpeakerPreview):
     const stubs = await ensurePeopleStubs(d.vault, normalizeRoot(notesConfig(d.settings).rootFolder), plan.speakers, deps.now());
     if (stubs.failed.length > 0) warnings.push(`사람 노트를 만들지 못했습니다: ${stubs.failed.join(', ')}`);
 
+    const old = [...Object.keys(plan.rename), ...preview.attendeesBefore.filter((n) => !plan.speakers.includes(n))];
+    const orphans = await trashOrphanStubs(d, old, plan.speakers);
+    warnings.push(...orphans.warnings);
+
     const undo = rec.take(CLOVA_UNDO_LABEL, deps.now().getTime());
     return {
       changed: plan.changed.length,
       renamed: plan.rename,
       written: undo.files.map((f) => f.path),
       peopleCreated: stubs.created,
+      peopleTrashed: orphans.trashed,
       warnings,
       undo,
     };
