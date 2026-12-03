@@ -1,9 +1,9 @@
 import { MarkdownRenderer } from 'obsidian';
-import { formatHms, noteNameFromPath, type Advice } from '../../vault';
+import { noteNameFromPath, type Advice } from '../../vault';
 import { describeChange, type ChangeView } from '../logic/changeView';
-import { diffLines } from '../logic/diff';
 import type { FlowEvent, FlowStore } from '../logic/flowStore';
 import { renderError } from '../util';
+import { renderChangeCard } from './changeCards';
 import { textButton } from './dom';
 import type { ScreenContext } from './types';
 
@@ -179,74 +179,16 @@ export class AdviceView {
   }
 
   private renderCard(parent: HTMLElement, v: ChangeView, checked: boolean, done: boolean, applied: boolean, skipped: string | null, a: Advice): void {
-    const disabled = v.disabledReason !== null || done;
-    const card = parent.createEl('label', { cls: 'r2p-change' });
-    if (v.disabledReason !== null) card.addClass('is-disabled');
-    if (applied) card.addClass('is-applied');
-    const head = card.createDiv({ cls: 'r2p-change-head' });
-    const box = head.createEl('input', { type: 'checkbox', cls: 'r2p-change-box', attr: { 'aria-label': `${v.title} 승인` } });
-    box.checked = checked || applied;
-    box.disabled = disabled;
-    box.addEventListener('change', () => this.store.toggle(this.path, v.id, box.checked));
-    const titleBox = head.createDiv({ cls: 'r2p-change-title-box' });
-    const kindRow = titleBox.createDiv({ cls: 'r2p-change-kindrow' });
-    kindRow.createSpan({ cls: 'r2p-change-kind', text: v.kindLabel });
-    if (applied) kindRow.createSpan({ cls: 'r2p-pill is-accent', text: '적용됨' });
-    else if (skipped !== null) kindRow.createSpan({ cls: 'r2p-pill is-warn', text: '건너뜀' });
-    else if (!done) kindRow.createSpan({ cls: 'r2p-change-approve', text: box.checked ? '승인됨' : '승인 안 함' });
-    titleBox.createDiv({ cls: 'r2p-change-title', text: v.title });
-    card.createDiv({ cls: 'r2p-change-target', text: `→ ${v.target}` });
-
-    const body = card.createDiv({ cls: 'r2p-change-body' });
-    if (v.pairs.length > 0) {
-      body.addClass('has-both');
-      for (const p of v.pairs) {
-        this.beforeAfter(body, p.before, p.after, p.badge);
-      }
-    } else if (v.before !== null && v.after !== null) {
-      const c = a.changes.find((x) => x.id === v.id);
-      if (c?.kind === 'update_state' && (v.before.includes('\n') || v.after.includes('\n'))) {
-        const diff = body.createDiv({ cls: 'r2p-diff' });
-        for (const op of diffLines(v.before, v.after)) {
-          if (op.op === 'same') diff.createDiv({ cls: 'r2p-diff-same', text: op.text === '' ? ' ' : op.text });
-          else diff.createDiv({ cls: op.op === 'add' ? 'r2p-diff-add' : 'r2p-diff-del', text: `${op.op === 'add' ? '+ ' : '- '}${op.text}` });
-        }
-      } else {
-        body.addClass('has-both');
-        this.beforeAfter(body, v.before, v.after, null);
-      }
-    } else if (v.after !== null) {
-      const x = body.createDiv({ cls: 'r2p-after' });
-      x.createDiv({ cls: 'r2p-ba-label', text: '추가될 내용' });
-      x.createDiv({ cls: 'r2p-ba-text', text: v.after });
-    }
-    if (v.note) card.createDiv({ cls: 'r2p-hint', text: v.note });
-    if (v.disabledReason) card.createDiv({ cls: 'r2p-hint r2p-change-disabled', text: v.disabledReason });
-    if (skipped !== null) card.createDiv({ cls: 'r2p-hint r2p-change-disabled', text: `건너뜀: ${skipped}` });
     const c = a.changes.find((x) => x.id === v.id);
-    if (c?.rationale) card.createDiv({ cls: 'r2p-hint', text: c.rationale });
-    for (const ev of c?.evidence ?? []) {
-      const ts = ev.timestamp !== null ? `[${formatHms(ev.timestamp)}] ` : '';
-      card.createDiv({
-        cls: ev.verified ? 'r2p-evidence r2p-evidence-ok' : 'r2p-evidence r2p-evidence-warn',
-        text: ev.verified ? `✓ ${ts}"${ev.quote}"` : `⚠ "${ev.quote}" — 전사에서 찾지 못했습니다`,
-      });
-    }
-    if (done) card.addClass('is-done');
-    this.cardEls.set(v.id, { card, box });
-    box.addEventListener('change', () => card.toggleClass('is-checked', box.checked));
-    card.toggleClass('is-checked', box.checked);
-  }
-
-  private beforeAfter(parent: HTMLElement, before: string, after: string, badge: string | null): void {
-    const pair = parent.createDiv({ cls: 'r2p-ba' });
-    const b = pair.createDiv({ cls: 'r2p-before' });
-    b.createDiv({ cls: 'r2p-ba-label', text: '지금' });
-    b.createDiv({ cls: 'r2p-ba-text', text: before });
-    const x = pair.createDiv({ cls: 'r2p-after' });
-    const lab = x.createDiv({ cls: 'r2p-ba-label', text: '바뀐 뒤' });
-    if (badge) lab.createSpan({ cls: 'r2p-pill is-muted', text: badge });
-    x.createDiv({ cls: 'r2p-ba-text', text: after });
+    const lineDiff = c?.kind === 'update_state' && ((v.before ?? '').includes('\n') || (v.after ?? '').includes('\n'));
+    const els = renderChangeCard(
+      parent,
+      v,
+      { checked, done, applied, skipped },
+      { lineDiff, rationale: c?.rationale || null, evidence: c?.evidence ?? [], warnings: [] },
+      (on) => this.store.toggle(this.path, v.id, on),
+    );
+    this.cardEls.set(v.id, els);
   }
 
   /** In-place update after a tick (no re-render, keeps scroll and focus). */

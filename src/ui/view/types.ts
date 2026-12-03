@@ -3,6 +3,7 @@ import type { AppDeps } from '../../app';
 import type { R2PSettings } from '../../types';
 import type { R2PActions } from '../actions';
 import type { RunController } from '../RunController';
+import type { AssistantStore } from '../logic/assistantStore';
 import type { FlowStore } from '../logic/flowStore';
 import type { UndoStore } from '../logic/undoStore';
 import type { WidthClass } from '../logic/layout';
@@ -20,6 +21,8 @@ export interface ViewHost {
   runner: RunController;
   /** Drafts, running advice/ask requests and advice under review, per meeting (outlives the view). */
   flows: FlowStore;
+  /** "말로 시키기" conversations and proposals (outlive the modal). */
+  assistant: AssistantStore;
   /** The last undoable edit (term fix, glossary edit, backfill). */
   undo: UndoStore;
   readonly pluginDir: string;

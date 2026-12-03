@@ -439,6 +439,7 @@ span.r2p-spk-chip { cursor: default; }
 .r2p-evidence { font-size: var(--font-ui-smaller); margin-top: 4px; overflow-wrap: anywhere; }
 .r2p-evidence-ok { color: var(--text-success); }
 .r2p-evidence-warn { color: var(--text-warning); }
+.r2p-change-warn { color: var(--text-warning); }
 .r2p-change-disabled { color: var(--text-warning); }
 .r2p-revise-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .r2p-revise-row input { flex: 1 1 200px; }
@@ -676,3 +677,15 @@ span.r2p-spk-chip { cursor: default; }
 .r2p-backfill-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .r2p-backfill-title { font-weight: 600; overflow-wrap: anywhere; }
 .r2p-backfill-progress { margin: 12px 0; }
+
+/* assistant (말로 고치기 / 말로 시키기) */
+.r2p-assistant .r2p-assistant-sub { margin-bottom: 8px; }
+.r2p-assistant .r2p-assistant-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.r2p-assistant textarea.r2p-assistant-input { width: 100%; resize: vertical; }
+.r2p-assistant .r2p-assistant-count { text-align: right; }
+.r2p-assistant .r2p-assistant-count.is-over { color: var(--text-error); }
+.r2p-assistant .r2p-assistant-running { display: flex; align-items: center; gap: 8px; padding: 12px 0; }
+.r2p-assistant .r2p-assistant-reply { padding: 10px 12px; margin: 8px 0; border-radius: 12px; background: var(--background-secondary); white-space: pre-wrap; }
+.r2p-assistant .r2p-assistant-cards { display: flex; flex-direction: column; gap: 8px; }
+.r2p-assistant .r2p-assistant-dropped { margin-top: 8px; color: var(--text-muted); }
+.is-mobile .r2p-assistant.r2p-modal { width: 100vw; max-width: 100vw; height: 100vh; max-height: 100vh; border-radius: 0; }

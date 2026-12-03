@@ -280,7 +280,7 @@ export class R2PSettingTab extends PluginSettingTab {
       { name: '음성 인식 모델', desc: '녹음을 글로 옮길 때 사용합니다 (오디오 입력을 지원하는 모델).', def: DEFAULT_SETTINGS.transcribe.model, endpoint: 'transcribe', get: () => s.transcribe.model, set: (v) => (s.transcribe.model = v) },
       { name: '정리 모델', desc: '회의록 정리와 프로젝트 맥락 갱신에 사용합니다.', def: DEFAULT_SETTINGS.llm.summarizeModel, endpoint: 'llm', get: () => s.llm.summarizeModel, set: (v) => (s.llm.summarizeModel = v) },
       { name: '경량 모델', desc: '프로젝트 분류 같은 간단한 작업에 사용합니다.', def: DEFAULT_SETTINGS.llm.lightModel, endpoint: 'llm', get: () => s.llm.lightModel, set: (v) => (s.llm.lightModel = v) },
-      { name: '질문·조언 모델', desc: 'GPT 답변 조언과 회의 질문에 사용합니다.', def: DEFAULT_SETTINGS.llm.adviseModel, endpoint: 'llm', get: () => s.llm.adviseModel, set: (v) => (s.llm.adviseModel = v) },
+      { name: '질문·조언 모델', desc: 'GPT 답변 조언과 회의 질문에 사용합니다. ‘말로 고치기’도 조언 모델을 씁니다.', def: DEFAULT_SETTINGS.llm.adviseModel, endpoint: 'llm', get: () => s.llm.adviseModel, set: (v) => (s.llm.adviseModel = v) },
     ];
     const cache = getCachedModels(this.app, s.llm.baseUrl);
     const tcache = getCachedModels(this.app, s.transcribe.baseUrl);

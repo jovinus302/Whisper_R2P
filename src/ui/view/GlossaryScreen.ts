@@ -7,6 +7,7 @@ import { normalizeRoot, vaultPaths } from '../../vault';
 import { filterEntries, groupEntries } from '../logic/glossaryView';
 import { noticeError, offerUndo } from '../util';
 import { openBackfill } from './BackfillModal';
+import { openAssistant } from './AssistantModal';
 import { emptyState, iconButton, textButton } from './dom';
 import { openGlossaryEntry } from './GlossaryEntryModal';
 import type { Screen, ScreenContext } from './types';
@@ -36,6 +37,7 @@ export class GlossaryScreen implements Screen {
     top.createSpan({ cls: 'r2p-topbar-title is-visible', text: '용어집' });
     const actions = top.createDiv({ cls: 'r2p-topbar-actions' });
     textButton(actions, '용어 추가', () => this.addEntry(), { icon: 'plus' });
+    iconButton(actions, 'wand-2', '말로 고치기', () => openAssistant(ctx.host, { meetingPath: null, onChanged: () => void this.load() }));
     textButton(actions, '노트 열기', () => this.openNote(), { icon: 'file-text', cls: 'r2p-open-note' });
     iconButton(actions, 'more-vertical', '더 보기', (e) => this.showMore(e));
 

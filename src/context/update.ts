@@ -67,7 +67,7 @@ function emptyReport(): ContextUpdateReport {
 }
 
 /** `- [ ] task — owner 📅 due ^id` -> `task — owner 📅 due` (no checkbox, no id). */
-function plainActionText(item: ActionItem): string {
+export function plainActionText(item: ActionItem): string {
   return renderActionLine(item, HISTORY_OPTS)
     .replace(/^- \[[ xX]\] /, '')
     .replace(/ \^[A-Za-z0-9-]+$/, '');

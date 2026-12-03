@@ -15,6 +15,7 @@ import { openFixTerm } from './FixTermModal';
 import { RunBar } from './RunPanel';
 import { guardWriting, promptDeleteMeeting, promptRenameMeeting } from './meetingOps';
 import { moveMeetingToProject } from '../../app/assignProject';
+import { openAssistant } from './AssistantModal';
 import { AskTab } from './tabs/AskTab';
 import { GptTab } from './tabs/GptTab';
 import { SummaryTab } from './tabs/SummaryTab';
@@ -107,6 +108,7 @@ export class MeetingScreen implements Screen {
     this.titleEl = top.createSpan({ cls: 'r2p-topbar-title' });
     const actions = top.createDiv({ cls: 'r2p-topbar-actions' });
     textButton(actions, '노트 열기', () => ctx.host.actions.openNoteFile(this.route.path), { icon: 'file-text', cls: 'r2p-open-note' });
+    iconButton(actions, 'wand-2', '말로 고치기', () => this.openAssistant());
     iconButton(actions, 'more-vertical', '더 보기', (e) => this.showMore(e));
     this.runBar = new RunBar(header.createDiv({ cls: 'r2p-runbar-wrap' }), ctx.host, {
       openMeeting: (path, tab) => ctx.navigate({ screen: 'meeting', path, tab }, 'push'),
@@ -173,6 +175,7 @@ export class MeetingScreen implements Screen {
     if (d && d.doc.frontmatter.project && d.doc.frontmatter.project !== UNSORTED_PROJECT && !d.doc.frontmatter.movingFrom) {
       m.addItem((i) => i.setTitle('프로젝트 바꾸기').setIcon('folder-input').onClick(() => this.openMove()));
     }
+    if (d) m.addItem((i) => i.setTitle('말로 고치기').setIcon('wand-2').onClick(() => this.openAssistant()));
     if (d) m.addItem((i) => i.setTitle('용어 고치기').setIcon('spell-check').onClick(() => this.openFix(null, null)));
     m.addItem((i) => i.setTitle('새로고침').setIcon('refresh-cw').onClick(() => void this.load(true)));
     if (d) {
@@ -185,6 +188,18 @@ export class MeetingScreen implements Screen {
       );
     }
     m.showAtMouseEvent(e);
+  }
+
+  private openAssistant(): void {
+    const p = this.route.path;
+    openAssistant(this.ctx.host, {
+      meetingPath: p,
+      onChanged: (np) => {
+        this.noteWrite();
+        if (np && np !== p) this.ctx.navigate({ screen: 'meeting', path: np, tab: this.route.tab }, 'replace');
+        else void this.load(true);
+      },
+    });
   }
 
   private openMove(): void {

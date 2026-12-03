@@ -23,6 +23,8 @@ import { etaText, statusText } from './ui/logic/runView';
 import { RunController } from './ui/RunController';
 import { noticeWithAction } from './ui/util';
 import { HubModal } from './ui/HubModal';
+import { applyAssistantActions, proposeAssistantActions } from './assistant';
+import { AssistantStore } from './ui/logic/assistantStore';
 import { FlowStore, realFlowOps } from './ui/logic/flowStore';
 import { UndoStore } from './ui/logic/undoStore';
 import { keysReady, type HubContext } from './ui/logic/hubActions';
@@ -38,6 +40,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
   actions!: R2PActions;
   index!: MeetingIndex;
   flows!: FlowStore;
+  assistant!: AssistantStore;
   undo = new UndoStore();
   runner!: RunController;
   private headerActions: MeetingHeaderActions | null = null;
@@ -75,6 +78,11 @@ export default class R2PPlugin extends Plugin implements ViewHost {
       viewIsOpen: () => this.app.workspace.getLeavesOfType(VIEW_TYPE_R2P).length > 0,
     }, this.outage);
     this.flows = new FlowStore(realFlowOps(() => this.buildDeps()));
+    this.assistant = new AssistantStore({
+      propose: (o) => proposeAssistantActions(this.buildDeps(), o),
+      apply: (p, ids) => applyAssistantActions(this.buildDeps(), p, ids),
+      now: () => Date.now(),
+    });
     this.registerView(VIEW_TYPE_R2P, (leaf) => new R2PView(leaf, this));
     this.actions.openViewImpl = (r) => void this.openView(r);
     this.actions.openHubImpl = () =>

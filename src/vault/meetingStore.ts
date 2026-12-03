@@ -857,3 +857,27 @@ export async function correctCanonicalSummary(
   await commitMeetingNote(vault, meetingPath, replaced.text, text);
   return { meetingPath, historyId: replaced.historyId, replacedCount: r.counts.reduce((a, b) => a + b, 0), written: [meetingPath] };
 }
+
+/**
+ * Replaces the canonical with a new structured summary (history reason 'correct'; the previous canonical stays in the
+ * history block). Throws InvalidInputError when the canonical is absent/placeholder or nothing changes.
+ */
+export async function rewriteCanonicalSummary(
+  vault: VaultAdapter,
+  meetingPath: string,
+  next: MeetingSummary,
+  now: Date,
+): Promise<{ written: string[]; historyId: string | null }> {
+  const text = await readText(vault, meetingPath);
+  const doc = parseMeetingNote(meetingPath, text);
+  assertCanonicalParseable(meetingPath, text, doc);
+  const canon = doc.canonical;
+  if (!isSubstantive(canon)) throw new InvalidInputError(`정리본이 없거나 자리표시자라 수정할 수 없음: ${meetingPath}`);
+  const normalized = normalizeSummary(next);
+  const markdown = renderCanonicalBody(normalized);
+  if (markdown === canon.markdown) throw new InvalidInputError('바뀐 내용이 없습니다.');
+  const record: CanonicalRecord = { origin: canon.origin, format: 'structured', markdown, summary: normalized };
+  const replaced = replaceCanonicalInText(text, canon, record, 'correct', now);
+  await commitMeetingNote(vault, meetingPath, replaced.text, text);
+  return { written: [meetingPath], historyId: replaced.historyId };
+}
