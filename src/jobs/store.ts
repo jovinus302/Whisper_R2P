@@ -1,5 +1,6 @@
 import type { AudioCacheMeta } from './audioCache';
 import type { SegmentPlan, SegmentPlanItem, SegmentTranscript, Transcript } from '../types';
+import { clonePlain } from '../platform/clone';
 
 /** Minimal text-file IO used by the job store (Obsidian adapter in prod, in-memory fake in tests). */
 export interface JobFileIO {
@@ -210,7 +211,7 @@ export class JobStore {
     const stateAt = job.segments.findIndex((s) => s.index === index);
     if (stateAt < 0) throw new Error(`Unknown segment index ${index}`);
 
-    job.basePlan ??= structuredClone(job.plan);
+    job.basePlan ??= clonePlain(job.plan);
     const shift = subItems.length - 1;
     const items = [...job.plan.items.slice(0, pos), ...subItems, ...job.plan.items.slice(pos + 1)].map((it) => ({ ...it }));
     items.forEach((it, i) => (it.index = i));
