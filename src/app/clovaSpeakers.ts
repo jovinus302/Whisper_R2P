@@ -3,8 +3,7 @@
  * Preview is read-only; apply is ONE serial op with ONE byte-snapshot undo record.
  */
 import { renameSpeakersInMeetingNotes } from '../context';
-import { parseClovaExport, planClovaSpeakers, type BlockKind, type ClovaSpeakerPlan } from '../share';
-import type { Transcript } from '../types';
+import { parseClovaExport, planClovaSpeakers, type BlockKind, type BlockVia, type ClovaSpeakerPlan } from '../share';
 import {
   InvalidInputError,
   NotesError,
@@ -15,7 +14,7 @@ import {
 import { serialMeetingOp } from './assignProject';
 import { notesConfig, type AppDeps } from './deps';
 import { loadMeeting } from './meeting';
-import { writeTranscriptNote } from './transcriptWrite';
+import { writeTranscriptSpeakers } from './transcriptWrite';
 import { recordingVault, type UndoRecord } from './undo';
 
 export const CLOVA_UNDO_LABEL = '클로바 화자 가져오기';
@@ -30,6 +29,7 @@ export interface ClovaWeakBlock {
   from: string | null;
   final: string | null;
   kind: BlockKind;
+  via: BlockVia;
   text: string;
 }
 
@@ -105,6 +105,7 @@ export async function previewClovaSpeakers(
       from: b.from,
       final: b.final,
       kind: b.kind,
+      via: b.via,
       text: oneLine(transcript.utterances[b.index]?.text ?? ''),
     });
   }
@@ -145,14 +146,7 @@ export function applyClovaSpeakers(deps: AppDeps, preview: ClovaSpeakerPreview):
       throw new InvalidInputError(CLOVA_STALE);
     }
 
-    if (plan.changed.length > 0) {
-      const next: Transcript = {
-        ...transcript,
-        utterances: transcript.utterances.map((u, i) => ({ ...u, speaker: plan.finalSpeakers[i] })),
-        gaps: transcript.gaps.map((g) => ({ ...g })),
-      };
-      await writeTranscriptNote(d, doc, next);
-    }
+    if (plan.changed.length > 0) await writeTranscriptSpeakers(d, doc, transcript, plan.finalSpeakers, CLOVA_STALE);
 
     if (Object.keys(plan.rename).length > 0) {
       try {

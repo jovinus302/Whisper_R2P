@@ -19,6 +19,17 @@ export const AMBIGUOUS_MARGIN_RATIO = 0.15;
 export const RENAME_WINNER_SHARE = 0.9; // whole-label rename: >= 90 % of the label's matched seconds won by N
 export const RENAME_OVERLAP_SHARE = 0.75; // ...and N really spoke >= 75 % of the covered time of those blocks
 export const MAX_CLOVA_CHARS = 5_000_000; // UI refuses bigger files
+export const ALIGN_WINDOW_SEC = 120; // anchor pair allowed only if |plugin time - Clova time| <= 120 s
+export const ALIGN_MAX_GRAM_REPEAT = 3; // trigram used for anchors only if it occurs <= 3 times on each side
+export const ALIGN_RUN_CHARS = 8; // an anchor is kept only if a chain neighbour is <= 8 chars away on both sides
+export const ALIGN_RUN_SKEW = 3; // ...and |dPlugin - dClova| <= 3 for that neighbour pair
+export const ALIGN_SLACK_CHARS = 4; // containment is measured in the Clova range widened by 4 chars per side
+export const ALIGN_MIN_BLOCK_CHARS = 6; // shorter (normalised) blocks are never text-matched
+export const ALIGN_MIN_CONTAINMENT = 0.6; // share of the block's trigrams found in its Clova range
+export const ALIGN_MIN_TEXT_SHARE = 0.15; // content check: refuse below 15 % text-matched eligible blocks...
+export const ALIGN_MIN_COMPARE_GRAMS = 200; // ...only if both sides have >= 200 distinct trigrams
+export const ALIGN_MIN_CONTENT_BLOCKS = 5; // ...and >= 5 eligible blocks
+export const ALIGN_MIN_ANCHOR_BLOCKS = 3; // global offset = median of text offsets only with >= 3 text blocks
 
 // ---------------------------------------------------------------- parsing
 
@@ -29,6 +40,7 @@ export interface ClovaTurn {
   /** Key for overlap/purity: the name, or the raw Clova label for unnamed speakers. */
   key: string;
   chars: number;
+  text: string;
 }
 
 export interface ClovaExport {
@@ -114,7 +126,7 @@ export function parseClovaExport(text: string): ClovaExport {
       } else if (!unnamed.includes(key)) {
         unnamed.push(key);
       }
-      turns.push({ startSec: u.startSec, speaker, key, chars: Array.from(u.text).length });
+      turns.push({ startSec: u.startSec, speaker, key, chars: Array.from(u.text).length, text: u.text });
     }
     turns.sort((a, b) => a.startSec - b.startSec); // Array.prototype.sort is stable
   }
@@ -213,6 +225,198 @@ function overlaps(blocks: Span[], order: number[], clova: KeySpan[], o: number):
   return out;
 }
 
+
+/** Overlap of ONE block with the Clova spans shifted by `o` (same arithmetic as `overlaps`). */
+function overlapOne(b: Span, clova: KeySpan[], o: number): Map<string, number> {
+  const m = new Map<string, number>();
+  let k = firstEndingAfter(clova, b.start - o);
+  for (; k < clova.length && clova[k].start + o < b.end; k++) {
+    const ov = Math.min(b.end, clova[k].end + o) - Math.max(b.start, clova[k].start + o);
+    if (ov > 0) m.set(clova[k].key, (m.get(clova[k].key) ?? 0) + ov);
+  }
+  return m;
+}
+
+/** Index of the first Clova span whose end > x (ends are non-decreasing). `x` = start - o. */
+function firstEndingAfter(clova: KeySpan[], x: number): number {
+  let lo = 0;
+  let hi = clova.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (clova[mid].end <= x) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+// ---------------------------------------------------------------- text alignment
+
+export interface TimedText {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface TextBlockMatch {
+  index: number; // plugin block index
+  cLo: number; // Clova stream char range [cLo, cHi), unslacked
+  cHi: number;
+  containment: number;
+  offsetSec: number; // block start - Clova time at cLo
+}
+
+export interface TextAlignment {
+  matches: (TextBlockMatch | null)[]; // per plugin block; null = no confident text match
+  eligible: number; // blocks with >= ALIGN_MIN_BLOCK_CHARS normalised chars
+  distinctGrams: { plugin: number; clova: number };
+  clovaTurnAt: number[]; // Clova stream char -> index into the clova input array
+}
+
+interface Stream {
+  chars: string[];
+  item: number[];
+  time: number[];
+  ranges: [number, number][];
+}
+
+function normChars(s: string): string[] {
+  return Array.from(s.normalize('NFC').toLowerCase()).filter((ch) => /[\p{L}\p{N}]/u.test(ch));
+}
+
+function buildStream(items: TimedText[]): Stream {
+  const st: Stream = { chars: [], item: [], time: [], ranges: [] };
+  items.forEach((it, idx) => {
+    const cs = normChars(it.text);
+    const a = st.chars.length;
+    cs.forEach((ch, k) => {
+      st.chars.push(ch);
+      st.item.push(idx);
+      st.time.push(it.start + ((it.end - it.start) * (k + 0.5)) / cs.length);
+    });
+    st.ranges.push([a, st.chars.length]);
+  });
+  return st;
+}
+
+function gramMap(st: Stream): Map<string, number[]> {
+  const m = new Map<string, number[]>();
+  for (let p = 0; p + 3 <= st.chars.length; p++) {
+    const g = st.chars[p] + st.chars[p + 1] + st.chars[p + 2];
+    const arr = m.get(g);
+    if (arr) arr.push(p);
+    else m.set(g, [p]);
+  }
+  return m;
+}
+
+interface Anchor {
+  p: number;
+  c: number;
+}
+
+/** Longest chain strictly increasing in c; `cands` sorted by p asc, c desc. Deterministic. */
+function longestChain(cands: Anchor[]): Anchor[] {
+  const tails: number[] = []; // index into cands of the pile top for each length
+  const pred: number[] = new Array<number>(cands.length).fill(-1);
+  for (let i = 0; i < cands.length; i++) {
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (cands[tails[mid]].c < cands[i].c) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0) pred[i] = tails[lo - 1];
+    tails[lo] = i;
+  }
+  const out: Anchor[] = [];
+  let k = tails.length > 0 ? tails[tails.length - 1] : -1;
+  while (k >= 0) {
+    out.push(cands[k]);
+    k = pred[k];
+  }
+  return out.reverse();
+}
+
+export function alignByText(plugin: TimedText[], clova: TimedText[], windowSec: number): TextAlignment {
+  const ps = buildStream(plugin);
+  const cs = buildStream(clova);
+  const pg = gramMap(ps);
+  const cg = gramMap(cs);
+
+  const cands: Anchor[] = [];
+  for (const [g, pp] of pg) {
+    const cc = cg.get(g);
+    if (!cc || pp.length > ALIGN_MAX_GRAM_REPEAT || cc.length > ALIGN_MAX_GRAM_REPEAT) continue;
+    for (const p of pp) for (const c of cc) if (Math.abs(ps.time[p] - cs.time[c]) <= windowSec) cands.push({ p, c });
+  }
+  cands.sort((x, y) => x.p - y.p || y.c - x.c);
+  const chain = longestChain(cands);
+
+  const kept: Anchor[] = [];
+  const nearRun = (x: Anchor, y: Anchor): boolean => {
+    const dp = Math.abs(x.p - y.p);
+    const dc = Math.abs(x.c - y.c);
+    return dp <= ALIGN_RUN_CHARS && dc <= ALIGN_RUN_CHARS && Math.abs(dp - dc) <= ALIGN_RUN_SKEW;
+  };
+  chain.forEach((x, k) => {
+    if ((k > 0 && nearRun(x, chain[k - 1])) || (k + 1 < chain.length && nearRun(x, chain[k + 1]))) kept.push(x);
+  });
+
+  const C = cs.chars.length;
+  const matches: (TextBlockMatch | null)[] = [];
+  let eligible = 0;
+  let ai = 0;
+  for (let i = 0; i < plugin.length; i++) {
+    const [a, b] = ps.ranges[i];
+    const L = b - a;
+    while (ai < kept.length && kept[ai].p < a) ai++;
+    let aj = ai;
+    while (aj < kept.length && kept[aj].p < b) aj++;
+    const mine = kept.slice(ai, aj);
+    if (L < ALIGN_MIN_BLOCK_CHARS) {
+      matches.push(null);
+      continue;
+    }
+    eligible++;
+    if (mine.length === 0) {
+      matches.push(null);
+      continue;
+    }
+    const first = mine[0];
+    const last = mine[mine.length - 1];
+    const cLo = Math.max(0, first.c - (first.p - a));
+    const cHi = Math.min(C, last.c + (b - last.p));
+    if (cHi <= cLo) {
+      matches.push(null);
+      continue;
+    }
+    const lo = Math.max(0, cLo - ALIGN_SLACK_CHARS);
+    const hi = Math.min(C, cHi + ALIGN_SLACK_CHARS);
+    const pool = new Map<string, number>();
+    for (let q = lo; q + 3 <= hi; q++) {
+      const g = cs.chars[q] + cs.chars[q + 1] + cs.chars[q + 2];
+      pool.set(g, (pool.get(g) ?? 0) + 1);
+    }
+    let hit = 0;
+    for (let p = a; p + 3 <= b; p++) {
+      const g = ps.chars[p] + ps.chars[p + 1] + ps.chars[p + 2];
+      const n = pool.get(g) ?? 0;
+      if (n > 0) {
+        hit++;
+        pool.set(g, n - 1);
+      }
+    }
+    const containment = hit / Math.max(1, L - 2);
+    if (containment < ALIGN_MIN_CONTAINMENT) {
+      matches.push(null);
+      continue;
+    }
+    matches.push({ index: i, cLo, cHi, containment, offsetSec: plugin[i].start - cs.time[cLo] });
+  }
+  return { matches, eligible, distinctGrams: { plugin: pg.size, clova: cg.size }, clovaTurnAt: cs.item };
+}
+
 // ---------------------------------------------------------------- offset
 
 function purityOf(ovs: Map<string, number>[]): number {
@@ -291,6 +495,10 @@ export function checkClovaTimeline(
 // ---------------------------------------------------------------- matching
 
 export type BlockKind = 'clear' | 'mixed' | 'ambiguous' | 'none' | 'unnamed';
+export type BlockVia = 'text' | 'time';
+
+export const CONTENT_MISMATCH = (n: number, m: number): string =>
+  `내용이 클로바 노트와 거의 맞지 않습니다 (문장이 맞는 블록 ${n}/${m}개). 같은 녹음으로 만든 클로바 노트인지 확인해 주세요.`;
 
 export interface BlockMatch {
   index: number;
@@ -304,6 +512,9 @@ export interface BlockMatch {
   coveredSec: number;
   byName: Record<string, number>; // overlap seconds per named Clova speaker
   final: string | null; // speaker after import
+  via: BlockVia;
+  offsetSec: number; // offset used for this block (text: its own; time: interpolated or global)
+  textScore: number; // containment; 0 for 'time'
 }
 
 export interface LabelMapping {
@@ -327,6 +538,10 @@ export interface ClovaSpeakerPlan {
   speakers: string[]; // real names of finalSpeakers, first appearance = attendees after import
   mixedRatio: number; // seconds of 'mixed' + 'ambiguous' blocks / total block seconds
   warnings: string[]; // ClovaExport.warnings
+  byText: number; // blocks with via 'text'
+  byTime: number; // blocks with via 'time' and kind !== 'none'
+  eligible: number; // TextAlignment.eligible
+  drift: { min: number; max: number } | null; // rounded min/max offsetSec over text blocks; null if none
 }
 
 export type ClovaPlanResult = { ok: true; plan: ClovaSpeakerPlan } | { ok: false; reason: string };
@@ -338,8 +553,8 @@ function matchBlock(
   ov: Map<string, number>,
   named: Set<string>,
   keyRank: Map<string, number>,
-  clova: KeySpan[],
-  offset: number,
+  holdingKeys: string[],
+  meta: { via: BlockVia; offsetSec: number; textScore: number },
 ): BlockMatch {
   const len = span.end - span.start;
   let covered = 0;
@@ -354,6 +569,7 @@ function matchBlock(
     coveredSec: covered,
     byName,
     final: u.speaker,
+    ...meta,
   };
   if (covered < MIN_COVERAGE * len || ov.size === 0) {
     return { ...base, to: null, kind: 'none', share: 0, winnerSec: 0 };
@@ -362,9 +578,7 @@ function matchBlock(
   for (const v of ov.values()) if (v > best) best = v;
   let tied = [...ov.entries()].filter(([, v]) => v >= best - 1e-6).map(([k]) => k);
   if (tied.length > 1) {
-    const holding = tied.filter((k) =>
-      clova.some((s) => s.key === k && s.start + offset <= span.start && span.start < s.end + offset),
-    );
+    const holding = tied.filter((k) => holdingKeys.includes(k));
     if (holding.length === 1) tied = holding;
   }
   tied.sort((a, b) => (keyRank.get(a) ?? 0) - (keyRank.get(b) ?? 0));
@@ -381,6 +595,20 @@ function matchBlock(
   return { ...common, to: winner, kind: 'clear' };
 }
 
+/** Low text share of the eligible blocks, or null when the texts are too small/repetitive to judge (or fine). */
+function contentShare(al: TextAlignment): { n: number; m: number } | null {
+  const textCount = al.matches.filter((x) => x !== null).length;
+  if (
+    al.distinctGrams.plugin >= ALIGN_MIN_COMPARE_GRAMS &&
+    al.distinctGrams.clova >= ALIGN_MIN_COMPARE_GRAMS &&
+    al.eligible >= ALIGN_MIN_CONTENT_BLOCKS &&
+    textCount / al.eligible < ALIGN_MIN_TEXT_SHARE
+  ) {
+    return { n: textCount, m: al.eligible };
+  }
+  return null;
+}
+
 export function planClovaSpeakers(t: PluginTimeline, c: ClovaExport): ClovaPlanResult {
   const fail = (reason: string): ClovaPlanResult => ({ ok: false, reason });
   if (t.utterances.length === 0) return fail('전사 내용이 없습니다.');
@@ -390,21 +618,97 @@ export function planClovaSpeakers(t: PluginTimeline, c: ClovaExport): ClovaPlanR
   if (c.names.length === 0) {
     return fail('클로바 노트에 이름이 지정된 화자가 없습니다. 클로바노트에서 화자 이름을 지정한 뒤 다시 내보내 주세요.');
   }
-  const lengthProblem = checkClovaTimeline(t, c, 0, 'length');
-  if (lengthProblem) return fail(lengthProblem);
 
   const spans = pluginSpans(t);
   const order = spans.map((_, i) => i).sort((a, b) => spans[a].start - spans[b].start || a - b);
   const clova = clovaSpans(c);
-  const offsetSec = estimateOffset(spans, order, clova);
+  const pluginItems: TimedText[] = t.utterances.map((u, i) => ({ start: spans[i].start, end: spans[i].end, text: u.text }));
+  const clovaItems: TimedText[] = c.turns.map((turn, j) => ({ start: clova[j].start, end: clova[j].end, text: turn.text }));
+
+  const lengthProblem = checkClovaTimeline(t, c, 0, 'length');
+  if (lengthProblem) {
+    if (contentShare(alignByText(pluginItems, clovaItems, Infinity))) {
+      const P = lastPluginEnd(t).length;
+      return fail(
+        `녹음 길이가 다르고 (이 회의 ${formatHms(P)}, 클로바 노트 ${formatHms(c.durationSec ?? 0)}) 내용도 거의 맞지 않습니다. 다른 회의의 클로바 노트로 보입니다.`,
+      );
+    }
+    return fail(lengthProblem);
+  }
+
+  const al = alignByText(pluginItems, clovaItems, ALIGN_WINDOW_SEC);
+  const textMatches = al.matches.filter((x): x is TextBlockMatch => x !== null);
+  const textCount = textMatches.length;
+  const low = contentShare(al);
+  if (low) return fail(CONTENT_MISMATCH(low.n, low.m));
+
+  let offsetSec: number;
+  if (textCount >= ALIGN_MIN_ANCHOR_BLOCKS) {
+    const sorted = textMatches.map((m) => m.offsetSec).sort((x, y) => x - y);
+    offsetSec = Math.round(sorted[Math.floor((sorted.length - 1) / 2)]);
+  } else {
+    offsetSec = estimateOffset(spans, order, clova);
+  }
   const startProblem = checkClovaTimeline(t, c, offsetSec, 'lastStart');
   if (startProblem) return fail(startProblem);
 
   const named = new Set(c.names);
   const keyRank = new Map<string, number>();
   for (const turn of c.turns) if (!keyRank.has(turn.key)) keyRank.set(turn.key, keyRank.size);
-  const ovs = overlaps(spans, order, clova, offsetSec);
-  const blocks = t.utterances.map((u, i) => matchBlock(i, u, spans[i], ovs[i], named, keyRank, clova, offsetSec));
+
+  // nearest text-matched block before / after each block (by transcript index)
+  const n = t.utterances.length;
+  const prevText: number[] = new Array<number>(n).fill(-1);
+  const nextText: number[] = new Array<number>(n).fill(-1);
+  for (let i = 0, last = -1; i < n; i++) {
+    prevText[i] = last;
+    if (al.matches[i]) last = i;
+  }
+  for (let i = n - 1, next = -1; i >= 0; i--) {
+    nextText[i] = next;
+    if (al.matches[i]) next = i;
+  }
+
+  const blocks = t.utterances.map((u, i) => {
+    const m = al.matches[i];
+    const len = spans[i].end - spans[i].start;
+    if (m) {
+      const ov = new Map<string, number>();
+      const width = m.cHi - m.cLo;
+      const counts = new Map<string, number>();
+      for (let q = m.cLo; q < m.cHi; q++) {
+        const key = c.turns[al.clovaTurnAt[q]].key;
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+      for (const [key, cnt] of counts) ov.set(key, (cnt / width) * len);
+      const holding = [c.turns[al.clovaTurnAt[m.cLo]].key];
+      return matchBlock(i, u, spans[i], ov, named, keyRank, holding, {
+        via: 'text',
+        offsetSec: m.offsetSec,
+        textScore: m.containment,
+      });
+    }
+    const p = prevText[i];
+    const nx = nextText[i];
+    let o = offsetSec;
+    if (p >= 0 && nx >= 0) {
+      const op = al.matches[p]!.offsetSec;
+      const on = al.matches[nx]!.offsetSec;
+      const sp = spans[p].start;
+      const sn = spans[nx].start;
+      o = sn === sp ? op : op + ((on - op) * (spans[i].start - sp)) / (sn - sp);
+    } else if (p >= 0) {
+      o = al.matches[p]!.offsetSec;
+    } else if (nx >= 0) {
+      o = al.matches[nx]!.offsetSec;
+    }
+    const ov = overlapOne(spans[i], clova, o);
+    const holding: string[] = [];
+    for (let k = firstEndingAfter(clova, spans[i].start - o); k < clova.length && clova[k].start + o <= spans[i].start; k++) {
+      holding.push(clova[k].key);
+    }
+    return matchBlock(i, u, spans[i], ov, named, keyRank, holding, { via: 'time', offsetSec: o, textScore: 0 });
+  });
   if (!blocks.some((b) => b.to !== null)) return fail('클로바 노트와 시간이 겹치는 발언이 없습니다.');
 
   // whole-label renames
@@ -485,6 +789,16 @@ export function planClovaSpeakers(t: PluginTimeline, c: ClovaExport): ClovaPlanR
       speakers,
       mixedRatio: total > 0 ? weak / total : 0,
       warnings: c.warnings,
+      byText: textCount,
+      byTime: blocks.filter((b) => b.via === 'time' && b.kind !== 'none').length,
+      eligible: al.eligible,
+      drift:
+        textCount > 0
+          ? {
+              min: Math.round(Math.min(...textMatches.map((m) => m.offsetSec))),
+              max: Math.round(Math.max(...textMatches.map((m) => m.offsetSec))),
+            }
+          : null,
     },
   };
 }

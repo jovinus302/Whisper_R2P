@@ -16,6 +16,9 @@ function block(i: number, over: Partial<BlockMatch> = {}): BlockMatch {
     coveredSec: 60,
     byName: { 김하늘: 60 },
     final: '김하늘',
+    via: 'text',
+    offsetSec: 0,
+    textScore: 1,
     ...over,
   };
 }
@@ -32,6 +35,10 @@ function plan(over: Partial<ClovaSpeakerPlan> = {}): ClovaSpeakerPlan {
     speakers: ['김하늘'],
     mixedRatio: 0,
     warnings: [],
+    byText: 0,
+    byTime: 0,
+    eligible: 0,
+    drift: null,
     ...over,
   };
 }
@@ -134,14 +141,46 @@ describe('clovaPreviewView', () => {
       from: i === 0 ? null : '화자 1',
       final: i === 1 ? null : '이준',
       kind: (['ambiguous', 'none', 'unnamed'] as const)[i % 3],
+      via: (i === 2 ? 'time' : 'text') as 'time' | 'text',
       text: `내용 ${i}`,
     }));
     const v = clovaPreviewView(preview({ weak }));
     expect(v.weak).toHaveLength(21);
     expect(v.weak[0]).toBe('[1:05] (화자 미상) → 이준 · 애매함 · 내용 0');
     expect(v.weak[1]).toBe('[1:06] 화자 1 → (화자 미상) · 겹침 없음 · 내용 1');
-    expect(v.weak[2]).toBe('[1:07] 화자 1 → 이준 · 클로바 이름 없음 · 내용 2');
+    expect(v.weak[2]).toBe('[1:07] 화자 1 → 이준 · 클로바 이름 없음 · 시간 기준 · 내용 2');
     expect(v.weak[20]).toBe('외 3개');
+  });
+});
+
+describe('clovaPreviewView text alignment', () => {
+  it('words the by-text / by-time note in its three variants', () => {
+    expect(clovaPreviewView(preview({}, { byText: 5, byTime: 2, eligible: 7 })).notes[0]).toBe(
+      '문장이 맞는 블록 5개는 문장 위치로, 2개는 시간으로 화자를 정했습니다.',
+    );
+    expect(clovaPreviewView(preview({}, { byText: 5, byTime: 0, eligible: 5 })).notes[0]).toBe(
+      '문장이 맞는 블록 5개의 화자를 문장 위치로 정했습니다.',
+    );
+    expect(clovaPreviewView(preview({}, { byText: 0, byTime: 4, eligible: 4 })).notes[0]).toBe(
+      '문장으로 맞출 수 있는 블록이 없어 4개 모두 시간으로 화자를 정했습니다.',
+    );
+  });
+
+  it('replaces the constant-offset sentence with the drift sentence from 3 s on', () => {
+    const v = clovaPreviewView(preview({}, { byText: 3, byTime: 0, eligible: 3, offsetSec: -10, drift: { min: -50, max: -3 } }));
+    expect(v.notes).toEqual([
+      '문장이 맞는 블록 3개의 화자를 문장 위치로 정했습니다.',
+      '이 회의의 블록 시각이 클로바 노트와 최대 50초 어긋나 있어 문장 위치로 맞췄습니다.',
+    ]);
+    const small = clovaPreviewView(preview({}, { byText: 3, byTime: 0, eligible: 3, offsetSec: 2, drift: { min: 1, max: 2 } }));
+    expect(small.notes[1]).toBe('클로바 노트 시각이 2초 이르게 적혀 있어 맞춰서 비교했습니다.');
+  });
+
+  it('warns when most eligible blocks fell back to time', () => {
+    const warn = '문장이 맞지 않아 시간으로 정한 블록이 많습니다. 이 회의는 블록 시각이 클로바 노트와 어긋날 수 있으니 적용한 뒤 블록별로 확인해 주세요.';
+    expect(clovaPreviewView(preview({}, { byText: 1, byTime: 3, eligible: 4 })).warnings).toEqual([warn]);
+    expect(clovaPreviewView(preview({}, { byText: 3, byTime: 1, eligible: 4 })).warnings).toEqual([]);
+    expect(clovaPreviewView(preview({}, { byText: 0, byTime: 0, eligible: 4 })).warnings).toEqual([]);
   });
 });
 

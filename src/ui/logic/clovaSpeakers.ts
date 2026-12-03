@@ -39,6 +39,15 @@ export function clovaPreviewView(p: ClovaSpeakerPreview): ClovaPreviewView {
   });
 
   const notes: string[] = [];
+  if (plan.byText > 0) {
+    notes.push(
+      plan.byTime > 0
+        ? `문장이 맞는 블록 ${plan.byText}개는 문장 위치로, ${plan.byTime}개는 시간으로 화자를 정했습니다.`
+        : `문장이 맞는 블록 ${plan.byText}개의 화자를 문장 위치로 정했습니다.`,
+    );
+  } else if (plan.byTime > 0) {
+    notes.push(`문장으로 맞출 수 있는 블록이 없어 ${plan.byTime}개 모두 시간으로 화자를 정했습니다.`);
+  }
   for (const l of plan.labels) {
     if (l.dissolved && l.label !== null) {
       notes.push(`‘${l.label}’은(는) 여러 사람으로 나뉘어 요약·할 일의 ‘${l.label}’ 표기는 그대로 둡니다. 필요하면 요약에서 직접 고쳐 주세요.`);
@@ -50,7 +59,10 @@ export function clovaPreviewView(p: ClovaSpeakerPreview): ClovaPreviewView {
   if (n.none > 0) notes.push(`클로바 노트와 시간이 겹치지 않는 블록 ${n.none}개는 그대로 둡니다.`);
   if (n.unnamed > 0) notes.push(`클로바에서도 이름이 없는 화자의 블록 ${n.unnamed}개는 그대로 둡니다.`);
   const o = plan.offsetSec;
-  if (o !== 0) notes.push(`클로바 노트 시각이 ${Math.abs(o)}초 ${o > 0 ? '이르게' : '늦게'} 적혀 있어 맞춰서 비교했습니다.`);
+  const maxDrift = plan.drift ? Math.max(Math.abs(plan.drift.min), Math.abs(plan.drift.max)) : 0;
+  if (plan.drift !== null && maxDrift >= 3) {
+    notes.push(`이 회의의 블록 시각이 클로바 노트와 최대 ${maxDrift}초 어긋나 있어 문장 위치로 맞췄습니다.`);
+  } else if (o !== 0) notes.push(`클로바 노트 시각이 ${Math.abs(o)}초 ${o > 0 ? '이르게' : '늦게'} 적혀 있어 맞춰서 비교했습니다.`);
   if (p.attendeesChange) {
     notes.push(`참석자: ${p.attendeesBefore.join(', ') || '없음'} → ${p.attendeesAfter.join(', ') || '없음'}`);
   }
@@ -63,11 +75,15 @@ export function clovaPreviewView(p: ClovaSpeakerPreview): ClovaPreviewView {
   if (plan.mixedRatio > 0.4) {
     warnings.push('이 회의의 화자 구분이 클로바와 많이 달라 여러 사람이 섞인 블록이 많습니다. 적용한 뒤 블록별로 확인해 주세요.');
   }
+  if (plan.eligible > 0 && plan.byText / plan.eligible < 0.5 && plan.byTime > 0) {
+    warnings.push('문장이 맞지 않아 시간으로 정한 블록이 많습니다. 이 회의는 블록 시각이 클로바 노트와 어긋날 수 있으니 적용한 뒤 블록별로 확인해 주세요.');
+  }
   warnings.push(...plan.warnings);
 
   const weak = p.weak.slice(0, WEAK_LIMIT).map((w) => {
     const kind = KIND_LABEL[w.kind] ?? w.kind;
-    return `[${formatClock(w.startSec)}] ${w.from ?? UNKNOWN} → ${w.final ?? UNKNOWN} · ${kind} · ${w.text}`;
+    const via = w.via === 'time' && w.kind !== 'none' ? ' · 시간 기준' : '';
+    return `[${formatClock(w.startSec)}] ${w.from ?? UNKNOWN} → ${w.final ?? UNKNOWN} · ${kind}${via} · ${w.text}`;
   });
   if (p.weak.length > WEAK_LIMIT) weak.push(`외 ${p.weak.length - WEAK_LIMIT}개`);
 

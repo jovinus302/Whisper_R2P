@@ -11,9 +11,11 @@ import {
 } from '../vault';
 import { notesConfig, type AppDeps } from './deps';
 import { loadMeeting } from './meeting';
-import { writeTranscriptNote } from './transcriptWrite';
+import { writeTranscriptSpeakers } from './transcriptWrite';
 
 export { normalizeSpeakerName } from '../vault';
+
+const STALE = '전사 노트가 바뀌었습니다. 화면을 새로고침한 뒤 다시 시도해 주세요.';
 
 export interface SpeakerInfo {
   label: string;
@@ -83,7 +85,7 @@ export async function assignSpeakers(
   }
 
   const renamed = renameSpeakers(transcript, map);
-  await writeTranscriptNote(deps, doc, renamed);
+  await writeTranscriptSpeakers(deps, doc, transcript, renamed.utterances.map((u) => u.speaker), STALE);
   const root = normalizeRoot(notesConfig(deps.settings).rootFolder);
   const stubs = await ensurePeopleStubs(deps.vault, root, Object.values(map), deps.now());
   const written = [doc.transcriptPath];
@@ -155,10 +157,9 @@ export async function reassignSpeaker(
   const { doc, transcript } = await loadMeeting(deps, meetingPath);
   if (!transcript || !doc.transcriptPath) throw new InvalidInputError('전사 노트를 찾을 수 없습니다.');
   const u = transcript.utterances[input.fromIndex];
-  const stale = '전사 노트가 바뀌었습니다. 화면을 새로고침한 뒤 다시 시도해 주세요.';
-  if (!u) throw new InvalidInputError(stale);
+  if (!u) throw new InvalidInputError(STALE);
   if (!u.speaker) throw new InvalidInputError('화자 미상 발언은 이름을 바꿀 수 없습니다.');
-  if (u.speaker !== input.label || u.startSec !== input.startSec) throw new InvalidInputError(stale);
+  if (u.speaker !== input.label || u.startSec !== input.startSec) throw new InvalidInputError(STALE);
   const label = u.speaker;
   if (name === '' || name === label) {
     return { renamed: {}, written: [], peopleCreated: [], warnings: [], scope: input.scope, changed: [], undo: null, notesUntouched: true };
@@ -171,13 +172,9 @@ export async function reassignSpeaker(
     return { ...r, scope: 'all', changed: all, undo: null, notesUntouched: false };
   }
 
-  const next: Transcript = {
-    ...transcript,
-    utterances: transcript.utterances.map((x) => ({ ...x })),
-    gaps: transcript.gaps.map((g) => ({ ...g })),
-  };
-  for (const i of idx) next.utterances[i].speaker = name;
-  await writeTranscriptNote(deps, doc, next);
+  const to = transcript.utterances.map((x) => x.speaker);
+  for (const i of idx) to[i] = name;
+  await writeTranscriptSpeakers(deps, doc, transcript, to, STALE);
   const root = normalizeRoot(notesConfig(deps.settings).rootFolder);
   const stubs = await ensurePeopleStubs(deps.vault, root, [name], deps.now());
   return {
@@ -203,12 +200,8 @@ export async function undoSpeakerReassign(
   if (undo.indices.some((i) => transcript.utterances[i]?.speaker !== undo.to)) {
     throw new InvalidInputError('그 사이 전사가 바뀌어 되돌릴 수 없습니다.');
   }
-  const next: Transcript = {
-    ...transcript,
-    utterances: transcript.utterances.map((x) => ({ ...x })),
-    gaps: transcript.gaps.map((g) => ({ ...g })),
-  };
-  for (const i of undo.indices) next.utterances[i].speaker = undo.from;
-  await writeTranscriptNote(deps, doc, next);
+  const to = transcript.utterances.map((x) => x.speaker);
+  for (const i of undo.indices) to[i] = undo.from;
+  await writeTranscriptSpeakers(deps, doc, transcript, to, '그 사이 전사가 바뀌어 되돌릴 수 없습니다.');
   return { written: [doc.transcriptPath] };
 }
