@@ -1,3 +1,4 @@
+import type { ProjectChoice } from '../../vault';
 import { formatDuration } from './progress';
 import type { OutageView, RunOutcome, RunSnapshot } from './runTypes';
 
@@ -91,4 +92,12 @@ export const BACKGROUND_HINT_DESKTOP = '이 화면을 벗어나거나 창을 닫
 
 export function hiddenBanner(hiddenSec: number): string {
   return `앱이 백그라운드에 있던 ${formatDuration(hiddenSec)} 동안 처리가 멈췄을 수 있습니다. 진행이 없으면 중단한 뒤 이어서 처리해 주세요.`;
+}
+
+/** The project line of the done card. */
+export function projectOutcomeText(c: ProjectChoice): string {
+  if (c.project === 'Unsorted') return `프로젝트: 미분류${c.suggestedProject ? ` · 추천: ${c.suggestedProject}` : ''}`;
+  if (c.autoCreated) return `프로젝트: ${c.project} (자동 · 새로 만듦)`;
+  if (c.method === 'llm') return `프로젝트: ${c.project} (자동)`;
+  return `프로젝트: ${c.project}`;
 }

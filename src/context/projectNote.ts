@@ -28,12 +28,18 @@ export const PROJECT_HEADINGS = {
 /** Template line of the glossary section; a glossary containing only this counts as empty. */
 export const GLOSSARY_TEMPLATE_LINE = '- 용어: 설명';
 
-export function renderNewProjectNote(project: string, now: Date): string {
+export function renderNewProjectNote(project: string, now: Date, opts: { autoCreatedFrom?: string } = {}): string {
   const fm = renderFrontmatter([
     ['type', 'project-context'],
     ['project', project],
     ['updated', localDate(now)],
     ['last_meeting', null],
+    ...(opts.autoCreatedFrom !== undefined
+      ? ([
+          ['auto_created', true],
+          ['auto_created_from', `[[${opts.autoCreatedFrom}]]`],
+        ] as Array<[string, true | string]>)
+      : []),
   ]);
   const block = (name: string, heading: string): string => `## ${heading}\n\n${renderBlock(name, '')}\n\n`;
   return (

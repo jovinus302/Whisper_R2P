@@ -104,4 +104,17 @@ describe('classifyProject', () => {
   it('answer fixtures are schema-valid', () => {
     expect(validateJson(CLASSIFY_SCHEMA, { project: null, is_new: false, confidence: 'low', reason: 'x' })).toEqual([]);
   });
+
+  it('allowNew: with no project the model is still asked, and a new name carries confidence and is_new', async () => {
+    const none = new FakeLlm([]);
+    const early = await classifyProject(none, input({ projects: [] }));
+    expect(early.project).toBe(UNSORTED_PROJECT);
+    expect(none.calls).toHaveLength(0);
+
+    const llm = new FakeLlm([answer({ project: '감마 출시', is_new: true, confidence: 'high' })]);
+    const r = await classifyProject(llm, input({ projects: [], allowNew: true }));
+    expect(llm.calls).toHaveLength(1);
+    expect(r).toMatchObject({ project: UNSORTED_PROJECT, method: 'llm', suggestedProject: '감마 출시', suggestedConfidence: 'high', suggestedIsNew: true });
+    expect(String(llm.calls[0].messages[1].content)).toContain('(없음)');
+  });
 });

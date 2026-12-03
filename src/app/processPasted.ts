@@ -12,6 +12,7 @@ export interface PastedTranscriptInput {
   project?: string;
   attendees: string[];
   startedAt: Date;
+  titleAuto?: boolean;
 }
 
 export interface ProcessPastedResult {
@@ -41,6 +42,7 @@ export async function processPastedTranscript(
     durationMin: durationSec >= 60 ? Math.round(durationSec / 60) : undefined,
     project: input.project?.trim() || undefined,
     attendees,
+    autoTitle: input.titleAuto === true || input.title.trim() === '',
   };
   const glossary = await transcriptionGlossary(deps, input.project);
   const final = await summarizeAndWrite(deps, { meta, transcript: parsed.transcript, glossary, onStage, signal });

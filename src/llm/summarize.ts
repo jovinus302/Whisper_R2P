@@ -3,6 +3,7 @@ import type { LlmClient, MeetingMeta, Transcript } from '../types';
 import { LlmCallError, SPEAKER_LABEL_RE, cleanPersonName, guardDueAgainstTask, isIsoDate, normalizeForCompare, normalizeSummary, parseHms } from '../vault';
 import { buildSummarizeSystem, buildSummarizeUser, SUMMARY_SCHEMA } from './prompts/summarize';
 import { callStructured } from './structured';
+import { cleanMeetingTitle } from './meetingTitle';
 
 export interface SummarizeInput {
   transcript: Transcript;
@@ -26,6 +27,7 @@ interface RawSummary {
   attendees_detected: string[];
   new_people: string[];
   new_project: string | null;
+  meeting_title?: string;
 }
 
 const MAX_SUMMARY_LINES = 10;
@@ -61,6 +63,7 @@ export async function summarizeMeeting(llm: LlmClient, input: SummarizeInput): P
   const mapped = mapSummaryJson(res.value, input);
   return {
     summary: mapped.summary,
+    meetingTitle: cleanMeetingTitle((res.value as RawSummary).meeting_title),
     model: input.model,
     warnings: mapped.warnings,
     repaired: res.repaired,

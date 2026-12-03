@@ -82,6 +82,33 @@ describe('summarization prompt assembly', () => {
   });
 });
 
+describe('meeting title', () => {
+  it('maps and cleans meeting_title; a missing one gives null', async () => {
+    const llm = new FakeLlm([jsonResult(rawSummaryJson({ meeting_title: '"2026-12-03 베타 출시 점검"' }))]);
+    expect((await summarizeMeeting(llm, input())).meetingTitle).toBe('베타 출시 점검');
+    const generic = new FakeLlm([jsonResult(rawSummaryJson({ meeting_title: '회의' }))]);
+    expect((await summarizeMeeting(generic, input())).meetingTitle).toBeNull();
+    // a reply without the field fails the strict schema once and is repaired by the second call
+    const raw = rawSummaryJson() as Record<string, unknown>;
+    delete raw.meeting_title;
+    const repaired = new FakeLlm([jsonResult(raw), jsonResult(rawSummaryJson())]);
+    const r = await summarizeMeeting(repaired, input());
+    expect(r.repaired).toBe(true);
+    expect(r.meetingTitle).toBe('베타 출시 일정 점검');
+  });
+
+  it('labels a placeholder title as the file name, and a typed title as the user title', () => {
+    const auto = buildSummarizeUser(input({ meta: makeMeta({ title: 'Recording_0412', autoTitle: true }) }));
+    expect(auto).toContain('title: (정해지지 않음; 녹음 파일 이름: Recording_0412)');
+    const typed = buildSummarizeUser(input({ meta: makeMeta({ title: '직접 정한 제목' }) }));
+    expect(typed).toContain('title: 직접 정한 제목 (사용자가 정한 제목)');
+  });
+
+  it('the schema requires meeting_title', () => {
+    expect(SUMMARY_SCHEMA.required).toContain('meeting_title');
+  });
+});
+
 describe('summarizeMeeting', () => {
   it('sends model, schema name, no temperature and returns a mapped summary', async () => {
     const llm = new FakeLlm([{ ...jsonResult(rawSummaryJson()), usage: { promptTokens: 100, completionTokens: 50 } }]);

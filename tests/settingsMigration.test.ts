@@ -48,4 +48,11 @@ describe('migrateSettings', () => {
     expect(out?.settingsVersion).toBe(SETTINGS_VERSION);
     expect(saved).toEqual({ maxSegmentSeconds: 300 });
   });
+
+  it('drops non-boolean auto-organise toggles and keeps booleans', () => {
+    const bad = migrateSettings({ quickStart: 'yes', autoTitle: 1, autoCreateProject: null }) as Record<string, unknown>;
+    expect('quickStart' in bad || 'autoTitle' in bad || 'autoCreateProject' in bad).toBe(false);
+    const ok = migrateSettings({ quickStart: false, autoTitle: false, autoCreateProject: true }) as Record<string, unknown>;
+    expect(ok).toMatchObject({ quickStart: false, autoTitle: false, autoCreateProject: true });
+  });
 });

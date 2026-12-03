@@ -167,6 +167,16 @@ export class RunController {
     return this.running;
   }
 
+  /** A run is writing notes or project context right now. */
+  writesVault(): boolean {
+    return this.running && (this.step === 'summarize' || this.step === 'save');
+  }
+
+  /** The current run targets this meeting note (reprocess in place). */
+  targets(path: string): boolean {
+    return this.running && this.targetPath === path;
+  }
+
   subscribe(fn: (s: RunSnapshot | null) => void): () => void {
     this.subs.add(fn);
     this.hideNotice();
@@ -317,6 +327,7 @@ export class RunController {
       {
         source: { blob: f, name: f.name, lastModified: f.lastModified },
         title: v.title,
+        titleAuto: v.titleAuto,
         project: v.project,
         attendees: v.attendees,
         startedAt: v.startedAt,
@@ -357,7 +368,8 @@ export class RunController {
         return {
           type: 'done',
           notePath: res.notePath,
-          title: v.title.trim() !== '' ? v.title.trim() : res.notePath.replace(/^.*\//, '').replace(/\.md$/, ''),
+          title: res.final.title,
+          titleAuto: res.final.titleAuto,
           final: res.final,
           segmentCount: res.segmentCount,
           resumed: res.resumed,
@@ -373,14 +385,15 @@ export class RunController {
     const v = req.form;
     const r = await processPastedTranscript(
       this.getDeps(),
-      { text: req.text, title: v.title, project: v.project, attendees: v.attendees, startedAt: v.startedAt },
+      { text: req.text, title: v.title, titleAuto: v.titleAuto, project: v.project, attendees: v.attendees, startedAt: v.startedAt },
       (stage) => this.onProgress({ stage, segmentIndex: 0, segmentCount: 0 }, null),
       abort.signal,
     );
     return {
       type: 'done',
       notePath: r.notePath,
-      title: v.title.trim() !== '' ? v.title.trim() : '붙여넣은 전사문',
+      title: r.final.title,
+      titleAuto: r.final.titleAuto,
       final: r.final,
       segmentCount: null,
       resumed: false,

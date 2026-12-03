@@ -478,6 +478,34 @@ export class R2PSettingTab extends PluginSettingTab {
           await this.save();
         }),
       );
+    new Setting(containerEl).setName('자동 정리').setHeading();
+    new Setting(containerEl)
+      .setName('회의 제목 자동 생성')
+      .setDesc('제목을 비워 두거나 파일 이름 그대로 두면, 요약할 때 회의 내용으로 짧은 제목을 만듭니다.')
+      .addToggle((t) =>
+        t.setValue(s.autoTitle).onChange(async (v) => {
+          s.autoTitle = v;
+          await this.save();
+        }),
+      );
+    new Setting(containerEl)
+      .setName('맞는 프로젝트가 없으면 새로 만들기')
+      .setDesc('기존 프로젝트 중 맞는 것이 없고 회의가 분명히 새 프로젝트에 관한 것일 때만 새로 만듭니다. 끄면 미분류에 두고 추천만 표시합니다. 회의 화면에서 언제든 다른 프로젝트로 옮길 수 있습니다.')
+      .addToggle((t) =>
+        t.setValue(s.autoCreateProject).onChange(async (v) => {
+          s.autoCreateProject = v;
+          await this.save();
+        }),
+      );
+    new Setting(containerEl)
+      .setName('녹음 파일을 고르면 바로 시작')
+      .setDesc('파일을 고르면 제목·프로젝트·참석자를 자동으로 정해 바로 처리합니다. 직접 정하려면 ‘세부 지정’을 먼저 펼치세요.')
+      .addToggle((t) =>
+        t.setValue(s.quickStart).onChange(async (v) => {
+          s.quickStart = v;
+          await this.save();
+        }),
+      );
     this.langSetting(containerEl, '음성 언어', '녹음에서 쓰는 말', () => s.language, (v) => (s.language = v), DEFAULT_SETTINGS.language);
     this.langSetting(containerEl, '정리본 언어', '회의록을 쓰는 언어', () => s.outputLanguage, (v) => (s.outputLanguage = v), DEFAULT_SETTINGS.outputLanguage);
     new Setting(containerEl)

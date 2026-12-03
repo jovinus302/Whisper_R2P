@@ -30,6 +30,8 @@ export interface RecordingInput {
   attendees: string[];
   /** Local start time of the meeting (date/time of the note). */
   startedAt: Date;
+  /** The title is a placeholder (prefilled file name), not typed by the user. Empty title is always automatic. */
+  titleAuto?: boolean;
 }
 
 export type RecordingStage = PipelineStage | FinalizeStage;
@@ -209,6 +211,7 @@ export async function processRecording(
     attendees,
     sourceFile: source.name,
     fingerprint: info.fingerprint,
+    autoTitle: input.titleAuto === true || input.title.trim() === '',
   };
 
   let final: FinalizeResult;

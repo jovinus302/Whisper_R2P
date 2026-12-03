@@ -8,8 +8,10 @@ import {
   normalizeRoot,
   parseActionLine,
   parseMeetingNote,
+  setMeetingTitle,
   type ContextUpdate,
 } from '../vault';
+import { serialMeetingOp } from './assignProject';
 import { errorMessage, notesConfig, type AppDeps } from './deps';
 
 /**
@@ -139,4 +141,13 @@ export async function contextPackText(
   const text = await deps.vault.read(r.path);
   if (text === null) throw new NoteNotFoundError(r.path);
   return { text, chars: text.length, path: r.path, written: r.written };
+}
+
+/** Changes the shown title of a meeting (frontmatter + H1); the file name stays. */
+export function renameMeetingTitle(
+  deps: AppDeps,
+  meetingPath: string,
+  title: string,
+): Promise<{ written: string[]; title: string; warnings: string[] }> {
+  return serialMeetingOp(() => setMeetingTitle(deps.vault, meetingPath, title));
 }

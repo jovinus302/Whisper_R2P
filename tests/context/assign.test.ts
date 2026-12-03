@@ -3,7 +3,7 @@ import { FakeVault } from '../vault/fakeVault';
 import { FakeLlm, jsonResult } from '../llm/fakeLlm';
 import { makeMeta, makeTranscript, rawSummaryJson } from '../llm/fixtures';
 import { InvalidInputError, appendAnalysis, promoteAnalysisToCanonical, readMeetingDoc } from '../../src/vault';
-import { assignMeetingProject } from '../../src/context/assign';
+import { assignMeetingProject, moveMeetingProject } from '../../src/context/assign';
 import { listUnsortedMeetings } from '../../src/context/indexNote';
 import { processMeeting, type NotesDeps } from '../../src/context/pipeline';
 import { readProjectContext } from '../../src/context/projectStore';
@@ -78,16 +78,111 @@ describe('assignMeetingProject', () => {
     expect(r.created).toBe(true);
   });
 
-  it('refuses to move a meeting between two real projects and writes nothing', async () => {
+  it('moves a meeting between two real projects', async () => {
     const v = new FakeVault();
     await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {
       meta: makeMeta({ project: '베타' }),
       transcript: makeTranscript(),
     });
+    const r = await moveMeetingProject(deps(v, new FakeLlm([ctxResp()])), MEETING, '알파');
+    expect(r.from).toBe('베타');
+    expect(r.project).toBe('알파');
+    expect(r.created).toBe(true);
+    expect(r.unfiled).toBe(false);
+    expect(r.removal.join('\n')).toContain('‘베타’');
+    const doc = (await readMeetingDoc(v, MEETING)).frontmatter;
+    expect(doc.project).toBe('알파');
+    expect(doc.movingFrom).toBeNull();
+    expect(v.get(MEETING)).not.toContain('moving_from');
+    const a = (await readProjectContext(v, ROOT, '알파'))!;
+    expect(a.meetings).toEqual([{ date: '2026-11-30', name: NAME }]);
+    expect(a.actions.map((x) => x.id)).toEqual(['a-20261130-1400-1']);
+    expect(a.decisions.map((d) => d.text)).toEqual(['베타 출시는 1월로 한다']);
+    const b = (await readProjectContext(v, ROOT, '베타'))!;
+    expect(b.meetings).toEqual([]);
+    expect(b.actions).toEqual([]);
+    expect(b.decisions).toEqual([]);
+    expect(v.get(`${ROOT}/00 Context/Index.md`)).toContain(`- [[${NAME}]] · 알파`);
+  });
+
+  it('keeps done ticks and does not revive an action the user deleted in the old project', async () => {
+    const v = new FakeVault();
+    await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {
+      meta: makeMeta({ project: '베타' }),
+      transcript: makeTranscript(),
+    });
+    const betaPath = `${ROOT}/Projects/베타/베타.md`;
+    const text = v.get(betaPath);
+    // tick the action done in the old project
+    v.files.set(betaPath, text.replace(/- \[ \] (.*\^a-20261130-1400-1)/, '- [x] $1'));
+    expect(v.get(betaPath)).toMatch(/- \[x\] .*\^a-20261130-1400-1/);
+    await moveMeetingProject(deps(v, new FakeLlm([ctxResp()])), MEETING, '알파');
+    const a = (await readProjectContext(v, ROOT, '알파'))!;
+    expect(a.actions.find((x) => x.id === 'a-20261130-1400-1')?.done).toBe(true);
+
+    // a second meeting whose action the user removed from the old project does not come back
+    const v2 = new FakeVault();
+    await processMeeting(deps(v2, new FakeLlm([summaryResp(), ctxResp()])), {
+      meta: makeMeta({ project: '베타' }),
+      transcript: makeTranscript(),
+    });
+    v2.files.set(betaPath, v2.get(betaPath).split('\n').filter((l) => !l.includes('^a-20261130-1400-1')).join('\n'));
+    await moveMeetingProject(deps(v2, new FakeLlm([ctxResp()])), MEETING, '알파');
+    expect((await readProjectContext(v2, ROOT, '알파'))!.actions).toEqual([]);
+  });
+
+  it('unfiles a meeting to Unsorted and a second call changes nothing', async () => {
+    const v = new FakeVault();
+    await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {
+      meta: makeMeta({ project: '베타' }),
+      transcript: makeTranscript(),
+    });
+    const r = await moveMeetingProject(deps(v, new FakeLlm([])), MEETING, 'Unsorted');
+    expect(r.unfiled).toBe(true);
+    expect(r.from).toBe('베타');
+    expect((await readMeetingDoc(v, MEETING)).frontmatter.project).toBe('Unsorted');
+    expect((await readProjectContext(v, ROOT, '베타'))!.meetings).toEqual([]);
     const n = v.writes.length;
-    await expect(assignMeetingProject(deps(v, new FakeLlm([])), MEETING, '알파')).rejects.toBeInstanceOf(InvalidInputError);
+    const again = await moveMeetingProject(deps(v, new FakeLlm([])), MEETING, 'Unsorted');
+    expect(again.from).toBeNull();
     expect(v.writes.length).toBe(n);
-    expect((await readMeetingDoc(v, MEETING)).frontmatter.project).toBe('베타');
+  });
+
+  it('an interrupted move is finished by calling it again', async () => {
+    const v = new FakeVault();
+    await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {
+      meta: makeMeta({ project: '베타' }),
+      transcript: makeTranscript(),
+    });
+    const betaPath = `${ROOT}/Projects/베타/베타.md`;
+    // fail when the old project note is written (after the marker and the transplant)
+    v.failOnWrite = (path) => path === betaPath;
+    await expect(moveMeetingProject(deps(v, new FakeLlm([ctxResp()])), MEETING, '알파')).rejects.toThrow();
+    const mid = (await readMeetingDoc(v, MEETING)).frontmatter;
+    expect(mid.project).toBe('알파');
+    expect(mid.movingFrom).toBe('베타');
+    v.failOnWrite = null;
+    const r = await moveMeetingProject(deps(v, new FakeLlm([ctxResp()])), MEETING, '알파');
+    expect(r.from).toBe('베타');
+    expect((await readMeetingDoc(v, MEETING)).frontmatter.movingFrom).toBeNull();
+    expect((await readProjectContext(v, ROOT, '베타'))!.meetings).toEqual([]);
+    const a = (await readProjectContext(v, ROOT, '알파'))!;
+    expect(a.meetings).toHaveLength(1);
+    expect(a.actions).toHaveLength(1);
+    expect(a.decisions).toHaveLength(1);
+  });
+
+  it('warns and still moves when the old project note is missing', async () => {
+    const v = new FakeVault();
+    await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {
+      meta: makeMeta({ project: '베타' }),
+      transcript: makeTranscript(),
+    });
+    v.files.delete(`${ROOT}/Projects/베타/베타.md`);
+    const r = await moveMeetingProject(deps(v, new FakeLlm([ctxResp()])), MEETING, '알파');
+    expect(r.warnings.join('\n')).toContain('원래 프로젝트 노트(‘베타’)를 찾지 못해');
+    expect((await readMeetingDoc(v, MEETING)).frontmatter.project).toBe('알파');
+    expect((await readProjectContext(v, ROOT, '알파'))!.meetings).toHaveLength(1);
   });
 
   it('rejects an empty or Unsorted target', async () => {

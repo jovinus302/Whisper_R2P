@@ -68,9 +68,25 @@ describe('processRecording', () => {
     expect(text).toContain('김하늘');
   });
 
+  it('names the meeting from the summary when the title is empty, and keeps a typed title', async () => {
+    const { llm } = routingLlm();
+    const { deps, vault } = makeDeps(llm);
+    const r = await processRecording(deps, input({ title: '  ' }), {});
+    expect(r.status).toBe('done');
+    if (r.status !== 'done') return;
+    expect(r.notePath).toContain('베타 출시 일정 점검');
+    expect(r.final).toMatchObject({ title: '베타 출시 일정 점검', titleAuto: true });
+    expect(vault.get(r.notePath)).toContain('title_auto: true');
+    const typed = await processRecording(deps, input({ title: '직접 정한 제목', source: fixtureSource('tone-silence-faststart.m4a') }), {});
+    expect(typed.status).toBe('done');
+    if (typed.status !== 'done') return;
+    expect(typed.final).toMatchObject({ title: '직접 정한 제목', titleAuto: false });
+    expect(vault.get(typed.notePath)).not.toContain('title_auto');
+  });
+
   it('uses the file name when the title is empty and reads the glossary only for an existing project', async () => {
     const { llm } = routingLlm();
-    const { deps } = makeDeps(llm);
+    const { deps } = makeDeps(llm, { autoTitle: false });
     const r = await processRecording(deps, input({ title: '  ', project: '새 알파' }), {});
     expect(r.status).toBe('done');
     if (r.status !== 'done') return;

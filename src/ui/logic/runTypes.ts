@@ -9,6 +9,7 @@ export type RunOutcome =
       type: 'done';
       notePath: string;
       title: string;
+      titleAuto: boolean;
       final: FinalizeResult;
       segmentCount: number | null;
       resumed: boolean;

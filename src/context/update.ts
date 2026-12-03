@@ -32,6 +32,7 @@ import {
   parseDecisionLine,
   parseMeetingLinkLine,
   parseStateBlock,
+  type StateBlockContent,
   renderDecisionLine,
   renderMeetingLinkLine,
 } from './projectNote';
@@ -40,14 +41,14 @@ import { isLaterMeeting, latestMeetingName } from './meetingOrder';
 /** A decision of the same meeting at least this similar to an existing one counts as the same decision (reprocess). */
 const SAME_MEETING_SIMILARITY = 0.6;
 
-const ACTION_OPTS = { withTimestamps: false, withProvenance: true } as const;
+export const ACTION_OPTS = { withTimestamps: false, withProvenance: true } as const;
 const HISTORY_OPTS = { withTimestamps: false, withProvenance: false } as const;
 
 function placement(ownHeading: string): MissingBlockPlacement {
   return { kind: 'before-heading', heading: PROJECT_HEADINGS.glossary, ownHeading };
 }
 
-const displayTime = (d: Date): string => localDateTime(d).slice(0, 16).replace('T', ' ');
+export const displayTime = (d: Date): string => localDateTime(d).slice(0, 16).replace('T', ' ');
 
 function emptyReport(): ContextUpdateReport {
   return {
@@ -118,6 +119,41 @@ function sameDerivedLine(line: ActionItem, derived: ActionItem): boolean {
   return lineKey(line.task) === lineKey(derived.task) && lineKey(line.owner) === lineKey(derived.owner) && line.due === derived.due;
 }
 
+/** Pushes `cur` (the state about to be replaced) onto the newest end of the state history, capped at `stateHistoryMax`. */
+export function pushStateHistory(
+  out: string,
+  cur: StateBlockContent,
+  header: string,
+  cfg: Pick<NotesConfig, 'stateHistoryMax'>,
+  now: Date,
+  path: string,
+): string {
+  const histContent = findBlock(out, BLOCK.stateHistory, path)?.content ?? '';
+  const prefix = `s-${compactDate(localDate(now))}-`;
+  const existing = parseEntries(histContent, 0).entries.filter((e) => e.meta.id.startsWith(prefix)).length;
+  const entry = renderEntry({ id: `${prefix}${existing + 1}`, replacedAt: localDateTime(now), source: cur.source }, header, [], cur.text);
+  const merged = histContent.trim() === '' ? entry : `${entry}\n\n${histContent}`;
+  return replaceBlock(out, BLOCK.stateHistory, capEntries(merged, cfg.stateHistoryMax), placement(PROJECT_HEADINGS.stateHistory), path);
+}
+
+/** Open items first (file order), then done items by done date (ties keep file order); non-item lines keep their slots. */
+export function orderActionLines(kept: ActionListLine[]): ActionListLine[] {
+  const all = kept.flatMap((l) => (l.kind === 'item' ? [l.item] : []));
+  const sorted = [
+    ...all.filter((i) => !i.done),
+    ...all
+      .map((i, idx) => ({ i, idx }))
+      .filter((x) => x.i.done)
+      .sort((a, b) => (a.i.doneDate ?? '').localeCompare(b.i.doneDate ?? '') || a.idx - b.idx)
+      .map((x) => x.i),
+  ];
+  let k = 0;
+  const ordered: ActionListLine[] = [];
+  for (const l of kept) ordered.push(l.kind === 'item' ? { kind: 'item', item: sorted[k++] } : l);
+  while (k < sorted.length) ordered.push({ kind: 'item', item: sorted[k++] });
+  return ordered;
+}
+
 export function applyContextUpdateToText(
   text: string,
   update: ContextUpdate,
@@ -138,25 +174,7 @@ export function applyContextUpdateToText(
     const next = normalizeText(update.newState).trim();
     const cur = parseStateBlock(content(BLOCK.state));
     if (next !== '' && next !== normalizeText(cur.text).trim()) {
-      if (cur.text.trim() !== '') {
-        const histContent = content(BLOCK.stateHistory);
-        const prefix = `s-${compactDate(localDate(now))}-`;
-        const existing = parseEntries(histContent, 0).entries.filter((e) => e.meta.id.startsWith(prefix)).length;
-        const entry = renderEntry(
-          { id: `${prefix}${existing + 1}`, replacedAt: localDateTime(now), source: cur.source },
-          `> [!quote]- 이전 상태 · ${displayTime(now)}`,
-          [],
-          cur.text,
-        );
-        const merged = histContent.trim() === '' ? entry : `${entry}\n\n${histContent}`;
-        out = replaceBlock(
-          out,
-          BLOCK.stateHistory,
-          capEntries(merged, cfg.stateHistoryMax),
-          placement(PROJECT_HEADINGS.stateHistory),
-          path,
-        );
-      }
+      if (cur.text.trim() !== '') out = pushStateHistory(out, cur, `> [!quote]- 이전 상태 · ${displayTime(now)}`, cfg, now, path);
       const stateContent = `${metaLine({ v: 1, source: sourceLabel(update), at: localDateTime(now) })}\n${escapePayload(next)}`;
       out = replaceBlock(out, BLOCK.state, stateContent, placement(PROJECT_HEADINGS.state), path);
       report.stateChanged = true;
@@ -311,28 +329,7 @@ export function applyContextUpdateToText(
   }
 
   if (actionsDirty) {
-    {
-      const all = kept.flatMap((l) => (l.kind === 'item' ? [l.item] : []));
-      const sorted = [
-        ...all.filter((i) => !i.done),
-        ...all
-          .map((i, idx) => ({ i, idx }))
-          .filter((x) => x.i.done)
-          .sort((a, b) => (a.i.doneDate ?? '').localeCompare(b.i.doneDate ?? '') || a.idx - b.idx)
-          .map((x) => x.i),
-      ];
-      let k = 0;
-      const ordered: ActionListLine[] = [];
-      for (const l of kept) ordered.push(l.kind === 'item' ? { kind: 'item', item: sorted[k++] } : l);
-      while (k < sorted.length) ordered.push({ kind: 'item', item: sorted[k++] });
-      out = replaceBlock(
-        out,
-        BLOCK.actions,
-        renderActionList(ordered, ACTION_OPTS),
-        placement(PROJECT_HEADINGS.actions),
-        path,
-      );
-    }
+    out = replaceBlock(out, BLOCK.actions, renderActionList(orderActionLines(kept), ACTION_OPTS), placement(PROJECT_HEADINGS.actions), path);
   }
 
   // ---- 4. meetings

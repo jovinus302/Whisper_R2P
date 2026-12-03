@@ -1,4 +1,4 @@
-import { Menu } from 'obsidian';
+import { Menu, Notice } from 'obsidian';
 import { loadMeetingDetail, type MeetingDetail } from '../../app/meetingReadModel';
 import { NoteNotFoundError, UNSORTED_PROJECT } from '../../vault';
 import type { WidthClass } from '../logic/layout';
@@ -6,12 +6,14 @@ import { formatMeetingDate, formatMinutes } from '../logic/meetingRows';
 import { TAB_LABELS, tabStates, type MeetingTab, type Route } from '../logic/route';
 import { avatarLabels } from '../logic/avatar';
 import { UNKNOWN_SPEAKER, speakerColorMap, type UtteranceRow } from '../logic/transcriptRows';
-import { renderError } from '../util';
+import { noticeError, renderError } from '../util';
 import { emptyState, iconButton, pill, textButton } from './dom';
 import { MeetingList } from './HomeScreen';
 import { openAssignProject } from './AssignProjectModal';
 import { openSpeakerMenu } from './SpeakerMenu';
 import { RunBar } from './RunPanel';
+import { guardWriting, promptDeleteMeeting, promptRenameMeeting } from './meetingOps';
+import { moveMeetingToProject } from '../../app/assignProject';
 import { AskTab } from './tabs/AskTab';
 import { GptTab } from './tabs/GptTab';
 import { SummaryTab } from './tabs/SummaryTab';
@@ -162,12 +164,63 @@ export class MeetingScreen implements Screen {
   private showMore(e: MouseEvent): void {
     const d = this.detail;
     const m = new Menu();
+    if (d) m.addItem((i) => i.setTitle('제목 바꾸기').setIcon('pencil').onClick(() => this.renameTitle()));
     if (d?.doc.transcriptPath) {
       const p = d.doc.transcriptPath;
       m.addItem((i) => i.setTitle('전사 노트 열기').setIcon('file-text').onClick(() => this.ctx.host.actions.openNoteFile(p)));
     }
+    if (d && d.doc.frontmatter.project && d.doc.frontmatter.project !== UNSORTED_PROJECT) {
+      m.addItem((i) => i.setTitle('프로젝트 바꾸기').setIcon('folder-input').onClick(() => this.openMove()));
+    }
     m.addItem((i) => i.setTitle('새로고침').setIcon('refresh-cw').onClick(() => void this.load(true)));
+    if (d) {
+      m.addSeparator();
+      m.addItem((i) =>
+        i
+          .setTitle('회의 삭제')
+          .setIcon('trash-2')
+          .onClick(() => void promptDeleteMeeting(this.ctx.host, this.route.path, () => this.ctx.up())),
+      );
+    }
     m.showAtMouseEvent(e);
+  }
+
+  private openMove(): void {
+    const fm = this.detail?.doc.frontmatter;
+    if (!fm) return;
+    openAssignProject(this.ctx.host, {
+      meetingPath: this.route.path,
+      meetingTitle: fm.title,
+      current: fm.project && fm.project !== UNSORTED_PROJECT ? fm.project : null,
+      suggestion: fm.suggestedProject ?? null,
+      onDone: () => {
+        this.noteWrite();
+        void this.load(true);
+      },
+    });
+  }
+
+  private async finishMove(): Promise<void> {
+    const fm = this.detail?.doc.frontmatter;
+    if (!fm || !guardWriting(this.ctx.host, this.route.path)) return;
+    try {
+      const r = await moveMeetingToProject(this.ctx.host.buildDeps(), this.route.path, fm.project ?? UNSORTED_PROJECT);
+      new Notice('프로젝트 이동을 마쳤습니다.', 5000);
+      for (const l of [...r.removal, ...r.warnings]) new Notice(l, 10000);
+      this.noteWrite();
+      void this.load(true);
+    } catch (e) {
+      noticeError('프로젝트 이동을 마치지 못했습니다', e);
+    }
+  }
+
+  private renameTitle(): void {
+    const d = this.detail;
+    if (!d) return;
+    void promptRenameMeeting(this.ctx.host, this.route.path, d.doc.frontmatter.title, () => {
+      this.noteWrite();
+      void this.load(true);
+    });
   }
 
   // ---------------------------------------------------------------- data
@@ -224,7 +277,19 @@ export class MeetingScreen implements Screen {
 
     // Meta block (scrolls away; the topbar title fades in once the heading is out of view).
     const meta = body.createDiv({ cls: 'r2p-meta' });
-    const h = meta.createEl('h2', { cls: 'r2p-detail-title', text: fm.title });
+    if (fm.movingFrom) {
+      const banner = meta.createDiv({ cls: 'r2p-banner r2p-banner-warn', attr: { role: 'alert' } });
+      banner.createSpan({ text: `프로젝트 이동이 끝나지 않았습니다 (‘${fm.movingFrom}’ → ‘${fm.project && fm.project !== UNSORTED_PROJECT ? fm.project : '미분류'}’).` });
+      textButton(banner, '마저 옮기기', () => void this.finishMove(), { icon: 'folder-input' });
+    }
+    const h = meta.createEl('h2', { cls: 'r2p-detail-title', text: fm.title, attr: { role: 'button', tabindex: '0', title: '제목 바꾸기' } });
+    h.addEventListener('click', () => this.renameTitle());
+    h.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        this.renameTitle();
+      }
+    });
     const when = formatMeetingDate(fm.date, fm.start);
     meta.createDiv({ cls: 'r2p-detail-when', text: fm.durationMin ? `${when} · ${formatMinutes(fm.durationMin)}` : when });
     const chips = meta.createDiv({ cls: 'r2p-people' });
@@ -248,10 +313,12 @@ export class MeetingScreen implements Screen {
         { icon: 'folder-input', cls: 'r2p-assign-btn' },
       );
     } else {
-      const link = chips.createEl('button', { cls: 'r2p-pill is-accent r2p-pill-link', text: project, attr: { type: 'button', title: '프로젝트 화면 열기' } });
+      const link = chips.createEl('button', { cls: 'r2p-pill is-accent r2p-pill-link', text: fm.projectAuto ? `${project} (자동)` : project, attr: { type: 'button', title: '프로젝트 화면 열기' } });
       link.createSpan({ cls: 'r2p-projlink-chev', text: '›' });
       link.addEventListener('click', () => this.ctx.navigate({ screen: 'project', name: project }, 'push'));
+      textButton(chips, '바꾸기', () => this.openMove(), { icon: 'folder-input', cls: 'r2p-assign-btn' });
     }
+    if (fm.titleAuto) pill(chips, '자동 제목', 'muted');
     if (fm.status === 'reviewed') pill(chips, '검토 완료');
     const colors = d.transcript ? speakerColorMap(d.transcript) : new Map<string, number>();
     const avatars = avatarLabels([...fm.attendees, ...[...colors.keys()].filter((k) => k !== UNKNOWN_SPEAKER)]);

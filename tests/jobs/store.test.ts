@@ -157,6 +157,24 @@ describe('JobStore', () => {
   });
 });
 
+describe('JobStore.forgetProcessedNote / deleteJob', () => {
+  it('forgets every fingerprint of a note and deletes one job record', async () => {
+    const io = new FakeIO();
+    const store = new JobStore(io, 'plug');
+    await store.recordProcessed('a', 'R2P/x.md');
+    await store.recordProcessed('b', 'R2P/x.md');
+    await store.recordProcessed('c', 'R2P/y.md');
+    expect((await store.forgetProcessedNote('R2P/x.md')).sort()).toEqual(['a', 'b']);
+    expect(await store.isProcessed('a')).toBeNull();
+    expect(await store.isProcessed('c')).toBe('R2P/y.md');
+    expect(await store.forgetProcessedNote('R2P/x.md')).toEqual([]);
+    await store.deleteJob('nope'); // no-op
+    io.files.set('plug/jobs/j.json', '{}');
+    await store.deleteJob('j');
+    expect(io.files.has('plug/jobs/j.json')).toBe(false);
+  });
+});
+
 describe('JobStore.splitSegment', () => {
   /** Splits item `index` of a 100-frame-per-segment plan into two halves of 50 frames. */
   const halves = (p: SegmentPlan, index: number) => {

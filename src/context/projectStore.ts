@@ -35,6 +35,7 @@ export async function ensureProjectNote(
   root: string,
   project: string,
   now: Date,
+  opts: { autoCreatedFrom?: string } = {},
 ): Promise<{ path: string; created: boolean; written: string[] }> {
   if (project === UNSORTED_PROJECT || project.trim() === '') {
     throw new InvalidInputError(`cannot create a project note for '${project}'`);
@@ -45,7 +46,7 @@ export async function ensureProjectNote(
   const written: string[] = [];
   try {
     await vault.mkdirp(dirOf(path));
-    await vault.write(path, renderNewProjectNote(project, now));
+    await vault.write(path, renderNewProjectNote(project, now, opts));
   } catch (e) {
     throw new VaultWriteError(path, written, e);
   }
@@ -57,6 +58,15 @@ export async function ensureProjectNote(
     throw e;
   }
   return { path, created: true, written };
+}
+
+/** Writes a whole project note text (used by moves and deletes after a pure text transform). */
+export async function writeProjectNoteText(vault: VaultAdapter, path: string, text: string, written: string[] = []): Promise<void> {
+  try {
+    await vault.write(path, text);
+  } catch (e) {
+    throw new VaultWriteError(path, written, e);
+  }
 }
 
 export async function applyContextUpdate(

@@ -100,15 +100,19 @@ RULES
     new_people: names of individual persons in attendees_detected or action owners that are not in <people>
     (never groups, roles or teams).
     new_project: only if the meeting is clearly about a project not in <projects>; otherwise null.
-12. Plain text in every string: no markdown, no wikilinks, no line breaks, and no timestamps inside text
+12. meeting_title: a short title in the output language naming what this meeting was about, topic first
+    (e.g. "결제 모듈 장애 회고", "3분기 마케팅 예산 검토"), at most 30 characters, no date, time or weekday,
+    no quotes or brackets, never a generic word such as "회의" or "미팅". Use names and terms exactly as in
+    the transcript. If <meeting> marks the title as the user's, return it unchanged.
+13. Plain text in every string: no markdown, no wikilinks, no line breaks, and no timestamps inside text
     fields (timestamps go only into "timestamps" arrays).
-13. Nothing unsupported. Every date, weekday, deadline, number, amount, percentage, count, name and
+14. Nothing unsupported. Every date, weekday, deadline, number, amount, percentage, count, name and
     owner in any string must be stated in the transcript lines you cite (or be the meeting date given in
     <meeting>). Do not compute, round, convert or estimate numbers or dates, do not turn a vague time ("조만간",
     "다음에") into a date, do not add an owner or a deadline because it would be sensible, and do not
     add facts, reasons or consequences the speakers did not state. If something is missing or unclear, say
     that it was not stated (and use open_questions) instead of filling it in.
-14. Final check before answering: go through every name, product or team term, English word, number and date
+15. Final check before answering: go through every name, product or team term, English word, number and date
     in your output. Each must appear character for character in the transcript lines you cite (or be a
     permitted glossary / attendee / people spelling listed in "corrections", or the meeting date). If it does
     not, put the transcript's version back, and mark it "(표기 불확실)" if it looks wrong.
@@ -135,7 +139,7 @@ export function buildSummarizeUser(input: SummarizeInput): string {
   const attendees = meta.attendees.filter((a) => a.trim() !== '');
   return [
     '<meeting>',
-    `title: ${meta.title}`,
+    meta.autoTitle ? `title: (정해지지 않음; 녹음 파일 이름: ${meta.title})` : `title: ${meta.title} (사용자가 정한 제목)`,
     `date: ${meta.date} (${weekday})`,
     `start: ${meta.startTime ?? '미상'}`,
     `duration_min: ${durationMin}`,
@@ -179,6 +183,7 @@ export const SUMMARY_SCHEMA: JsonSchema = {
     'attendees_detected',
     'new_people',
     'new_project',
+    'meeting_title',
   ],
   properties: {
     topics: {
@@ -270,5 +275,6 @@ export const SUMMARY_SCHEMA: JsonSchema = {
     attendees_detected: { type: 'array', items: { type: 'string' } },
     new_people: { type: 'array', items: { type: 'string' } },
     new_project: { type: ['string', 'null'] },
+    meeting_title: { type: 'string', description: 'short topic title, <= 30 chars, no date' },
   },
 };

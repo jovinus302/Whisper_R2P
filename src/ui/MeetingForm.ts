@@ -5,6 +5,8 @@ import { localDateTimeInputValue, parseAttendees } from './util';
 
 export interface MeetingFormValues {
   title: string;
+  /** The title is empty or still the prefilled file name: the summarizer may name the meeting. */
+  titleAuto: boolean;
   /** '' = decide automatically. */
   project: string;
   attendees: string[];
@@ -22,6 +24,7 @@ export class MeetingForm {
   private attendeesEl!: HTMLInputElement;
   private dateEl!: HTMLInputElement;
   private suggestEl!: HTMLElement;
+  private prefilledTitle: string | null = null;
 
   constructor(
     private readonly deps: AppDeps,
@@ -34,12 +37,15 @@ export class MeetingForm {
       r.createEl('label', { text: label });
       return r;
     };
-    this.titleEl = row('제목').createEl('input', { type: 'text', placeholder: '비워 두면 파일 이름을 사용합니다' });
+    this.titleEl = row('제목').createEl('input', { type: 'text', placeholder: '비워 두면 회의 내용으로 제목을 정합니다' });
     this.titleEl.value = this.defaults.title;
 
     const pr = row('프로젝트');
     this.projectEl = pr.createEl('select');
-    this.projectEl.createEl('option', { value: AUTO, text: '자동 (기존 프로젝트 중에서만, 없으면 미분류)' });
+    this.projectEl.createEl('option', {
+      value: AUTO,
+      text: this.deps.settings.autoCreateProject !== false ? '자동 (맞는 프로젝트가 없으면 새로 만들거나 미분류)' : '자동 (기존 프로젝트 중에서만, 없으면 미분류)',
+    });
     this.projectEl.createEl('option', { value: NEW, text: '새 프로젝트…' });
     this.newProjectEl = pr.createEl('input', { type: 'text', placeholder: '새 프로젝트 이름' });
     this.newProjectEl.addClass('r2p-hidden');
@@ -102,7 +108,10 @@ export class MeetingForm {
   }
 
   setTitleIfEmpty(title: string): void {
-    if (this.titleEl && this.titleEl.value.trim() === '') this.titleEl.value = title;
+    if (this.titleEl && this.titleEl.value.trim() === '') {
+      this.titleEl.value = title;
+      this.prefilledTitle = title;
+    }
   }
 
   setDate(d: Date): void {
@@ -117,8 +126,10 @@ export class MeetingForm {
     const v = this.projectEl.value;
     const project = v === AUTO ? '' : v === NEW ? this.newProjectEl.value.trim() : v;
     const parsed = this.dateEl.value ? new Date(this.dateEl.value) : new Date();
+    const title = this.titleEl.value.trim();
     return {
-      title: this.titleEl.value.trim(),
+      title,
+      titleAuto: title === '' || (this.prefilledTitle !== null && title === this.prefilledTitle),
       project,
       attendees: parseAttendees(this.attendeesEl.value),
       startedAt: Number.isNaN(parsed.getTime()) ? new Date() : parsed,

@@ -10,6 +10,8 @@ export interface ClassifyInput {
   transcript: Transcript;
   meta: MeetingMeta;
   model: string;
+  /** Call the model even when there is no project yet (a new project may be created from the answer). */
+  allowNew?: boolean;
 }
 
 interface ClassifyJson {
@@ -38,7 +40,7 @@ function meetsThreshold(c: ClassifyJson['confidence']): boolean {
 export async function classifyProject(llm: LlmClient, input: ClassifyInput): Promise<ProjectChoice> {
   try {
     if (transcriptChars(input.transcript) < MIN_SUMMARIZABLE_CHARS) return unsorted('인식된 음성이 없어 미분류로 저장');
-    if (input.projects.length === 0) return unsorted('기존 프로젝트가 없어 미분류로 저장');
+    if (input.projects.length === 0 && !input.allowNew) return unsorted('기존 프로젝트가 없어 미분류로 저장');
     const res = await callStructured<ClassifyJson>(llm, {
       stage: 'classify',
       model: input.model,
@@ -61,7 +63,9 @@ export async function classifyProject(llm: LlmClient, input: ClassifyInput): Pro
       return { project: match.name, isNew: false, method: 'llm', confidence: j.confidence, reason };
     }
     const suggestion = sanitizeFileName(name, 60, '');
-    return suggestion === '' ? base : { ...base, suggestedProject: suggestion };
+    return suggestion === ''
+      ? base
+      : { ...base, suggestedProject: suggestion, suggestedConfidence: j.confidence, suggestedIsNew: j.is_new };
   } catch (e) {
     return unsorted(e instanceof Error ? e.message : String(e));
   }

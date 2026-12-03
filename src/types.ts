@@ -165,6 +165,8 @@ export interface VaultAdapter {
   exists(path: string): Promise<boolean>;
   list(folder: string): Promise<string[]>;
   mkdirp(folder: string): Promise<void>;
+  /** Moves a file to Obsidian's configured trash. Optional: absent in minimal adapters. */
+  trash?(path: string): Promise<void>;
 }
 
 /** Metadata describing a meeting note. */
@@ -177,6 +179,8 @@ export interface MeetingMeta {
   attendees: string[];
   sourceFile?: string;
   fingerprint?: string;
+  /** True when `title` is a placeholder (file name / default), not typed by the user. */
+  autoTitle?: boolean;
 }
 
 /** Endpoint base URL and key. */
@@ -202,6 +206,12 @@ export interface R2PSettings {
   outageRetryMinutes: number;
   /** Keep a temporary copy of the recording in the plugin folder while its job is unfinished, so resuming needs no file picker. */
   keepAudioCopy: boolean;
+  /** Let the summarizer name a meeting whose title was left empty or is just the file name. */
+  autoTitle: boolean;
+  /** Create a new project automatically when no existing one fits and the meeting clearly is about a new one. */
+  autoCreateProject: boolean;
+  /** Start processing as soon as a recording is picked (details stay under a collapsed section). */
+  quickStart: boolean;
   /** Default vocabulary handed to transcription as hints (project glossaries are added on top). */
   glossary: string[];
   /** Set after the vault folder structure was created once (scaffoldVault is create-only, so rerunning is harmless). */
@@ -236,6 +246,9 @@ export const DEFAULT_SETTINGS: R2PSettings = {
   saveTranscript: true,
   outageRetryMinutes: 60,
   keepAudioCopy: true,
+  autoTitle: true,
+  autoCreateProject: true,
+  quickStart: true,
   glossary: [],
   scaffolded: false,
 };

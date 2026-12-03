@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RunOutcome, RunSnapshot } from '../../src/ui/logic/runTypes';
-import { countdownText, etaText, gapNote, outageGaveUpText, outageText, outcomeHeadline, statusText } from '../../src/ui/logic/runView';
+import { countdownText, etaText, gapNote, outageGaveUpText, outageText, outcomeHeadline, projectOutcomeText, statusText } from '../../src/ui/logic/runView';
 
 const snap = (o: Partial<RunSnapshot>): RunSnapshot => ({
   kind: 'recording',
@@ -51,7 +51,7 @@ describe('etaText', () => {
 describe('outcomeHeadline', () => {
   const final = {} as never;
   it('covers every outcome', () => {
-    const done = { type: 'done', notePath: 'p', title: 't', final, segmentCount: 1, resumed: false, reprocessed: null, parseWarnings: [], gaps: [] } satisfies RunOutcome;
+    const done = { type: 'done', notePath: 'p', title: 't', titleAuto: false, final, segmentCount: 1, resumed: false, reprocessed: null, parseWarnings: [], gaps: [] } satisfies RunOutcome;
     expect(outcomeHeadline(done)).toBe('회의 노트를 만들었습니다');
     expect(outcomeHeadline({ ...done, reprocessed: 'update' })).toBe('기존 노트를 새 결과로 고쳤습니다');
     expect(outcomeHeadline({ type: 'duplicate', notePath: 'p' })).toBe('이미 처리한 녹음입니다.');
@@ -88,5 +88,16 @@ describe('waiting for an unavailable server', () => {
   });
   it('is the status line while waiting', () => {
     expect(statusText(snap({ outage: o }))).toContain('2분 뒤 자동으로 다시 시도합니다');
+  });
+});
+
+describe('projectOutcomeText', () => {
+  const base = { isNew: false, confidence: null, reason: '' } as const;
+  it('names the project and how it was chosen', () => {
+    expect(projectOutcomeText({ ...base, project: '알파', method: 'meta' })).toBe('프로젝트: 알파');
+    expect(projectOutcomeText({ ...base, project: '알파', method: 'llm' })).toBe('프로젝트: 알파 (자동)');
+    expect(projectOutcomeText({ ...base, project: '감마', isNew: true, method: 'llm', autoCreated: true })).toBe('프로젝트: 감마 (자동 · 새로 만듦)');
+    expect(projectOutcomeText({ ...base, project: 'Unsorted', method: 'fallback' })).toBe('프로젝트: 미분류');
+    expect(projectOutcomeText({ ...base, project: 'Unsorted', method: 'llm', suggestedProject: '델타' })).toBe('프로젝트: 미분류 · 추천: 델타');
   });
 });

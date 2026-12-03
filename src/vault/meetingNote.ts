@@ -33,6 +33,8 @@ export interface NewMeetingNoteInput {
   meta: MeetingMeta;
   project: string;
   suggestedProject?: string;
+  titleAuto?: boolean;
+  projectAuto?: boolean;
   attendees: string[];
   attendeesInferred: boolean;
   transcriptName: string | null;
@@ -167,7 +169,9 @@ export function renderNewMeetingNote(input: NewMeetingNoteInput): string {
     ['start', meta.startTime],
     ['duration_min', meta.durationMin !== undefined && meta.durationMin > 0 ? meta.durationMin : undefined],
     ['title', meta.title],
+    ['title_auto', input.titleAuto ? true : undefined],
     ['project', input.project === UNSORTED_PROJECT ? UNSORTED_PROJECT : `[[${input.project}]]`],
+    ['project_auto', input.projectAuto && input.project !== UNSORTED_PROJECT ? true : undefined],
     ['suggested_project', input.project === UNSORTED_PROJECT && input.suggestedProject ? input.suggestedProject : undefined],
     ['attendees', input.attendees.map(real)],
     ['attendees_inferred', input.attendeesInferred],
@@ -224,6 +228,9 @@ export function parseMeetingNote(path: string, text: string): MeetingDoc {
     start: str(d.start),
     durationMin: typeof d.duration_min === 'number' ? d.duration_min : null,
     title: str(d.title) ?? noteNameFromPath(path),
+    titleAuto: d.title_auto === true,
+    projectAuto: d.project_auto === true,
+    movingFrom: str(d.moving_from) !== null && str(d.moving_from) !== '' ? unwikilink(str(d.moving_from) as string) : null,
     project: str(d.project) !== null && str(d.project) !== '' ? unwikilink(str(d.project) as string) : null,
     ...(str(d.suggested_project)?.trim() ? { suggestedProject: (str(d.suggested_project) as string).trim() } : {}),
     attendees: strList(d.attendees).map((a) => unwikilink(a)),

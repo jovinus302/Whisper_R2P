@@ -56,6 +56,7 @@ import {
   noteNameFromPath,
   normalizeRoot,
   personNotePath,
+  sanitizeFileName,
   transcriptNotePath,
   transcriptNoteName,
   versionedTranscriptNoteName,
@@ -399,6 +400,8 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
       meta: metaWithDuration,
       project: input.project,
       suggestedProject: input.suggestedProject,
+      titleAuto: input.titleAuto,
+      projectAuto: input.projectAuto,
       attendees,
       attendeesInferred,
       transcriptName,
@@ -423,6 +426,7 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
     if (meta.sourceFile) updates.push(['source_file', meta.sourceFile]);
     if (existingDoc.frontmatter.project !== input.project) {
       updates.push(['project', input.project === UNSORTED_PROJECT ? UNSORTED_PROJECT : `[[${input.project}]]`]);
+      if (input.projectAuto && input.project !== UNSORTED_PROJECT) updates.push(['project_auto', true]);
     }
     if (existingDoc.frontmatter.attendeesInferred) {
       updates.push(['attendees', attendees.map((n) => `[[${n}]]`)], ['attendees_inferred', attendeesInferred]);
@@ -475,6 +479,7 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
   return {
     meetingPath,
     meetingNote: name,
+    title: existingDoc !== null ? existingDoc.frontmatter.title || meta.title : meta.title,
     transcriptPath,
     transcriptReused,
     summary,
@@ -503,6 +508,30 @@ export async function assertReprocessable(vault: VaultAdapter, meetingPath: stri
 
 export async function readMeetingDoc(vault: VaultAdapter, path: string): Promise<MeetingDoc> {
   return parseMeetingNote(path, await readText(vault, path));
+}
+
+/**
+ * Candidate paths of every transcript note that belongs to a meeting: the linked one and the `previous_transcripts`
+ * versions, each next to the linked note and/or in the folder of its own date. Not checked for existence.
+ */
+export function transcriptPathsOf(root: string, doc: MeetingDoc, text: string): string[] {
+  const r = normalizeRoot(root);
+  const names: string[] = [];
+  if (doc.frontmatter.transcript !== null) names.push(doc.frontmatter.transcript);
+  const prev = parseFrontmatter(text).data['previous_transcripts'];
+  if (Array.isArray(prev)) for (const x of prev) names.push(unwikilink(String(x)));
+  const out: string[] = [];
+  const add = (p: string): void => {
+    if (!out.includes(p)) out.push(p);
+  };
+  for (const n of names) {
+    if (n.trim() === '') continue;
+    if (doc.transcriptPath !== null) add(joinPath(parentOf(doc.transcriptPath), `${n}.md`));
+    const dm = /^(\d{4})-(\d{2})-\d{2}/.exec(n);
+    if (dm) add(joinPath(r, 'Transcripts', dm[1], dm[2], `${n}.md`));
+  }
+  if (doc.transcriptPath !== null) add(doc.transcriptPath);
+  return out;
 }
 
 export async function readTranscriptForMeeting(vault: VaultAdapter, root: string, doc: MeetingDoc): Promise<Transcript | null> {
@@ -543,22 +572,94 @@ export async function listMeetings(vault: VaultAdapter, root: string, now: Date,
   return refs.sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0));
 }
 
+// ---------------------------------------------------------------- title
+
+function collapseWs(s: string): string {
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+/** Replaces the first `# ` line of the body when its text equals one of `olds`; returns null when not applicable. */
+function replaceFirstH1(text: string, olds: string[], next: string): string | null {
+  const fm = parseFrontmatter(text);
+  const bodyStart = fm.present ? text.length - fm.body.length : 0;
+  const re = /^# (.*)$/m;
+  const m = re.exec(text.slice(bodyStart));
+  if (!m) return null;
+  if (!olds.includes(collapseWs(m[1]))) return null;
+  const at = bodyStart + m.index;
+  return text.slice(0, at) + `# ${next}` + text.slice(at + m[0].length);
+}
+
+/**
+ * Changes the shown title: frontmatter title, the H1 right after the frontmatter, the transcript note title.
+ * The file name stays (it is the wikilink target of project notes and the processed index).
+ */
+export async function setMeetingTitle(
+  vault: VaultAdapter,
+  meetingPath: string,
+  title: string,
+): Promise<{ written: string[]; title: string; warnings: string[] }> {
+  const clean = sanitizeFileName(collapseWs(title), 80, '');
+  if (clean === '') throw new InvalidInputError('제목이 비어 있습니다.');
+  const text = await readText(vault, meetingPath);
+  const doc = parseMeetingNote(meetingPath, text); // validates type and markers
+  const oldTitle = doc.frontmatter.title;
+  const warnings: string[] = [];
+  const written: string[] = [];
+  let next = patchFrontmatter(text, [['title', clean]], ['title_auto']);
+  const h1 = replaceFirstH1(next, [collapseWs(oldTitle), doc.name], clean);
+  if (h1 !== null) next = h1;
+  if (next !== text) {
+    // Not commitMeetingNote: its I4 guard refuses any change outside the managed blocks, and the H1 is one on purpose.
+    // Everything else outside the frontmatter and the H1 is untouched by construction; the blocks are re-validated.
+    findBlocks(next, meetingPath);
+    try {
+      await vault.write(meetingPath, next);
+    } catch (e) {
+      throw new VaultWriteError(meetingPath, [], e);
+    }
+    written.push(meetingPath);
+  }
+  if (doc.transcriptPath !== null && clean !== oldTitle) {
+    try {
+      const t = await vault.read(doc.transcriptPath);
+      if (t !== null) {
+        const nt = replaceFirstH1(t, [`${collapseWs(oldTitle)} (전사)`, `${doc.name} (전사)`], `${clean} (전사)`);
+        if (nt !== null && nt !== t) {
+          await vault.write(doc.transcriptPath, nt);
+          written.push(doc.transcriptPath);
+        }
+      }
+    } catch (e) {
+      warnings.push(`전사 노트의 제목은 바꾸지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  return { written, title: clean, warnings };
+}
+
 // ---------------------------------------------------------------- project assignment
 
-/** Sets the `project` frontmatter of a meeting note (Unsorted or a project name). Only the frontmatter changes. */
+/**
+ * Sets the `project` frontmatter of a meeting note (Unsorted or a project name). Only the frontmatter changes, in ONE
+ * write. `opts.movingFrom`: a project name sets the `moving_from` marker (an interrupted move can be resumed from it),
+ * null removes it, undefined leaves it. `opts.clearAuto` removes `project_auto` (the user decided the project).
+ */
 export async function setMeetingProject(
   vault: VaultAdapter,
   meetingPath: string,
   project: string,
+  opts: { movingFrom?: string | null; clearAuto?: boolean } = {},
 ): Promise<{ written: string[] }> {
   const text = await readText(vault, meetingPath);
   parseMeetingNote(meetingPath, text); // validates type and markers
   const value = project === UNSORTED_PROJECT ? UNSORTED_PROJECT : `[[${project}]]`;
-  const next = patchFrontmatter(
-    text,
-    [['project', value]],
-    project === UNSORTED_PROJECT ? [] : ['suggested_project'],
-  );
+  const sets: [string, string][] = [['project', value]];
+  const removes: string[] = [];
+  if (project !== UNSORTED_PROJECT || opts.clearAuto) removes.push('suggested_project');
+  if (opts.clearAuto) removes.push('project_auto');
+  if (typeof opts.movingFrom === 'string') sets.push(['moving_from', `[[${opts.movingFrom}]]`]);
+  else if (opts.movingFrom === null) removes.push('moving_from');
+  const next = patchFrontmatter(text, sets, removes);
   if (next === text) return { written: [] };
   await commitMeetingNote(vault, meetingPath, next, text);
   return { written: [meetingPath] };

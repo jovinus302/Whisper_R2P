@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { contextPackText, markActionDoneInMeetingText, setActionDone, ACTION_NOT_FOUND } from '../../src/app/meetingEdits';
+import { contextPackText, markActionDoneInMeetingText, renameMeetingTitle, setActionDone, ACTION_NOT_FOUND } from '../../src/app/meetingEdits';
 import { loadMeetingDetail, loadProjectOverview, mergeActionState, splitAnalyses } from '../../src/app/meetingReadModel';
 import { applyContextUpdate, ensureProjectNote, readProjectContext } from '../../src/context';
 import { parseMeetingNote, writeMeetingNotes } from '../../src/vault';
@@ -42,6 +42,33 @@ async function seedWithProject() {
 }
 
 const deps = (vault: FakeVault) => makeDeps(routingLlm().llm, {}, vault).deps;
+
+describe('renameMeetingTitle', () => {
+  it('patches the frontmatter title and the H1, drops title_auto, keeps the file name, writes no project note', async () => {
+    const { vault, path } = await seed({ titleAuto: true });
+    expect(vault.get(path)).toContain('title_auto: true');
+    const before = [...vault.files.keys()].sort();
+    const r = await renameMeetingTitle(deps(vault), path, '  새 제목: 검토 #2  ');
+    expect(r.title).toBe('새 제목 검토 2');
+    const text = vault.get(path);
+    expect(text).toMatch(/^title: 새 제목 검토 2$/m);
+    expect(text).not.toContain('title_auto');
+    expect(text).toContain('# 새 제목 검토 2');
+    expect([...vault.files.keys()].sort()).toEqual(before);
+    expect(r.written.some((w) => w.includes('/Projects/'))).toBe(false);
+    const transcript = [...vault.files.keys()].find((k) => k.includes('/Transcripts/')) as string;
+    expect(vault.get(transcript)).toContain('# 새 제목 검토 2 (전사)');
+  });
+
+  it('leaves an H1 the user edited alone and rejects an empty title', async () => {
+    const { vault, path } = await seed();
+    vault.files.set(path, vault.get(path).replace(/^# .*$/m, '# 내가 고친 제목'));
+    await renameMeetingTitle(deps(vault), path, '바뀐 제목');
+    expect(vault.get(path)).toContain('# 내가 고친 제목');
+    expect(vault.get(path)).toContain('title: 바뀐 제목');
+    await expect(renameMeetingTitle(deps(vault), path, '  ')).rejects.toThrow('제목이 비어 있습니다.');
+  });
+});
 
 describe('markActionDoneInMeetingText', () => {
   it('ticks one line, keeps the note parseable and everything else byte-identical', async () => {

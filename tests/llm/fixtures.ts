@@ -82,6 +82,7 @@ export function rawSummaryJson(over: Record<string, unknown> = {}): Record<strin
     attendees_detected: ['김하늘', '이바다'],
     new_people: ['이바다'],
     new_project: null,
+    meeting_title: '베타 출시 일정 점검',
     ...over,
   };
 }

@@ -411,3 +411,155 @@ describe('runMeetingPipeline', () => {
     expect(b.stages).toEqual(['summarize', 'write', 'context']);
   });
 });
+
+describe('automatic title', () => {
+  const AUTO = ROOT + '/Meetings/2026/11/2026-11-30 1400 베타 출시 일정 점검.md';
+  const autoMeta = (over = {}) => makeMeta({ title: 'rec 001', autoTitle: true, ...over });
+
+  it('uses the generated title for the note name and frontmatter, with title_auto', async () => {
+    const v = new FakeVault();
+    const llm = new FakeLlm([summaryResp()]);
+    const r = await processMeeting(deps(v, llm), { meta: autoMeta(), transcript: makeTranscript() });
+    expect(r.meeting.meetingNote).toBe('2026-11-30 1400 베타 출시 일정 점검');
+    expect(r.meeting.title).toBe('베타 출시 일정 점검');
+    const text = v.get(AUTO);
+    expect(text).toMatch(/title: 베타 출시 일정 점검\ntitle_auto: true\n/);
+    expect(text).toContain('# 베타 출시 일정 점검');
+    expect((await readMeetingDoc(v, AUTO)).frontmatter.titleAuto).toBe(true);
+  });
+
+  it('keeps a title the user typed, and the file-name title when the setting is off or the summary failed', async () => {
+    const typed = new FakeVault();
+    await processMeeting(deps(typed, new FakeLlm([summaryResp()])), { meta: makeMeta(), transcript: makeTranscript() });
+    expect(await typed.exists(MEETING)).toBe(true);
+    expect(typed.get(MEETING)).not.toContain('title_auto');
+
+    const off = new FakeVault();
+    await processMeeting({ ...deps(off, new FakeLlm([summaryResp()])), config: { ...CFG, autoTitle: false } }, { meta: autoMeta(), transcript: makeTranscript() });
+    expect(await off.exists(`${ROOT}/Meetings/2026/11/2026-11-30 1400 rec 001.md`)).toBe(true);
+
+    const failed = new FakeVault();
+    const llm = new FakeLlm([new LlmCallError('summarize', 'down'), new LlmCallError('summarize', 'down')]);
+    const r = await processMeeting(deps(failed, llm), { meta: autoMeta(), transcript: makeTranscript() });
+    expect(r.summaryError).not.toBeNull();
+    expect(r.meeting.meetingNote).toBe('2026-11-30 1400 rec 001');
+  });
+
+  it('a too-short transcript keeps the file-name title without a model call', async () => {
+    const v = new FakeVault();
+    const llm = new FakeLlm([]);
+    const t = makeTranscript();
+    t.utterances = [{ startSec: 1, speaker: '화자1', text: '네' }];
+    const r = await processMeeting(deps(v, llm), { meta: autoMeta(), transcript: t });
+    expect(llm.calls).toHaveLength(0);
+    expect(r.meeting.meetingNote).toBe('2026-11-30 1400 rec 001');
+  });
+
+  it('reprocess in place keeps the existing title and name', async () => {
+    const v = new FakeVault();
+    const first = await processMeeting(deps(v, new FakeLlm([summaryResp()])), { meta: autoMeta(), transcript: makeTranscript() });
+    const r = await runMeetingPipeline(deps(v, new FakeLlm([summaryResp({ meeting_title: '다른 제목' })])), {
+      meta: autoMeta(),
+      transcript: makeTranscript(),
+      reprocessPath: first.meeting.meetingPath,
+    });
+    expect(r.meeting.meetingPath).toBe(AUTO);
+    expect(r.meeting.title).toBe('베타 출시 일정 점검');
+    expect(r.titleAuto).toBe(false);
+    expect(v.get(AUTO)).toContain('title_auto: true');
+  });
+
+  it('onSummary receives the title; a reuse writes the same name with no model call', async () => {
+    const v = new FakeVault();
+    let stored: import('../../src/context/pipeline').ReusedSummary | null = null;
+    await runMeetingPipeline(deps(v, new FakeLlm([summaryResp()])), {
+      meta: autoMeta(),
+      transcript: makeTranscript(),
+      onSummary: async (s) => {
+        stored = s;
+      },
+    });
+    expect(stored!.meetingTitle).toBe('베타 출시 일정 점검');
+    const v2 = new FakeVault();
+    const llm = new FakeLlm([]);
+    const r = await runMeetingPipeline(deps(v2, llm), { meta: autoMeta(), transcript: makeTranscript(), reuse: stored });
+    expect(llm.calls).toHaveLength(0);
+    expect(r.summaryReused).toBe(true);
+    expect(r.meeting.meetingNote).toBe('2026-11-30 1400 베타 출시 일정 점검');
+  });
+
+  it('a same-minute collision with the same generated title gets the (2) name', async () => {
+    const v = new FakeVault();
+    await processMeeting(deps(v, new FakeLlm([summaryResp()])), { meta: autoMeta(), transcript: makeTranscript() });
+    const r = await processMeeting(deps(v, new FakeLlm([summaryResp()])), { meta: autoMeta({ fingerprint: 'fp-2' }), transcript: makeTranscript() });
+    expect(r.meeting.meetingNote).toBe('2026-11-30 1400 베타 출시 일정 점검 (2)');
+  });
+});
+
+describe('automatic project creation', () => {
+  const ON = { ...CFG, autoCreateProject: true };
+  const GAMMA = `${ROOT}/Projects/감마 출시/감마 출시.md`;
+  const newClassify = (over: Record<string, unknown> = {}) =>
+    classifyResp({ project: '감마 출시', is_new: true, confidence: 'high', ...over });
+  const newSummary = (name: string | null = '감마 출시') => summaryResp({ new_project: name });
+  const unsortedMeta = (over = {}) => makeMeta({ project: '', ...over });
+
+  it('creates the project note, files the meeting and marks both as automatic', async () => {
+    const v = new FakeVault();
+    const llm = new FakeLlm([newClassify(), newSummary(), ctxResp()]);
+    const r = await processMeeting({ ...deps(v, llm), config: ON }, { meta: unsortedMeta(), transcript: makeTranscript() });
+    expect(names(llm)).toEqual(['project_choice', 'meeting_summary', 'context_update']);
+    expect(r.project).toMatchObject({ project: '감마 출시', isNew: true, method: 'llm', autoCreated: true });
+    expect(v.get(GAMMA)).toMatch(/auto_created: true/);
+    expect(v.get(GAMMA)).toContain('auto_created_from: "[[2026-11-30 1400 주간회의]]"');
+    const doc = await readMeetingDoc(v, MEETING);
+    expect(doc.frontmatter).toMatchObject({ project: '감마 출시', projectAuto: true });
+    expect((await readProjectContext(v, ROOT, '감마 출시'))!.meetings).toHaveLength(1);
+  });
+
+  it('stays Unsorted when the setting is off, the summary disagrees or the confidence is medium', async () => {
+    const runs: Array<[typeof CFG, FakeLlm]> = [
+      // the setting off: the classifier is not asked with an empty vault
+      [CFG, new FakeLlm([newSummary()])],
+      [ON, new FakeLlm([newClassify(), newSummary('전혀 다른 주제')])],
+      [ON, new FakeLlm([newClassify({ confidence: 'medium' }), newSummary()])],
+    ];
+    for (const [cfg, llm] of runs) {
+      const v = new FakeVault();
+      const r = await processMeeting({ ...deps(v, llm), config: cfg }, { meta: unsortedMeta(), transcript: makeTranscript() });
+      expect(r.project.project).toBe('Unsorted');
+      expect(await v.exists(GAMMA)).toBe(false);
+      expect(v.get(MEETING)).not.toContain('project_auto');
+    }
+  });
+
+  it('a stored auto-created choice is kept on resume and creates the note', async () => {
+    const v = new FakeVault();
+    const llm = new FakeLlm([ctxResp()]);
+    const r = await runMeetingPipeline({ ...deps(v, llm), config: ON }, {
+      meta: unsortedMeta(),
+      transcript: makeTranscript(),
+      reuse: {
+        choice: { project: '감마 출시', isNew: true, method: 'llm', confidence: 'high', reason: '근거', autoCreated: true },
+        summary: (await import('./helpers')).summaryOf(),
+        model: 'sum-model',
+        warnings: [],
+      },
+    });
+    expect(r.project).toMatchObject({ project: '감마 출시', autoCreated: true });
+    expect(v.get(GAMMA)).toContain('auto_created: true');
+  });
+
+  it('onSummary receives the decided choice', async () => {
+    const v = new FakeVault();
+    let got: import('../../src/context/pipeline').ReusedSummary | null = null;
+    await runMeetingPipeline({ ...deps(v, new FakeLlm([newClassify(), newSummary(), ctxResp()])), config: ON }, {
+      meta: unsortedMeta(),
+      transcript: makeTranscript(),
+      onSummary: async (s) => {
+        got = s;
+      },
+    });
+    expect(got!.choice.autoCreated).toBe(true);
+  });
+});

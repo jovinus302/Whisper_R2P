@@ -13,6 +13,14 @@ import { RunCard } from './view/RunPanel';
 import type { ViewHost } from './view/types';
 import { readClipboard, renderError } from './util';
 
+/** Wraps the meeting form in a closed `세부 지정` section when quick start is on; otherwise the form goes straight into `parent`. */
+function formContainer(parent: HTMLElement, quick: boolean): { host: HTMLElement; details: HTMLDetailsElement | null } {
+  if (!quick) return { host: parent, details: null };
+  const details = parent.createEl('details', { cls: 'r2p-details r2p-form-details' });
+  details.createEl('summary', { text: '세부 지정 (제목·프로젝트·참석자·일시)' });
+  return { host: details.createDiv(), details };
+}
+
 export interface RecordingModalOptions {
   /** Resume an unfinished job: the kept copy is used, or the user picks the same file again; finished segments are skipped. */
   resume?: UnfinishedJob;
@@ -105,6 +113,10 @@ export class ProcessRecordingModal extends RunModal {
   private fileInfoEl!: HTMLElement;
   private fileInput!: HTMLInputElement;
   private segmentAudioSec: number | null = null;
+  private details: HTMLDetailsElement | null = null;
+  private userEdited = false;
+  private started = false;
+  private draftApplied = false;
 
   constructor(
     host: ViewHost,
@@ -131,8 +143,15 @@ export class ProcessRecordingModal extends RunModal {
     btn.addEventListener('click', () => input.click());
     this.fileInfoEl = pick.createDiv({ cls: 'r2p-hint r2p-fileinfo', text: this.host.settings.keepAudioCopy === false ? '오디오는 볼트에 복사되지 않고 전사 서버로만 전송됩니다.' : '오디오는 노트로 저장되지 않고 전사 서버로만 전송됩니다. 처리가 끝나기 전까지 플러그인 폴더에 임시 사본을 두었다가 끝나면 지웁니다.' });
     input.addEventListener('change', () => void this.onPick(input.files?.[0] ?? null));
+    const quick = this.host.settings.quickStart !== false;
+    if (quick) {
+      pick.createDiv({ cls: 'r2p-hint', text: '파일을 고르면 바로 처리를 시작합니다. 직접 정하려면 먼저 ‘세부 지정’을 펼치세요.' });
+    }
+    const fc = formContainer(contentEl, quick);
+    this.details = fc.details;
     this.form = new MeetingForm(this.getDeps(), { title: '', startedAt: new Date() });
-    this.form.render(contentEl);
+    this.form.render(fc.host);
+    for (const ev of ['input', 'change']) fc.host.addEventListener(ev, () => (this.userEdited = true));
     this.buildFooter(contentEl);
     this.refreshButtons();
   }
@@ -214,6 +233,7 @@ export class ProcessRecordingModal extends RunModal {
     this.form.setDate(startTimeFromFile(f.name, f.lastModified, duration));
     const draft = loadDraft(this.app, f.name, f.size);
     if (draft) {
+      this.draftApplied = true;
       const when = new Date(draft.startedAt);
       this.form.setValues({ title: draft.title, project: draft.project, attendees: draft.attendees, ...(Number.isNaN(when.getTime()) ? {} : { startedAt: when }) });
       this.errorEl.createDiv({ cls: 'r2p-hint', text: '이전에 입력한 제목·참석자를 불러왔습니다.' });
@@ -223,6 +243,13 @@ export class ProcessRecordingModal extends RunModal {
       this.errorEl.createDiv({ cls: 'r2p-hint', text: '선택한 파일 이름이 이전 작업과 다릅니다. 같은 녹음이면 그대로 진행해도 됩니다.' });
     }
     this.refreshButtons();
+    // Quick start: nothing to decide (details closed, nothing typed), so go. A resume of another file waits for the user.
+    const quick = this.host.settings.quickStart !== false;
+    if (quick && !this.details?.open && !this.userEdited && !this.started && !(job && job.fileName !== f.name)) {
+      this.started = true;
+      if (this.draftApplied) new Notice('이전에 입력한 제목·참석자로 시작했습니다.', 4000);
+      this.start();
+    }
   }
 
   private start(): void {
@@ -261,7 +288,7 @@ export class PasteTranscriptModal extends RunModal {
     });
     box.createDiv({ cls: 'r2p-hint', text: '인식 형식: 클로바노트 복사본("이름 00:00" 줄 + 내용), "이름: 내용", 일반 텍스트(화자 구분 없이 처리).' });
     this.form = new MeetingForm(this.getDeps(), { title: '', startedAt: new Date() });
-    this.form.render(contentEl);
+    this.form.render(formContainer(contentEl, this.host.settings.quickStart !== false).host);
     this.buildFooter(contentEl);
     this.setButtons([{ text: '정리 시작', cta: true, onClick: () => this.start() }]);
   }

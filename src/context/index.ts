@@ -8,3 +8,5 @@ export * from './pipeline';
 export * from './speakerRename';
 export * from './assign';
 export * from './speakerMap';
+export * from './traces';
+export * from './autoProject';

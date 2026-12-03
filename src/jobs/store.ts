@@ -318,4 +318,24 @@ export class JobStore {
       await this.atomicWrite(this.processedPath, JSON.stringify(map, null, 2));
     });
   }
+
+  /** Removes processed-index entries pointing at notePath (any fingerprint). Returns the removed fingerprints. */
+  async forgetProcessedNote(notePath: string): Promise<string[]> {
+    return this.enqueue(async () => {
+      const map = await this.readProcessed();
+      const gone = Object.keys(map).filter((fp) => map[fp] === notePath);
+      if (gone.length === 0) return [];
+      for (const fp of gone) delete map[fp];
+      await this.atomicWrite(this.processedPath, JSON.stringify(map, null, 2));
+      return gone;
+    });
+  }
+
+  /** Deletes the job record of fingerprint; no-op when absent. */
+  async deleteJob(fingerprint: string): Promise<void> {
+    await this.enqueue(async () => {
+      if ((await this.io.read(this.jobPath(fingerprint))) === null) return;
+      await this.io.remove(this.jobPath(fingerprint));
+    });
+  }
 }

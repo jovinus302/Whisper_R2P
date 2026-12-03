@@ -132,7 +132,9 @@ export class ProjectScreen implements Screen {
   }
 
   private sourceLink(parent: HTMLElement, note: string, prefix = '출처 '): void {
-    const b = parent.createEl('button', { cls: 'r2p-link-btn r2p-source-link', text: `${prefix}${note}`, attr: { type: 'button', title: note } });
+    // The note name is the link target; the label shows the (possibly corrected) title.
+    const label = this.ctx.host.index.rows().find((r) => r.name === note)?.title ?? note;
+    const b = parent.createEl('button', { cls: 'r2p-link-btn r2p-source-link', text: `${prefix}${label}`, attr: { type: 'button', title: note } });
     b.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();

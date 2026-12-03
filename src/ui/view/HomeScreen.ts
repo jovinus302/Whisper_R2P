@@ -18,6 +18,7 @@ import type { Route } from '../logic/route';
 import { adapterJobIO } from '../../platform/jobio';
 import { openAssignProject } from './AssignProjectModal';
 import { RunCard } from './RunPanel';
+import { promptDeleteMeeting, promptRenameMeeting } from './meetingOps';
 import { activateOnKey, emptyState, iconButton, pill, section, textButton } from './dom';
 import type { Screen, ScreenContext } from './types';
 
@@ -157,8 +158,17 @@ export class MeetingList {
       const a = host.actions;
       const m = new Menu();
       m.addItem((i) => i.setTitle('노트 열기').setIcon('file-text').onClick(() => a.openNoteFile(r.path)));
+      m.addItem((i) => i.setTitle('제목 바꾸기').setIcon('pencil').onClick(() => void promptRenameMeeting(host, r.path, r.title)));
+      if (r.project && r.project !== UNSORTED_PROJECT) {
+        const proj = r.project;
+        m.addItem((i) =>
+          i.setTitle('프로젝트 바꾸기').setIcon('folder-input').onClick(() => openAssignProject(host, { meetingPath: r.path, meetingTitle: r.title, current: proj })),
+        );
+      }
       m.addItem((i) => i.setTitle('GPT에 보내기').setIcon('send').onClick(() => a.gptSend(r.path)));
       m.addItem((i) => i.setTitle('화자 이름 지정').setIcon('users').onClick(() => a.nameSpeakers(r.path)));
+      m.addSeparator();
+      m.addItem((i) => i.setTitle('회의 삭제').setIcon('trash-2').onClick(() => void promptDeleteMeeting(host, r.path)));
       m.showAtMouseEvent(e);
     });
   }

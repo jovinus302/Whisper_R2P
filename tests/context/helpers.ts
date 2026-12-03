@@ -6,7 +6,8 @@ import type { MeetingMeta } from '../../src/types';
 
 export const NOW = new Date(2026, 10, 30, 15, 0, 0);
 export const ROOT = 'R2P';
-export const CFG: NotesConfig = makeCfg({ rootFolder: ROOT });
+/** Automatic project creation is off here: most tests have an empty vault and queue exactly the calls they expect. */
+export const CFG: NotesConfig = makeCfg({ rootFolder: ROOT, autoCreateProject: false });
 
 export const action = (id: string, task: string, over: Partial<ActionItem> = {}): ActionItem => ({
   id, task, owner: '김하늘', ownerInferred: false, due: null, done: false, doneDate: null,

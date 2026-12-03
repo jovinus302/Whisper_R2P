@@ -8,6 +8,8 @@ export class FakeVault implements VaultAdapter {
   writes: string[] = [];
   /** Return true to make the n-th write attempt (1-based, counting attempts) throw. */
   failOnWrite: ((path: string, attempt: number) => boolean) | null = null;
+  /** Paths moved to the trash, in order. */
+  trashed: string[] = [];
   private attempts = 0;
 
   constructor(initial: Record<string, string> = {}) {
@@ -43,6 +45,10 @@ export class FakeVault implements VaultAdapter {
 
   async mkdirp(folder: string): Promise<void> {
     this.folders.add(folder.replace(/\/+$/, ''));
+  }
+
+  async trash(p: string): Promise<void> {
+    if (this.files.delete(p)) this.trashed.push(p);
   }
 
   /** Snapshot helper for byte-for-byte assertions. */

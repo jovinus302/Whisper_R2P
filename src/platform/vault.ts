@@ -1,4 +1,4 @@
-import { App, TFile, TFolder, normalizePath } from 'obsidian';
+import { App, TAbstractFile, TFile, TFolder, normalizePath } from 'obsidian';
 import type { VaultAdapter } from '../types';
 
 export function obsidianVaultAdapter(app: App): VaultAdapter {
@@ -38,5 +38,12 @@ export function obsidianVaultAdapter(app: App): VaultAdapter {
       return f.children.filter((c) => c instanceof TFile || c instanceof TFolder).map((c) => c.path);
     },
     mkdirp,
+    async trash(path) {
+      const f = vault.getAbstractFileByPath(normalizePath(path));
+      if (!f) return;
+      const fm = (app as unknown as { fileManager?: { trashFile?: (f: TAbstractFile) => Promise<void> } }).fileManager;
+      if (fm && typeof fm.trashFile === 'function') await fm.trashFile(f); // honours the user's deletion setting
+      else await vault.trash(f, false); // vault .trash (minAppVersion 1.5.0 may lack trashFile)
+    },
   };
 }

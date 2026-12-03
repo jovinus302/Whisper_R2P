@@ -14,11 +14,13 @@ import {
   outageGaveUpText,
   outageText,
   outcomeHeadline,
+  projectOutcomeText,
   statusText,
 } from '../logic/runView';
 import { groupWrittenPaths } from '../logic/written';
 import { renderError } from '../util';
 import { openAssignProject } from './AssignProjectModal';
+import { promptRenameMeeting } from './meetingOps';
 import { textButton } from './dom';
 import type { ViewHost } from './types';
 
@@ -214,14 +216,10 @@ export class RunCard {
     const f = o.final;
     const lines = body.createDiv({ cls: 'r2p-run-lines' });
     const unsorted = f.project.project === UNSORTED_PROJECT;
+    lines.createDiv({ text: `제목: ${o.title}${o.titleAuto ? ' (자동)' : ''}` });
     const proj = lines.createDiv();
-    if (unsorted) {
-      proj.createSpan({ text: '프로젝트: 미분류' });
-      if (f.project.suggestedProject) proj.createSpan({ cls: 'r2p-suggest', text: ` · 추천: ${f.project.suggestedProject}` });
-    } else {
-      proj.createSpan({ text: `프로젝트: ${f.project.project}${f.project.isNew ? ' (새 프로젝트)' : ''}` });
-      if (f.project.method === 'llm' && f.project.reason) proj.createSpan({ cls: 'r2p-run-sub', text: ` · 자동 분류: ${f.project.reason}` });
-    }
+    proj.createSpan({ text: projectOutcomeText(f.project) });
+    if (f.project.method === 'llm' && f.project.reason) proj.createSpan({ cls: 'r2p-run-sub', text: ` · 자동 분류: ${f.project.reason}` });
     if (o.segmentCount !== null) lines.createDiv({ text: `구간 ${o.segmentCount}개${o.resumed ? ' · 이어서 처리함' : ''} · 걸린 시간 ${formatDuration(s.elapsedSec)}` });
 
     if (f.summaryError) {
@@ -258,9 +256,19 @@ export class RunCard {
 
     textButton(bar, '회의 열기', () => this.handlers.openMeeting(o.notePath, 'summary'), { cta: true, icon: 'file-text' });
     textButton(bar, 'GPT에 보내기', () => this.handlers.openMeeting(o.notePath, 'gpt'), { icon: 'send' });
-    if (unsorted) {
-      textButton(bar, '프로젝트 지정', () => openAssignProject(host, { meetingPath: o.notePath, meetingTitle: o.title, suggestion: f.project.suggestedProject ?? null }), { icon: 'folder-input' });
-    }
+    textButton(bar, '제목 바꾸기', () => void promptRenameMeeting(host, o.notePath, o.title), { icon: 'pencil' });
+    textButton(
+      bar,
+      unsorted ? '프로젝트 지정' : '프로젝트 바꾸기',
+      () =>
+        openAssignProject(host, {
+          meetingPath: o.notePath,
+          meetingTitle: o.title,
+          suggestion: f.project.suggestedProject ?? null,
+          current: unsorted ? null : f.project.project,
+        }),
+      { icon: 'folder-input' },
+    );
     textButton(bar, '닫기', () => host.runner.dismiss());
   }
 
