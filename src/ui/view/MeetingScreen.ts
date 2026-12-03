@@ -12,6 +12,8 @@ import { MeetingList } from './HomeScreen';
 import { openAssignProject } from './AssignProjectModal';
 import { openSpeakerMenu } from './SpeakerMenu';
 import { openFixTerm } from './FixTermModal';
+import { openClovaSpeakers } from './ClovaSpeakersModal';
+import { CLOVA_FLOW_MSG, CLOVA_RUNNING_MSG } from '../logic/clovaSpeakers';
 import { RunBar } from './RunPanel';
 import { guardWriting, promptDeleteMeeting, promptRenameMeeting } from './meetingOps';
 import { moveMeetingToProject } from '../../app/assignProject';
@@ -177,6 +179,7 @@ export class MeetingScreen implements Screen {
     }
     if (d) m.addItem((i) => i.setTitle('말로 고치기').setIcon('wand-2').onClick(() => this.openAssistant()));
     if (d) m.addItem((i) => i.setTitle('용어 고치기').setIcon('spell-check').onClick(() => this.openFix(null, null)));
+    if (d?.transcript && !d.doc.frontmatter.movingFrom) m.addItem((i) => i.setTitle('클로바 화자 가져오기').setIcon('users').onClick(() => this.openClovaSpeakers()));
     m.addItem((i) => i.setTitle('새로고침').setIcon('refresh-cw').onClick(() => void this.load(true)));
     if (d) {
       m.addSeparator();
@@ -491,6 +494,25 @@ export class MeetingScreen implements Screen {
       utterance,
       selected,
       project: project && project !== UNSORTED_PROJECT ? project : null,
+      onDone: () => {
+        this.noteWrite();
+        void this.load(true);
+      },
+    });
+  }
+
+  private openClovaSpeakers(): void {
+    if (!this.detail || this.editing > 0) return;
+    if (this.ctx.host.runner.writesVault() || this.ctx.host.runner.targets(this.route.path)) {
+      new Notice(CLOVA_RUNNING_MSG, 6000);
+      return;
+    }
+    if (this.ctx.host.flows.busy(this.route.path)) {
+      new Notice(CLOVA_FLOW_MSG, 6000);
+      return;
+    }
+    openClovaSpeakers(this.ctx.host, {
+      meetingPath: this.route.path,
       onDone: () => {
         this.noteWrite();
         void this.load(true);

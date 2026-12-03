@@ -707,6 +707,34 @@ export async function renameMeetingAttendees(
 }
 
 /**
+ * Replaces `attendees` with the given normalised names and sets `attendees_inferred: false` (no longer an AI guess).
+ * Real names become wikilinks, generic labels stay plain. One write; none when nothing changes.
+ */
+export async function setMeetingAttendees(
+  vault: VaultAdapter,
+  meetingPath: string,
+  names: string[],
+): Promise<{ written: string[] }> {
+  const text = await readText(vault, meetingPath);
+  parseMeetingNote(meetingPath, text); // validates type and markers
+  const wanted: string[] = [];
+  for (const n of names) if (!wanted.includes(n)) wanted.push(n);
+  const entries = wanted.map((n) => (SPEAKER_LABEL_RE.test(n.trim()) ? n : `[[${n}]]`));
+  const fm = parseFrontmatter(text).data;
+  const raw = fm['attendees'];
+  const current = Array.isArray(raw) ? raw.map((x) => String(x)) : typeof raw === 'string' && raw !== '' ? [raw] : [];
+  const same = current.length === wanted.length && current.every((c, i) => unwikilink(c) === wanted[i]);
+  if (same && fm['attendees_inferred'] !== true) return { written: [] };
+  const next = patchFrontmatter(text, [
+    ['attendees', entries],
+    ['attendees_inferred', false],
+  ]);
+  if (next === text) return { written: [] };
+  await commitMeetingNote(vault, meetingPath, next, text);
+  return { written: [meetingPath] };
+}
+
+/**
  * Adds "wrong → right" pairs to the frontmatter `term_fixes` (audit trail; reapplied when the meeting is processed
  * again). A newer pair for the same wrong form replaces the older one. Only the frontmatter changes, in ONE write.
  */

@@ -9,6 +9,7 @@ import {
   readMeetingDoc,
   readTranscriptForMeeting,
   resolveMeetingName,
+  setMeetingAttendees,
   writeMeetingNotes,
 } from '../../src/vault/meetingStore';
 import {
@@ -18,7 +19,7 @@ import {
   NoteParseError,
   VaultWriteError,
 } from '../../src/vault/model';
-import { parseFrontmatter } from '../../src/vault/yaml';
+import { parseFrontmatter, patchFrontmatter } from '../../src/vault/yaml';
 import { FakeVault } from './fakeVault';
 import { MEETING_NAME, MEETING_PATH, META, NOW, ROOT, TRANSCRIPT, TRANSCRIPT_PATH, makeInput, makeSummary } from './fixtures';
 
@@ -585,5 +586,31 @@ describe('listMeetings', () => {
     expect(refs[0]).toEqual({ name: '2027-02-01 0800 내년회의', path: 'R2P/Meetings/2027/02/2027-02-01 0800 내년회의.md', date: '2027-02-01' });
     expect((await listMeetings(vault, ROOT, NOW, 20)).map((r) => r.name)).toContain('2010-01-01 1000 너무오래');
     expect(await listMeetings(new FakeVault(), ROOT, NOW)).toEqual([]);
+  });
+});
+
+describe('setMeetingAttendees', () => {
+  it('replaces the list with wikilinks for names and plain generic labels, and clears the AI-guess flag', async () => {
+    const { vault } = await seeded();
+    vault.files.set(MEETING_PATH, patchFrontmatter(vault.get(MEETING_PATH), [['attendees_inferred', true]]));
+    const r = await setMeetingAttendees(vault, MEETING_PATH, ['김하늘', '이준', '김하늘', '화자 1']);
+    expect(r.written).toEqual([MEETING_PATH]);
+    const text = vault.get(MEETING_PATH);
+    expect(text).toContain('[[김하늘]]');
+    expect(text).toContain('[[이준]]');
+    expect(text).not.toContain('[[화자 1]]');
+    expect(text).toContain('attendees_inferred: false');
+    expect((await readMeetingDoc(vault, MEETING_PATH)).frontmatter.attendees).toEqual(['김하늘', '이준', '화자 1']);
+  });
+
+  it('writes nothing when the list and the flag already match, and writes when only the flag differs', async () => {
+    const { vault } = await seeded();
+    await setMeetingAttendees(vault, MEETING_PATH, ['김하늘', '이준']);
+    vault.writes.length = 0;
+    expect((await setMeetingAttendees(vault, MEETING_PATH, ['김하늘', '이준'])).written).toEqual([]);
+    expect(vault.writes).toEqual([]);
+    vault.files.set(MEETING_PATH, patchFrontmatter(vault.get(MEETING_PATH), [['attendees_inferred', true]]));
+    expect((await setMeetingAttendees(vault, MEETING_PATH, ['김하늘', '이준'])).written).toEqual([MEETING_PATH]);
+    expect(vault.get(MEETING_PATH)).toContain('attendees_inferred: false');
   });
 });

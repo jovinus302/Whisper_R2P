@@ -6,11 +6,14 @@ import {
   NotesError,
   ensurePeopleStubs,
   normalizeRoot,
+  normalizeSpeakerName,
   renameMeetingAttendees,
 } from '../vault';
 import { notesConfig, type AppDeps } from './deps';
 import { loadMeeting } from './meeting';
 import { writeTranscriptNote } from './transcriptWrite';
+
+export { normalizeSpeakerName } from '../vault';
 
 export interface SpeakerInfo {
   label: string;
@@ -45,11 +48,6 @@ export async function loadSpeakers(deps: AppDeps, meetingPath: string): Promise<
   const { transcript } = await loadMeeting(deps, meetingPath);
   if (!transcript) throw new InvalidInputError('전사 노트를 찾을 수 없습니다.');
   return listSpeakers(transcript);
-}
-
-/** Speaker name as stored: single spaces, no ` — ` (managed blocks use ` - `), no characters that break wikilinks/headers. */
-export function normalizeSpeakerName(raw: string): string {
-  return raw.replace(/\s+/g, ' ').trim().split(' — ').join(' - ').replace(/[[\]|*]/g, '').trim();
 }
 
 export interface AssignSpeakersResult {

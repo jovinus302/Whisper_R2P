@@ -5,6 +5,11 @@ import { joinPath, normalizeRoot, noteNameFromPath, personNotePath, sanitizeFile
 import { localDate } from './time';
 import { renderFrontmatter } from './yaml';
 
+/** Speaker name as stored: single spaces, no ` — ` (managed blocks use ` - `), no characters that break wikilinks/headers. */
+export function normalizeSpeakerName(raw: string): string {
+  return raw.replace(/\s+/g, ' ').trim().split(' — ').join(' - ').replace(/[[\]|*]/g, '').trim();
+}
+
 export async function listPeople(vault: VaultAdapter, root: string): Promise<string[]> {
   const files = await vault.list(joinPath(normalizeRoot(root), 'People'));
   return files
