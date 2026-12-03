@@ -167,6 +167,38 @@ describe('removeMeetingTracesFromText', () => {
     expect(ctxOf(r.text).state).toBe('상태 둘');
   });
 
+  it('does not bring another removed meeting back: M1, M2 filed, remove M2, then remove M1 clears the state', () => {
+    let t = twoMeetings();
+    t = apply(t, upd(M2, { newState: '상태 둘', linkMeeting: null }));
+    const r2 = remove(t, M2);
+    expect(r2.report.state).toBe('restored');
+    expect(ctxOf(r2.text).state).toBe('상태 하나');
+    const r1 = remove(r2.text, M1);
+    expect(r1.report.state).toBe('cleared');
+    const ctx = ctxOf(r1.text);
+    expect(ctx.state).toBe('');
+    expect(ctx.state).not.toBe('상태 둘');
+  });
+
+  it('skips a previous entry that came from the same meeting; a second call changes nothing', () => {
+    // M2 was reprocessed in place: its older state is in the history; M1 state is older still
+    let t = twoMeetings();
+    t = apply(t, upd(M2, { newState: '상태 둘 옛', linkMeeting: null }));
+    t = apply(t, upd(M2, { newState: '상태 둘 새', linkMeeting: null }));
+    const r = remove(t, M2);
+    expect(r.report.state).toBe('restored');
+    const ctx = ctxOf(r.text);
+    expect(ctx.state).toBe('상태 하나');
+    expect(ctx.stateSource).toBe(M1);
+    const again = remove(r.text, M2);
+    expect(again.changed).toBe(false);
+    expect(again.report.state).not.toBe('restored');
+    // only own-meeting entries before: cleared, not restored to the meeting's own older state
+    const solo = apply(apply(renderNewProjectNote('알파', NOW), upd(M2, { newState: '옛' })), upd(M2, { newState: '새', linkMeeting: null }));
+    expect(remove(solo, M2).report.state).toBe('cleared');
+    expect(ctxOf(remove(solo, M2).text).state).toBe('');
+  });
+
   it('nothing to do -> unchanged; a second call changes nothing; a malformed note throws', () => {
     expect(remove(twoMeetings(), '2026-01-01 0900 없는회의').changed).toBe(false);
     const once = remove(twoMeetings(), M2);

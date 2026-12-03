@@ -278,3 +278,16 @@ export const SUMMARY_SCHEMA: JsonSchema = {
     meeting_title: { type: 'string', description: 'short topic title, <= 30 chars, no date' },
   },
 };
+
+/**
+ * Schema the replies are validated against: `meeting_title` is a cosmetic extra, so a reply without it (or with null)
+ * must not cost a repair call. The strict SUMMARY_SCHEMA is still what is sent to the model.
+ */
+export const SUMMARY_VALIDATION_SCHEMA: JsonSchema = {
+  ...SUMMARY_SCHEMA,
+  required: (SUMMARY_SCHEMA.required ?? []).filter((k) => k !== 'meeting_title'),
+  properties: {
+    ...SUMMARY_SCHEMA.properties,
+    meeting_title: { type: ['string', 'null'], description: 'short topic title, <= 30 chars, no date' },
+  },
+};

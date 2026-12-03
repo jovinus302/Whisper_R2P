@@ -2,6 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { cleanMeetingTitle, MAX_TITLE_CHARS } from '../../src/llm/meetingTitle';
 
 describe('cleanMeetingTitle', () => {
+  it('keeps ordinary words that start with a time unit', () => {
+    expect(cleanMeetingTitle('3시간 워크숍')).toBe('3시간 워크숍');
+    expect(cleanMeetingTitle('2시안 검토')).toBe('2시안 검토');
+    expect(cleanMeetingTitle('10시즌 기획')).toBe('10시즌 기획');
+    expect(cleanMeetingTitle('오후 2시 30분 예산 검토')).toBe('예산 검토');
+  });
+
   it('strips quotes, brackets and a title label', () => {
     expect(cleanMeetingTitle('"결제 모듈 장애 회고"')).toBe('결제 모듈 장애 회고');
     expect(cleanMeetingTitle('「예산 검토」')).toBe('예산 검토');

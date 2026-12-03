@@ -11,6 +11,8 @@ export interface StructuredRequest {
   messages: ChatMessage[];
   schemaName: string;
   schema: JsonSchema;
+  /** Schema the reply is validated against when it is looser than the one sent to the model. */
+  validationSchema?: JsonSchema;
   maxTokens?: number;
   timeoutMs?: number;
 }
@@ -84,7 +86,7 @@ export async function callStructured<T>(llm: LlmClient, req: StructuredRequest):
     throw new LlmCallError(req.stage, `${req.stage}: LLM call failed: ${e instanceof Error ? e.message : String(e)}`, e);
   }
   usage = addUsage(usage, first.usage);
-  const r1 = check(first, req.schema);
+  const r1 = check(first, req.validationSchema ?? req.schema);
   if (r1.ok) return { value: r1.value as T, rawText: first.text, repaired: false, usage };
 
   const repairText =
@@ -102,7 +104,7 @@ export async function callStructured<T>(llm: LlmClient, req: StructuredRequest):
     throw new LlmCallError(req.stage, `${req.stage}: LLM repair call failed: ${e instanceof Error ? e.message : String(e)}`, e);
   }
   usage = addUsage(usage, second.usage);
-  const r2 = check(second, req.schema);
+  const r2 = check(second, req.validationSchema ?? req.schema);
   if (r2.ok) return { value: r2.value as T, rawText: second.text, repaired: true, usage };
   throw new LlmOutputError(req.stage, r2.issues, second.text ?? '');
 }

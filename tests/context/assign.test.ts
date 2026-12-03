@@ -172,6 +172,80 @@ describe('assignMeetingProject', () => {
     expect(a.decisions).toHaveLength(1);
   });
 
+  /** A meeting filed in 베타 whose derived action the user then deleted there. */
+  async function betaWithDeletedAction(): Promise<FakeVault> {
+    const v = new FakeVault();
+    await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {
+      meta: makeMeta({ project: '베타' }),
+      transcript: makeTranscript(),
+    });
+    const betaPath = `${ROOT}/Projects/베타/베타.md`;
+    const lines = v.get(betaPath).split(/\r?\n/);
+    v.files.set(betaPath, lines.filter((l) => !l.includes('^a-20261130-1400-1')).join('\n'));
+    return v;
+  }
+  const ALPHA = `${ROOT}/Projects/알파/알파.md`;
+  const BETA = `${ROOT}/Projects/베타/베타.md`;
+
+  it('a move interrupted while the target is filed does not resurrect a deleted action and equals an uninterrupted move', async () => {
+    const clean = await betaWithDeletedAction();
+    await moveMeetingProject(deps(clean, new FakeLlm([ctxResp()])), MEETING, '알파');
+
+    const v = await betaWithDeletedAction();
+    let alphaWrites = 0;
+    v.failOnWrite = (path) => path === ALPHA && ++alphaWrites >= 3; // the context update on the target
+    const first = await moveMeetingProject(deps(v, new FakeLlm([ctxResp()])), MEETING, '알파');
+    // M4: not reported as finished, marker and old project stay
+    expect(first.context).toBeNull();
+    expect(first.warnings.join('\n')).toContain('이동을 마치지 못했습니다');
+    expect((await readMeetingDoc(v, MEETING)).frontmatter.movingFrom).toBe('베타');
+    expect((await readProjectContext(v, ROOT, '베타'))!.meetings).toHaveLength(1);
+    v.failOnWrite = null;
+    await moveMeetingProject(deps(v, new FakeLlm([ctxResp()])), MEETING, '알파');
+    expect((await readProjectContext(v, ROOT, '알파'))!.actions).toEqual([]);
+    expect((await readMeetingDoc(v, MEETING)).frontmatter.movingFrom).toBeNull();
+    expect(v.get(ALPHA)).toBe(clean.get(ALPHA));
+    expect(v.get(BETA)).toBe(clean.get(BETA));
+    expect(v.get(MEETING)).toBe(clean.get(MEETING));
+  });
+
+  it('a move interrupted after the old project was cleaned changes nothing when it is resumed', async () => {
+    const v = await betaWithDeletedAction();
+    let meetingWrites = 0;
+    v.failOnWrite = (path) => path === MEETING && ++meetingWrites >= 2; // the marker removal
+    await expect(moveMeetingProject(deps(v, new FakeLlm([ctxResp()])), MEETING, '알파')).rejects.toThrow();
+    expect((await readMeetingDoc(v, MEETING)).frontmatter.movingFrom).toBe('베타');
+    expect((await readProjectContext(v, ROOT, '베타'))!.meetings).toEqual([]);
+    v.failOnWrite = null;
+    const alpha = v.get(ALPHA);
+    const beta = v.get(BETA);
+    const llm = new FakeLlm([]);
+    await moveMeetingProject(deps(v, llm), MEETING, '알파');
+    expect(llm.calls).toHaveLength(0);
+    expect(v.get(ALPHA)).toBe(alpha);
+    expect(v.get(BETA)).toBe(beta);
+    expect((await readProjectContext(v, ROOT, '알파'))!.actions).toEqual([]);
+    expect((await readMeetingDoc(v, MEETING)).frontmatter.movingFrom).toBeNull();
+  });
+
+  it('refuses another target while a move is pending, and writes nothing', async () => {
+    const v = new FakeVault();
+    await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {
+      meta: makeMeta({ project: '베타' }),
+      transcript: makeTranscript(),
+    });
+    let n = 0;
+    v.failOnWrite = (path) => path === ALPHA && ++n >= 3;
+    await moveMeetingProject(deps(v, new FakeLlm([ctxResp()])), MEETING, '알파');
+    v.failOnWrite = null;
+    expect((await readMeetingDoc(v, MEETING)).frontmatter.movingFrom).toBe('베타');
+    const writes = v.writes.length;
+    for (const other of ['감마', '베타', 'Unsorted']) {
+      await expect(moveMeetingProject(deps(v, new FakeLlm([])), MEETING, other)).rejects.toBeInstanceOf(InvalidInputError);
+    }
+    expect(v.writes.length).toBe(writes);
+  });
+
   it('warns and still moves when the old project note is missing', async () => {
     const v = new FakeVault();
     await processMeeting(deps(v, new FakeLlm([summaryResp(), ctxResp()])), {

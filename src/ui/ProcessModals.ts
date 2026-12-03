@@ -243,9 +243,11 @@ export class ProcessRecordingModal extends RunModal {
       this.errorEl.createDiv({ cls: 'r2p-hint', text: '선택한 파일 이름이 이전 작업과 다릅니다. 같은 녹음이면 그대로 진행해도 됩니다.' });
     }
     this.refreshButtons();
-    // Quick start: nothing to decide (details closed, nothing typed), so go. A resume of another file waits for the user.
+    // Quick start: nothing to decide (details closed, nothing typed), so go. A resume of another file waits for the user;
+    // so does a resume without the saved form (drafts are per device), which could otherwise file it differently.
     const quick = this.host.settings.quickStart !== false;
-    if (quick && !this.details?.open && !this.userEdited && !this.started && !(job && job.fileName !== f.name)) {
+    const resumeNeedsForm = job !== undefined && job !== null && !this.draftApplied;
+    if (quick && !this.details?.open && !this.userEdited && !this.started && !(job && job.fileName !== f.name) && !resumeNeedsForm) {
       this.started = true;
       if (this.draftApplied) new Notice('이전에 입력한 제목·참석자로 시작했습니다.', 4000);
       this.start();
