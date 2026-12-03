@@ -2,8 +2,8 @@
  * Corrects a word in an EXISTING meeting (transcript, summary, this meeting's project lines, title) and optionally
  * remembers it in the glossary. The same places as a speaker rename; one undo record per call.
  */
-import { rewriteTermsInCanonical, rewriteTermsInMeetingNotes, rewriteTermsInProject } from '../context/termRewrite';
-import { applyRulesToTranscript } from '../glossary/apply';
+import { rewriteTermsInMeetingNotes } from '../context/termRewrite';
+import { rewriteTranscriptText } from '../glossary/apply';
 import { compileRules, replaceTerms } from '../glossary/match';
 import { validateGlossaryTerm, validateGlossaryVariant, type GlossaryCategory } from '../glossary/model';
 import type { TermRule } from '../glossary/rule';
@@ -12,17 +12,14 @@ import {
   NotesError,
   listMeetings,
   normalizeRoot,
-  projectNotePath,
   readMeetingDoc,
   recordTermFixes,
   setMeetingTitle,
-  UNSORTED_PROJECT,
 } from '../vault';
 import { serialMeetingOp } from './assignProject';
 import { notesConfig, type AppDeps } from './deps';
 import { saveGlossaryEntry } from './glossary';
 import { loadMeeting } from './meeting';
-import { writeTranscriptNote } from './transcriptWrite';
 import { recordingVault, type UndoRecord } from './undo';
 
 export interface TermFixPreview {
@@ -35,56 +32,42 @@ export interface TermFixPreview {
   perRule: { wrong: string; right: string; count: number }[];
 }
 
-function titleOf(title: string, c: ReturnType<typeof compileRules>): string | null {
-  const r = replaceTerms(title, c, 'plain');
-  return r.count > 0 && r.text.trim() !== '' && r.text !== title ? r.text : null;
-}
-
 type Compiled = ReturnType<typeof compileRules>;
+type LoadedDoc = Awaited<ReturnType<typeof loadMeeting>>['doc'];
 
-/** Each rule compiled alone: how many places it changes in the transcript, the meeting note, the project lines and the title. */
-function countPerRule(
-  c: Compiled,
-  doc: Awaited<ReturnType<typeof loadMeeting>>['doc'],
-  transcript: Awaited<ReturnType<typeof loadMeeting>>['transcript'],
-  meetingText: string | null,
-  project: { path: string; text: string } | null,
-): { wrong: string; right: string; count: number }[] {
-  return c.rules.map((r) => {
-    const one = compileRules([r]);
-    let count = transcript ? applyRulesToTranscript(transcript, one).count : 0;
-    if (meetingText !== null) count += rewriteTermsInCanonical(meetingText, doc.path, one).count;
-    if (project) count += rewriteTermsInProject(project.text, project.path, doc.name, one).count;
-    if (titleOf(doc.frontmatter.title, one) !== null) count += 1;
-    return { wrong: r.wrong, right: r.right, count };
-  });
+function titleFix(title: string, c: Compiled): { text: string | null; perRule: number[] } {
+  const r = replaceTerms(title, c, 'plain');
+  const ok = r.count > 0 && r.text.trim() !== '' && r.text !== title;
+  return { text: ok ? r.text : null, perRule: ok ? r.perRule : c.rules.map(() => 0) };
 }
 
-async function readProjectNote(deps: AppDeps, doc: Awaited<ReturnType<typeof loadMeeting>>['doc']): Promise<{ path: string; text: string } | null> {
-  const proj = doc.frontmatter.project;
-  if (!proj || proj === UNSORTED_PROJECT) return null;
-  const path = projectNotePath(normalizeRoot(notesConfig(deps.settings).rootFolder), proj);
-  const text = await deps.vault.read(path);
-  return text === null ? null : { path, text };
+async function readTranscriptNote(deps: AppDeps, doc: LoadedDoc): Promise<string | null> {
+  return doc.transcriptPath ? deps.vault.read(doc.transcriptPath) : null;
+}
+
+function perRuleOf(c: Compiled, counts: number[]): { wrong: string; right: string; count: number }[] {
+  return c.rules.map((r, i) => ({ wrong: r.wrong, right: r.right, count: counts[i] }));
 }
 
 /** Pure reads: how many places a fix would change. */
 export async function previewTermFix(deps: AppDeps, meetingPath: string, rules: TermRule[]): Promise<TermFixPreview> {
   const c = compileRules(rules);
   const cfg = notesConfig(deps.settings);
-  const { doc, transcript } = await loadMeeting(deps, meetingPath);
-  const transcriptCount = transcript ? applyRulesToTranscript(transcript, c).count : 0;
+  const { doc } = await loadMeeting(deps, meetingPath);
+  const raw = await readTranscriptNote(deps, doc);
+  const tr = raw !== null ? rewriteTranscriptText(raw, c) : null;
+  const transcriptCount = tr ? tr.count : 0;
   const notes = await rewriteTermsInMeetingNotes(deps.vault, cfg, meetingPath, c, deps.now(), { dryRun: true });
-  const title = titleOf(doc.frontmatter.title, c);
+  const t = titleFix(doc.frontmatter.title, c);
 
-  const perRule = countPerRule(c, doc, transcript, await deps.vault.read(meetingPath), await readProjectNote(deps, doc));
+  const counts = c.rules.map((_, i) => (tr?.perRule[i] ?? 0) + notes.perRule[i] + t.perRule[i]);
   return {
     transcript: transcriptCount,
     summary: notes.summary,
     project: notes.project,
-    title,
-    total: transcriptCount + notes.summary + notes.project + (title !== null ? 1 : 0),
-    perRule,
+    title: t.text,
+    total: transcriptCount + notes.summary + notes.project + (t.text !== null ? 1 : 0),
+    perRule: perRuleOf(c, counts),
   };
 }
 
@@ -132,17 +115,20 @@ export function fixTermsInMeeting(
       glossary = { moved };
     }
 
-    const { doc, transcript } = await loadMeeting(d, meetingPath);
-    const perRule = countPerRule(c, doc, transcript, await d.vault.read(meetingPath), await readProjectNote(d, doc));
+    const { doc } = await loadMeeting(d, meetingPath);
+    const counts = c.rules.map(() => 0);
+    const addCounts = (a: number[]): void => a.forEach((n, i) => (counts[i] += n));
 
-    // 2. transcript
+    // 2. transcript: utterance lines are edited in place (frontmatter, notes, embeds and headers stay as they are)
     let transcriptCount = 0;
-    if (transcript && doc.transcriptPath) {
-      const r = applyRulesToTranscript(transcript, c);
+    const rawTranscript = await readTranscriptNote(d, doc);
+    if (rawTranscript !== null && doc.transcriptPath) {
+      const r = rewriteTranscriptText(rawTranscript, c);
       if (r.count > 0) {
-        await writeTranscriptNote(d, doc, r.transcript);
+        await d.vault.write(doc.transcriptPath, r.text);
         add([doc.transcriptPath]);
         transcriptCount = r.count;
+        addCounts(r.perRule);
       }
     }
 
@@ -153,6 +139,7 @@ export function fixTermsInMeeting(
       const n = await rewriteTermsInMeetingNotes(d.vault, cfg, meetingPath, c, deps.now());
       summary = n.summary;
       project = n.project;
+      addCounts(n.perRule);
       add(n.written);
       warnings.push(...n.warnings);
     } catch (e) {
@@ -162,13 +149,14 @@ export function fixTermsInMeeting(
 
     // 4. title (title_auto stays: the user did not type it)
     let title: string | null = null;
-    const newTitle = titleOf(doc.frontmatter.title, c);
-    if (newTitle !== null) {
+    const tf = titleFix(doc.frontmatter.title, c);
+    if (tf.text !== null) {
       try {
-        const t = await setMeetingTitle(d.vault, meetingPath, newTitle, { keepAuto: true });
+        const t = await setMeetingTitle(d.vault, meetingPath, tf.text, { keepAuto: true });
         add(t.written);
         warnings.push(...t.warnings);
         title = t.title;
+        addCounts(tf.perRule);
       } catch (e) {
         if (!(e instanceof NotesError)) throw e;
         warnings.push(`제목을 고치지 못했습니다: ${e.message}`);
@@ -178,7 +166,7 @@ export function fixTermsInMeeting(
     // 5. audit trail
     const total = transcriptCount + summary + project + (title !== null ? 1 : 0);
     if (total > 0) {
-      const recorded = c.rules.filter((_, i) => perRule[i].count > 0);
+      const recorded = c.rules.filter((_, i) => counts[i] > 0);
       try {
         add((await recordTermFixes(d.vault, meetingPath, recorded.length > 0 ? recorded : [...c.rules])).written);
       } catch (e) {
@@ -188,7 +176,7 @@ export function fixTermsInMeeting(
     }
 
     const undo = rec ? rec.take('용어 고치기', deps.now().getTime()) : null;
-    return { transcript: transcriptCount, summary, project, title, total, perRule, written, warnings, glossary, undo };
+    return { transcript: transcriptCount, summary, project, title, total, perRule: perRuleOf(c, counts), written, warnings, glossary, undo };
   });
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { compileRules, countTerms, replaceTerms, rulesFromGlossary, stripParticle } from '../../src/glossary/match';
-import { parseGlossary } from '../../src/glossary/model';
+import { parseGlossary, validateGlossaryTerm, validateGlossaryVariant } from '../../src/glossary/model';
 import { formatTermFix, parseTermFix } from '../../src/glossary/rule';
 import type { TermRule } from '../../src/glossary/rule';
 
@@ -185,5 +185,51 @@ describe('performance', () => {
     const dt = performance.now() - t0;
     expect(r.count).toBeGreaterThan(0);
     expect(dt).toBeLessThan(300);
+  });
+});
+
+describe('replaceTerms: already-right check with surrounding text (M9)', () => {
+  const rule = [{ wrong: '미팅노트', right: 'R2P 미팅노트' }];
+  it.each([
+    ['R2P미팅노트', 'R2P미팅노트'],
+    ['r2p 미팅노트', 'r2p 미팅노트'],
+    ['R2P  미팅노트', 'R2P  미팅노트'],
+    ['R2P 미팅노트', 'R2P 미팅노트'],
+    ['미팅노트', 'R2P 미팅노트'],
+    ['오늘 미팅노트 확인', '오늘 R2P 미팅노트 확인'],
+  ])('%s', (input, expected) => {
+    expect(fix(rule, input)).toBe(expected);
+  });
+
+  it('a case-only rule still works', () => {
+    expect(fix([{ wrong: 'r2p', right: 'R2P' }], 'r2p 와 R2P')).toBe('R2P 와 R2P');
+  });
+
+  it('checks the text after the match too', () => {
+    const r = [{ wrong: '노트', right: '노트 앱' }];
+    expect(fix(r, '노트  앱 열기')).toBe('노트  앱 열기');
+    expect(fix(r, '노트 열기')).toBe('노트 앱 열기');
+  });
+});
+
+describe('replaceTerms: multi-word variants and unsafe rules (F1, F3)', () => {
+  it('a multi-word variant does not match across a line break', () => {
+    const r = [{ wrong: '알 투피', right: 'R2P' }];
+    expect(fix(r, '알\n투피')).toBe('알\n투피');
+    expect(fix(r, '알 투피')).toBe('R2P');
+    expect(fix(r, '알투피')).toBe('R2P');
+  });
+
+  it.each(['A <!-- x', 'x --> y', 'a^b', 'a`b', 'a\nb'])('drops a rule whose right form is %j', (right) => {
+    expect(compileRules([{ wrong: '알투피', right }]).rules).toHaveLength(0);
+  });
+});
+
+describe('arrows are rejected (F2, F3)', () => {
+  it.each(['a->b', 'a→b'])('variant %s', (v) => {
+    expect(validateGlossaryVariant(v, '용어')).not.toBeNull();
+  });
+  it.each(['a->b', 'a→b', 'a<!--b', 'a-->b', 'a^b', 'a`b'])('term %s', (t) => {
+    expect(validateGlossaryTerm(t)).not.toBeNull();
   });
 });

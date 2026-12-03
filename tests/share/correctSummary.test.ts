@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readMeetingDoc } from '../../src/vault';
+import { InvalidInputError, correctCanonicalSummary, readMeetingDoc } from '../../src/vault';
 import type { CanonicalRecord } from '../../src/vault';
 import { applyApprovedChanges } from '../../src/share/apply';
 import { adviseOnAnswer, proseWithRejections } from '../../src/share/advise';
@@ -154,5 +154,18 @@ describe('correctCanonicalSummary (vault)', () => {
     const doc = await readMeetingDoc(fx.vault, fx.meetingPath);
     expect(doc.history.map((h) => h.reason)).toEqual(['correct']);
     expect(doc.warnings).toEqual([]);
+  });
+});
+
+describe('correctCanonicalSummary: structured result must still parse (M5)', () => {
+  it('refuses a replacement that breaks the structured summary and writes nothing', async () => {
+    const fx = await setupFixture();
+    const before = snapshot(fx.vault);
+    const doc = await readMeetingDoc(fx.vault, fx.meetingPath);
+    expect(doc.canonical?.format).toBe('structured');
+    await expect(
+      correctCanonicalSummary(fx.vault, fx.meetingPath, [{ find: '## 결정사항', replace: '' }], LATER),
+    ).rejects.toBeInstanceOf(InvalidInputError);
+    expect(fx.vault.get(fx.meetingPath)).toBe(before.get(fx.meetingPath));
   });
 });

@@ -311,7 +311,7 @@ class FixTermModal extends Modal {
 
   private async submit(): Promise<void> {
     if (!this.canSubmit()) return;
-    if (this.host.runner.targets(this.o.meetingPath)) {
+    if (this.host.runner.writesVault() || this.host.runner.targets(this.o.meetingPath)) {
       new Notice('이 회의를 처리하는 중이라 지금은 고칠 수 없습니다.');
       return;
     }

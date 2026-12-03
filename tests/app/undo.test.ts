@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_UNDO_BYTES, recordingVault, undoRecorded } from '../../src/app/undo';
+import { MAX_UNDO_BYTES, recordingVault, undoRecorded, undoRecordedSerial } from '../../src/app/undo';
+import { meetingOpBusy, serialMeetingOp } from '../../src/app/assignProject';
 import { FakeVault } from '../vault/fakeVault';
 
 describe('recordingVault / undoRecorded', () => {
@@ -97,5 +98,30 @@ describe('recordingVault / undoRecorded', () => {
     const rec = recordingVault(v);
     await rec.vault.write('a.md', 'A2');
     expect(rec.take('x', 1).files).toEqual([]);
+  });
+});
+
+describe('undoRecordedSerial (M6)', () => {
+  it('waits for a queued meeting op before it restores', async () => {
+    const v = new FakeVault({ 'a.md': 'A' });
+    const rec = recordingVault(v);
+    await rec.vault.write('a.md', 'A2');
+    const r = rec.take('x', 1);
+    const order: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((res) => (release = res));
+    const op = serialMeetingOp(async () => {
+      await gate;
+      order.push('op');
+    });
+    const undo = undoRecordedSerial(v, r).then(() => order.push('undo'));
+    expect(meetingOpBusy()).toBe(true);
+    await Promise.resolve();
+    expect(v.get('a.md')).toBe('A2');
+    release();
+    await op;
+    await undo;
+    expect(order).toEqual(['op', 'undo']);
+    expect(v.get('a.md')).toBe('A');
   });
 });

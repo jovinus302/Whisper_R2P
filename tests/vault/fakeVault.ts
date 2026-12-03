@@ -51,6 +51,13 @@ export class FakeVault implements VaultAdapter {
     if (this.files.delete(p)) this.trashed.push(p);
   }
 
+  async rmdirIfEmpty(folder: string): Promise<boolean> {
+    const f = folder.replace(/\/+$/, '');
+    const prefix = f + '/';
+    for (const k of this.files.keys()) if (k.startsWith(prefix)) return false;
+    return this.folders.delete(f);
+  }
+
   /** Snapshot helper for byte-for-byte assertions. */
   get(path: string): string {
     const v = this.files.get(path);

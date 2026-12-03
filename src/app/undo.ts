@@ -3,6 +3,7 @@
  * only touches files still holding exactly what was written.
  */
 import type { VaultAdapter } from '../types';
+import { serialMeetingOp } from './assignProject';
 
 export interface UndoFile {
   path: string;
@@ -77,6 +78,17 @@ export function recordingVault(inner: VaultAdapter): { vault: VaultAdapter; take
       return { label, files, trashed: [...trashed], tooLarge: false, createdAt: now };
     },
   };
+}
+
+/**
+ * `undoRecorded` inside the meeting-op queue, so it never interleaves with a backfill, a term fix or an assistant run
+ * that writes the same project note, pack or index. `undoRecorded` calls no other serial op (no deadlock).
+ */
+export function undoRecordedSerial(
+  vault: VaultAdapter,
+  rec: UndoRecord,
+): Promise<{ restored: string[]; skipped: { path: string; reason: string }[] }> {
+  return serialMeetingOp(() => undoRecorded(vault, rec));
 }
 
 export async function undoRecorded(

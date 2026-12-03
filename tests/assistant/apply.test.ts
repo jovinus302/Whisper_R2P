@@ -94,6 +94,31 @@ describe('applyAssistantActions', () => {
     expect(s.vault.writes.length).toBe(n);
   });
 
+  it('a canonical that changes after the first check fails the index-based edits and writes nothing (M2)', async () => {
+    const s = await seed({ summary });
+    const p = await proposeWith(s.deps, s.meetingPath, '알투피는 R2P로 기억하고 둘째 줄 고쳐줘', [
+      raw('glossary_add', { right: 'R2P', wrong: '알투피' }),
+      raw('summary_edit', { ref: 'S2', text: '예산은 다음 분기로 미뤘다.' }),
+      raw('decision_remove', { ref: 'D2' }),
+    ]);
+    let changed = false;
+    s.vault.failOnWrite = (path) => {
+      if (!changed && path.endsWith('Glossary.md')) {
+        changed = true;
+        s.vault.files.set(s.meetingPath, s.vault.get(s.meetingPath).replace('예산은 미뤘다.', '다른 기기에서 바뀐 문장.'));
+      }
+      return false;
+    };
+    const after = (): string => s.vault.get(s.meetingPath);
+    const r = await applyAssistantActions(s.deps, p, defaultOn(p));
+    expect(changed).toBe(true);
+    expect(r.outcomes.map((o) => o.status)).toEqual(['applied', 'failed', 'failed']);
+    expect(r.outcomes[1].message).toBe(STALE_MESSAGE);
+    expect(after()).toContain('다른 기기에서 바뀐 문장.');
+    expect(after()).toContain('예산은 다음 분기에 정한다');
+    expect(s.vault.writes.filter((w) => w === s.meetingPath)).toHaveLength(1);
+  });
+
   it('one failing step does not stop the others and says why', async () => {
     const s = await seed({ summary });
     const p = await proposeWith(s.deps, s.meetingPath, '문구를 바꿔줘', [

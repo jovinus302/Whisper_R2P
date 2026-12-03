@@ -18,8 +18,8 @@ export interface TranscriptNoteInput {
   keepTurns?: boolean;
 }
 
-const HEADER_RE = /^\*\*\[(\d{2,3}:\d{2}:\d{2})\](?: (.+?))?\*\*$/;
-const GAP_RE = /^> \[!warning\] (\d{2,3}:\d{2}:\d{2})–(\d{2,3}:\d{2}:\d{2}) 전사 실패(?: \((.*)\))?$/;
+export const HEADER_RE = /^\*\*\[(\d{2,3}:\d{2}:\d{2})\](?: (.+?))?\*\*$/;
+export const GAP_RE = /^> \[!warning\] (\d{2,3}:\d{2}:\d{2})–(\d{2,3}:\d{2}:\d{2}) 전사 실패(?: \((.*)\))?$/;
 const UNKNOWN_SPEAKER = '(화자 미상)';
 
 function oneLine(s: string): string {
@@ -32,11 +32,11 @@ function looksStructural(line: string): boolean {
   return HEADER_RE.test(bare) || bare.startsWith('> [!warning]');
 }
 
-function escapeTextLine(line: string): string {
+export function escapeTextLine(line: string): string {
   return looksStructural(line) ? `\\${line}` : line;
 }
 
-function unescapeTextLine(line: string): string {
+export function unescapeTextLine(line: string): string {
   return line.startsWith('\\') && looksStructural(line) ? line.slice(1) : line;
 }
 

@@ -48,7 +48,17 @@ export function buildAssistantSystem(scope: 'meeting' | 'global'): string {
   return rules.map((r, i) => `${i + 1}. ${r}`).join('\n');
 }
 
-const tag = (name: string, body: string): string => `<${name}>\n${escapeClosingTag(body, name)}\n</${name}>`;
+/** Every tag name the prompt uses; data text may not open or close any of them. */
+const PROMPT_TAGS = ['today', 'meeting', 'summary', 'speakers', 'glossary', 'projects', 'people', 'history', 'instruction'];
+const PROMPT_TAG_RE = new RegExp(`<(/?)(${PROMPT_TAGS.join('|')})(?=[\\s>/]|$)`, 'gi');
+
+/** Puts a backslash after "<" or "</" of every prompt tag (opening and closing forms) inside data text. */
+function escapeDataTags(body: string): string {
+  return body.replace(PROMPT_TAG_RE, (_m, slash: string, name: string) => `<${slash === '/' ? '\\/' : '\\'}${name}`);
+}
+
+const tag = (name: string, body: string): string =>
+  `<${name}>\n${name === 'instruction' ? escapeClosingTag(body, name) : escapeDataTags(body)}\n</${name}>`;
 const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
 const cutTo = (s: string, n: number): string => (s.length > n ? s.slice(0, n) : s);
 

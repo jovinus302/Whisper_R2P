@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { RawAssistantAction } from '../../src/assistant/actions';
 import type { AssistantSnapshot } from '../../src/assistant/snapshot';
-import { PROVENANCE_WARNING, REVIEWED_WARNING, validateReply } from '../../src/assistant/validate';
+import { BROKEN_SUMMARY_MESSAGE, PROVENANCE_WARNING, REVIEWED_WARNING, validateReply } from '../../src/assistant/validate';
 import { UNSORTED_PROJECT } from '../../src/vault';
 
-const CANON = '- 베타 출시를 1월로 정했다.\n- 예산은 미뤘다.\n\n## 결정사항\n- 베타 출시는 1월로 한다\n';
+const CANON =
+  '## 요약\n- 베타 출시를 1월로 정했다.\n- 예산은 미뤘다.\n\n## 결정사항\n- 베타 출시는 1월로 한다\n\n## 액션 아이템\n- 없음\n\n## 논의 내용\n- 없음\n\n## 미결 질문\n- 없음\n\n## 후속 / 다음 회의\n- 없음\n';
 
 function snap(over: Partial<NonNullable<AssistantSnapshot['meeting']>> = {}, top: Partial<AssistantSnapshot> = {}): AssistantSnapshot {
   return {
@@ -123,6 +124,15 @@ describe('validateReply drops', () => {
     expect(reasonOf(raw('summary_replace', { wrong: '1월', right: 'x' }), snap({ format: 'none', canonicalMarkdown: '' }))).toBe('고칠 요약이 없습니다.');
     const del = one(raw('summary_replace', { wrong: ' 베타', right: '' })).actions;
     expect(del[0].action).toMatchObject({ type: 'summary_replace', replace: '' });
+    // would break the structured summary
+    expect(reasonOf(raw('summary_replace', { wrong: '결정사항', right: '' }))).toBe(BROKEN_SUMMARY_MESSAGE);
+    expect(reasonOf(raw('summary_replace', { wrong: '## 결정사항', right: '' }))).toBe(BROKEN_SUMMARY_MESSAGE);
+    // a decision line removed through a replace changes the decision count
+    expect(reasonOf(raw('summary_replace', { wrong: '- 베타 출시는 1월로 한다', right: '' }))).toBe(BROKEN_SUMMARY_MESSAGE);
+    // markdown summaries are not parsed
+    expect(
+      one(raw('summary_replace', { wrong: '결정사항', right: '' }), snap({ format: 'markdown', canonicalMarkdown: CANON })).actions,
+    ).toHaveLength(1);
   });
   it('title_set', () => {
     expect(reasonOf(raw('title_set', { text: '' }))).toBe('제목이 비었거나 너무 깁니다.');
@@ -132,7 +142,7 @@ describe('validateReply drops', () => {
   });
   it('project_move', () => {
     expect(one(raw('project_move', { project: '미분류' })).actions[0].action).toMatchObject({ project: UNSORTED_PROJECT });
-    const ex = one(raw('project_move', { project: 'beta  team' }));
+    const ex = one(raw('project_move', { project: 'beta  team' }), snap(), ['beta team으로 옮겨줘']);
     expect(ex.actions[0].action).toMatchObject({ project: 'Beta Team' });
     expect(ex.actions[0].warnings).toEqual([]);
     const nu = one(raw('project_move', { project: '감마' }), snap(), ['감마로 옮겨줘']);
@@ -219,7 +229,16 @@ describe('validateReply provenance', () => {
     expect(one(raw('term_fix', { wrong: '알투피', right: 'R2P' }), snap(), ['알투피를 R2P로']).actions[0].defaultOn).toBe(true);
     expect(one(raw('term_fix', { wrong: '알투피', right: 'R2P' }), snap(), ['알투피만']).actions[0].defaultOn).toBe(false);
     expect(one(raw('project_move', { project: '감마' }), snap(), ['옮겨줘']).actions[0].defaultOn).toBe(false);
-    expect(one(raw('project_move', { project: 'Beta Team' }), snap(), ['옮겨줘']).actions[0].defaultOn).toBe(true);
+    expect(one(raw('project_move', { project: 'Beta Team' }), snap(), ['옮겨줘']).actions[0].defaultOn).toBe(false);
+    expect(one(raw('project_move', { project: 'Beta Team' }), snap(), ['Beta Team으로 옮겨줘']).actions[0].defaultOn).toBe(true);
+  });
+  it('a key counts as typed only as a whole word inside one instruction', () => {
+    const add = (right: string, wrong: string, said: string[]) =>
+      one(raw('glossary_add', { right, wrong }), snap({}, { glossary: [] }), said).actions[0].defaultOn;
+    expect(add('요약', '줄여', ['요약 3줄로 줄여줘'])).toBe(false);
+    expect(add('R2P', '알투피', ['알투피는 R2P로 기억해줘'])).toBe(true);
+    // the two keys sit in different instructions only as halves of a longer word
+    expect(add('벽돌', '공장', ['벽돌공장 이야기', '지금 지시'])).toBe(false);
   });
   it('reviewed meetings warn on summary-changing actions only', () => {
     const rv = snap({ reviewed: true });

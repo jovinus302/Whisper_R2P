@@ -480,7 +480,7 @@ export class MeetingScreen implements Screen {
   private openFix(row: number | null, selected: string | null): void {
     const d = this.detail;
     if (!d || this.editing > 0) return;
-    if (this.ctx.host.runner.targets(this.route.path)) {
+    if (this.ctx.host.runner.writesVault() || this.ctx.host.runner.targets(this.route.path)) {
       new Notice('이 회의를 처리하는 중이라 지금은 고칠 수 없습니다.');
       return;
     }

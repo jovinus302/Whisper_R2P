@@ -1,9 +1,9 @@
 import { Modal, Notice } from 'obsidian';
 import { LIMITS } from '../../assistant/snapshot';
-import { undoRecorded } from '../../app/undo';
+import { undoRecordedSerial } from '../../app/undo';
 import { GLOBAL_KEY, meetingKey, type AssistantEvent, type AssistantKey } from '../logic/assistantStore';
 import { describeAssistantAction, doneSummary, outcomeLine } from '../logic/assistantView';
-import { offerUndo, renderError } from '../util';
+import { UNDO_BUSY_NOTICE, offerUndo, renderError } from '../util';
 import { renderChangeCard } from './changeCards';
 import { openBackfill } from './BackfillModal';
 import type { ViewHost } from './types';
@@ -94,7 +94,14 @@ class AssistantModal extends Modal {
   /** Guards of the meeting scope; true = go on. */
   private guard(): boolean {
     const path = this.meetingPath;
-    if (!path) return true;
+    if (!path) {
+      // the global scope writes the glossary: not while a run writes notes
+      if (this.host.runner.writesVault()) {
+        new Notice('회의를 처리하는 중이라 지금은 고칠 수 없습니다.', 6000);
+        return false;
+      }
+      return true;
+    }
     if (this.host.runner.writesVault() || this.host.runner.targets(path)) {
       new Notice('이 회의를 처리하는 중이라 지금은 고칠 수 없습니다.', 6000);
       return false;
@@ -226,8 +233,12 @@ class AssistantModal extends Modal {
         const b = bar.createEl('button', { text: '되돌리기', attr: { type: 'button' } });
         b.disabled = this.undone;
         b.addEventListener('click', () => {
+          if (this.host.runner.writesVault()) {
+            new Notice(UNDO_BUSY_NOTICE, 6000);
+            return;
+          }
           b.disabled = true;
-          void undoRecorded(this.host.buildDeps().vault, rec)
+          void undoRecordedSerial(this.host.buildDeps().vault, rec)
             .then((r) => {
               this.undone = true;
               const bad = r.skipped.filter((s) => !s.reason.startsWith('휴지통'));
@@ -245,6 +256,8 @@ class AssistantModal extends Modal {
       }
       bar.createEl('button', { text: '계속 말하기', attr: { type: 'button' } }).addEventListener('click', () => {
         this.notified = false;
+        this.undone = false;
+        this.offered = false;
         store.backToIdle(this.key);
       });
       bar.createEl('button', { text: '닫기', cls: 'mod-cta', attr: { type: 'button' } }).addEventListener('click', () => this.close());
@@ -258,6 +271,9 @@ class AssistantModal extends Modal {
       apply.disabled = k === 0;
       apply.addEventListener('click', () => {
         if (!this.guard()) return;
+        // a new apply: its result can be undone and offered again
+        this.undone = false;
+        this.offered = false;
         store.apply(this.key);
       });
     }

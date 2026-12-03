@@ -167,6 +167,8 @@ export interface VaultAdapter {
   mkdirp(folder: string): Promise<void>;
   /** Moves a file to Obsidian's configured trash. Optional: absent in minimal adapters. */
   trash?(path: string): Promise<void>;
+  /** Removes a folder only when it holds nothing (never recursive). Resolves true when it was removed. Optional. */
+  rmdirIfEmpty?(folder: string): Promise<boolean>;
 }
 
 /** Metadata describing a meeting note. */

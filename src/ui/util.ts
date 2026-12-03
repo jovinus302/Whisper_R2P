@@ -1,5 +1,5 @@
 import { App, Notice, TFile } from 'obsidian';
-import { undoRecorded, type UndoRecord } from '../app/undo';
+import { undoRecordedSerial, type UndoRecord } from '../app/undo';
 import type { AppDeps } from '../app';
 import { parseHms } from '../vault';
 import type { UndoStore } from './logic/undoStore';
@@ -120,11 +120,13 @@ export function noticeWithAction(text: string, button: string, onClick: () => vo
   return notice;
 }
 
+export const UNDO_BUSY_NOTICE = '회의를 처리하는 중이라 지금은 되돌릴 수 없습니다. 끝난 뒤 다시 시도해 주세요.';
+
 /**
  * Tells the user what was changed and, when the edit was recorded, offers to undo it for 10 s. The record is also kept
  * as `host.undo.last` until the next change.
  */
-export function offerUndo(host: { buildDeps(): AppDeps; undo: UndoStore }, rec: UndoRecord | null, text: string): void {
+export function offerUndo(host: { buildDeps(): AppDeps; undo: UndoStore; runner: { writesVault(): boolean } }, rec: UndoRecord | null, text: string): void {
   if (!rec) {
     new Notice(text);
     return;
@@ -142,7 +144,11 @@ export function offerUndo(host: { buildDeps(): AppDeps; undo: UndoStore }, rec: 
     text,
     '되돌리기',
     () => {
-      void undoRecorded(host.buildDeps().vault, rec)
+      if (host.runner.writesVault()) {
+        new Notice(UNDO_BUSY_NOTICE, 6000);
+        return;
+      }
+      void undoRecordedSerial(host.buildDeps().vault, rec)
         .then((r) => {
           const bad = r.skipped.filter((s) => !s.reason.startsWith('휴지통'));
           new Notice(bad.length === 0 ? '되돌렸습니다.' : `일부만 되돌렸습니다: ${[...new Set(bad.map((s) => s.reason))].join(' · ')}`);

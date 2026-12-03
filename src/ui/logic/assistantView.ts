@@ -34,15 +34,15 @@ export function describeAssistantAction(a: AssistantAction, snap: AssistantSnaps
         after: a.lines.join('\n'),
       });
     case 'summary_edit':
-      return view(a.id, '요약 고치기', `S${a.index + 1}`, tSum, { before: sum(a.index), after: a.text });
+      return view(a.id, '요약 고치기', cut(sum(a.index), 40) || `S${a.index + 1}`, tSum, { before: sum(a.index), after: a.text });
     case 'summary_remove':
-      return view(a.id, '요약 줄 빼기', `S${a.index + 1}`, tSum, { before: sum(a.index), note: '이 줄을 뺍니다.' });
+      return view(a.id, '요약 줄 빼기', cut(sum(a.index), 40) || `S${a.index + 1}`, tSum, { before: sum(a.index), note: '이 줄을 뺍니다.' });
     case 'decision_add':
       return view(a.id, '결정 추가', a.text, tDec, { after: a.text });
     case 'decision_edit':
-      return view(a.id, '결정 고치기', `D${a.index + 1}`, tDec, { before: dec(a.index), after: a.text });
+      return view(a.id, '결정 고치기', cut(dec(a.index), 40) || `D${a.index + 1}`, tDec, { before: dec(a.index), after: a.text });
     case 'decision_remove':
-      return view(a.id, '결정 빼기', `D${a.index + 1}`, tDec, { before: dec(a.index) });
+      return view(a.id, '결정 빼기', cut(dec(a.index), 40) || `D${a.index + 1}`, tDec, { before: dec(a.index) });
     case 'action_add':
       return view(a.id, '할 일 추가', a.task, tAct, { after: actFields({ task: a.task, owner: a.owner, due: a.due }) });
     case 'action_edit': {
@@ -52,10 +52,10 @@ export function describeAssistantAction(a: AssistantAction, snap: AssistantSnaps
         owner: a.owner ? a.owner.set : (old?.owner ?? null),
         due: a.due ? a.due.set : (old?.due ?? null),
       };
-      return view(a.id, '할 일 고치기', `A${a.index + 1}`, tAct, { before: actFields(old), after: actFields(next) });
+      return view(a.id, '할 일 고치기', cut(old?.task ?? '', 40) || `A${a.index + 1}`, tAct, { before: actFields(old), after: actFields(next) });
     }
     case 'action_remove':
-      return view(a.id, '할 일 빼기', `A${a.index + 1}`, tAct, { before: actFields(act(a.index)) });
+      return view(a.id, '할 일 빼기', cut(act(a.index)?.task ?? '', 40) || `A${a.index + 1}`, tAct, { before: actFields(act(a.index)) });
     case 'action_done':
       return view(a.id, '할 일 완료', act(a.index)?.task ?? `A${a.index + 1}`, tAct, { note: '완료로 표시합니다.' });
     case 'summary_replace':

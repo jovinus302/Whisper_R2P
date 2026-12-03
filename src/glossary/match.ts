@@ -71,15 +71,27 @@ interface Compiled extends CompiledRules {
   readonly sticky: RegExp[];
   readonly global: RegExp[];
   readonly scan: RegExp | null;
-  /** Offsets of `wrong` inside `right` (for the "already right" check). */
-  readonly insideOffsets: number[][];
+  /** Where `wrong` sits inside `right` (for the "already right" check). */
+  readonly inside: Inside[][];
 }
+
+/** One place `wrong` occurs inside `right`: the text around it, as matchers (null when that side is empty). */
+interface Inside {
+  readonly o: number;
+  /** True when `right` is only `wrong` in other case or spacing: the exact bytes must be there. */
+  readonly exact: boolean;
+  readonly pre: RegExp | null;
+  readonly preLen: number;
+  readonly post: RegExp | null;
+}
+
+const UNSAFE_RIGHT_RE = /<!--|-->|\^|`|[\r\n]/;
 
 function patternFor(wrong: string): string {
   return wrong
     .split(/\s+/)
     .map((part) => escapeRe(part))
-    .join('\\s*');
+    .join('[^\\S\\r\\n]*');
 }
 
 export function compileRules(rules: TermRule[]): CompiledRules {
@@ -89,6 +101,8 @@ export function compileRules(rules: TermRule[]): CompiledRules {
     const wrong = r.wrong.normalize('NFC').trim();
     const right = r.right.normalize('NFC').trim();
     if (right === '' || wrong === '') continue;
+    // a right form that would break a managed block or a reference never goes into a note
+    if (UNSAFE_RIGHT_RE.test(right)) continue;
     // a rule that only changes case or spacing (r2p -> R2P) is allowed; an identical pair is not
     if (wrong === right || validateVariantShape(wrong) !== null) continue;
     const k = termKey(wrong);
@@ -100,17 +114,25 @@ export function compileRules(rules: TermRule[]): CompiledRules {
   const sticky = kept.map((r) => new RegExp(patternFor(r.wrong), 'iuy'));
   const global = kept.map((r) => new RegExp(patternFor(r.wrong), 'giu'));
   const scan = kept.length > 0 ? new RegExp(kept.map((r) => patternFor(r.wrong)).join('|'), 'giu') : null;
-  const insideOffsets = kept.map((r, i) => {
+  const inside = kept.map((r, i) => {
     const re = new RegExp(global[i].source, 'giu');
-    const out: number[] = [];
+    const out: Inside[] = [];
     let m: RegExpExecArray | null;
     while ((m = re.exec(r.right)) !== null) {
-      out.push(m.index);
+      const preT = r.right.slice(0, m.index).trim();
+      const postT = r.right.slice(m.index + m[0].length).trim();
+      out.push({
+        o: m.index,
+        exact: preT === '' && postT === '',
+        pre: preT === '' ? null : new RegExp(`(?:${patternFor(preT)})[^\\S\\r\\n]*$`, 'iu'),
+        preLen: preT.length,
+        post: postT === '' ? null : new RegExp(`[^\\S\\r\\n]*(?:${patternFor(postT)})`, 'iuy'),
+      });
       re.lastIndex = m.index + 1;
     }
     return out;
   });
-  const c: Compiled = { rules: kept, sticky, global, scan, insideOffsets };
+  const c: Compiled = { rules: kept, sticky, global, scan, inside };
   return c;
 }
 
@@ -235,11 +257,19 @@ export function replaceTerms(text: string, c: CompiledRules, kind: TextKind): { 
       if (!rb.ok) continue;
       // already right?
       let already = false;
-      for (const o of comp.insideOffsets[i]) {
-        if (p - o >= 0 && t.slice(p - o, p - o + rule.right.length) === rule.right) {
-          already = true;
-          break;
+      for (const ins of comp.inside[i]) {
+        if (ins.exact) {
+          if (p - ins.o >= 0 && t.slice(p - ins.o, p - ins.o + rule.right.length) === rule.right) already = true;
+        } else {
+          let ok = true;
+          if (ins.pre) ok = ins.pre.test(t.slice(Math.max(0, p - ins.preLen * 4 - 40), p));
+          if (ok && ins.post) {
+            ins.post.lastIndex = e;
+            ok = ins.post.test(t);
+          }
+          already = ok;
         }
+        if (already) break;
       }
       if (already) continue;
       if (spans.length > 0 && overlaps(spans, p, e)) continue;

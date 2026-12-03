@@ -89,6 +89,35 @@ describe('fixTermsInMeeting', () => {
     expect(s.vault.get(pp)).toContain('알투피 다른 회의 메모');
   });
 
+  it('edits utterance lines in place: extra frontmatter, text above the first header and embeds stay byte-exact (M1)', async () => {
+    const s = await seed();
+    const { doc } = await loadMeeting(s.deps, s.meetingPath);
+    const tp = doc.transcriptPath!;
+    const orig = s.vault.get(tp);
+    const extra = orig
+      .replace('type: transcript\n', 'type: transcript\ntags: [내메모]\n')
+      .replace(/\n\*\*\[00:00:05\]/, '\n내가 적은 메모 알투피\n![[rec.m4a]]\n\n**[00:00:05]');
+    expect(extra).not.toBe(orig);
+    s.vault.files.set(tp, extra);
+    const r = await fixTermsInMeeting(s.deps, s.meetingPath, RULES);
+    expect(r.transcript).toBe(2);
+    const after = s.vault.get(tp);
+    expect(after).toContain('tags: [내메모]');
+    expect(after).toContain('내가 적은 메모 알투피\n![[rec.m4a]]\n');
+    expect(after.replace(/R2P/g, '알투피')).toBe(extra);
+    expect(after).toContain('R2P 일정부터');
+  });
+
+  it('per-rule counts come from the single pass and add up to the total (F6)', async () => {
+    const s = await seed();
+    const rules = [...RULES, { wrong: '베타', right: '시범판' }];
+    const p = await previewTermFix(s.deps, s.meetingPath, rules);
+    expect(p.perRule.map((x) => x.wrong)).toEqual(['알투피', '베타']);
+    expect(p.perRule.reduce((a, x) => a + x.count, 0)).toBe(p.total);
+    const r = await fixTermsInMeeting(s.deps, s.meetingPath, rules);
+    expect(r.perRule.reduce((a, x) => a + x.count, 0)).toBe(r.total);
+  });
+
   it('fixes the title', async () => {
     const s = await seed();
     const r = await fixTermsInMeeting(s.deps, s.meetingPath, RULES);

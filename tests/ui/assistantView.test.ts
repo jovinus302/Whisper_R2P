@@ -28,9 +28,9 @@ describe('describeAssistantAction', () => {
     ]);
     const views = p.result.actions.map((a) => describeAssistantAction(a.action, p.snapshot));
     const byKind = (k: string) => views.find((v) => v.kindLabel === k);
-    expect(byKind('요약 고치기')).toMatchObject({ title: 'S2', before: '예산은 미뤘다.', after: '새 줄' });
+    expect(byKind('요약 고치기')).toMatchObject({ title: '예산은 미뤘다.', before: '예산은 미뤘다.', after: '새 줄' });
     expect(byKind('요약 줄 빼기')?.note).toBe('이 줄을 뺍니다.');
-    expect(byKind('결정 빼기')).toMatchObject({ title: 'D2', after: null });
+    expect(byKind('결정 빼기')).toMatchObject({ title: '예산은 다음 분기에 정한다', after: null });
     expect(byKind('결정 추가')?.target).toBe('회의 노트 › 결정사항 · 프로젝트 노트');
     expect(byKind('할 일 완료')?.note).toBe('완료로 표시합니다.');
     expect(byKind('문구 바꾸기')?.pairs[0].after).toBe('(삭제)');

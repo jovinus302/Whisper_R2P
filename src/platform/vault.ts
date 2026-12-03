@@ -38,6 +38,16 @@ export function obsidianVaultAdapter(app: App): VaultAdapter {
       return f.children.filter((c) => c instanceof TFile || c instanceof TFolder).map((c) => c.path);
     },
     mkdirp,
+    async rmdirIfEmpty(folder) {
+      try {
+        const f = vault.getAbstractFileByPath(normalizePath(folder));
+        if (!(f instanceof TFolder) || f.children.length > 0) return false;
+        await vault.adapter.rmdir(f.path, false);
+        return true;
+      } catch {
+        return false;
+      }
+    },
     async trash(path) {
       const f = vault.getAbstractFileByPath(normalizePath(path));
       if (!f) return;

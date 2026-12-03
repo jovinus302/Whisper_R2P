@@ -4,6 +4,7 @@
  * and names the user never typed are left unchecked (the injection guard).
  */
 import { normalizeSpeakerName } from '../app/speakers';
+import { compileRules, replaceTerms } from '../glossary/match';
 import {
   GLOSSARY_CATEGORIES,
   termKey,
@@ -16,6 +17,7 @@ import {
   applyCorrectionsToMarkdown,
   cleanPersonName,
   normalizeForCompare,
+  parseCanonicalBody,
   sanitizeFileName,
 } from '../vault';
 import {
@@ -43,6 +45,7 @@ export interface ValidatedReply {
 }
 
 export const REVIEWED_WARNING = '검토 완료된 회의입니다. 적용하면 요약이 바뀝니다.';
+export const BROKEN_SUMMARY_MESSAGE = '요약 형식이 깨질 수 있어 이 문구는 바꿀 수 없습니다.';
 export const PROVENANCE_WARNING = '지시에 없던 이름입니다. 맞는지 확인한 뒤 승인해 주세요.';
 
 const STRUCTURED_ONLY = new Set<AssistantActionType>([
@@ -233,6 +236,17 @@ function validateOne(raw: RawAssistantAction, id: string, ctx: Ctx): Core {
       if (find === replace) return drop('바뀌는 내용이 없습니다.');
       const r = applyCorrectionsToMarkdown(m.canonicalMarkdown, [{ find, replace }]);
       if (r.counts[0] === 0) return drop(`요약에서 찾지 못한 문구입니다: “${find}”`);
+      if (m.format === 'structured') {
+        const before = parseCanonicalBody(m.canonicalMarkdown);
+        const after = parseCanonicalBody(r.markdown);
+        if (
+          after === null ||
+          (before !== null &&
+            (before.decisions.length !== after.decisions.length || before.actionItems.length !== after.actionItems.length))
+        ) {
+          return drop(BROKEN_SUMMARY_MESSAGE);
+        }
+      }
       return { action: { id, type: t, find, replace, why }, warnings };
     }
     case 'title_set': {
@@ -356,6 +370,18 @@ function dupKey(a: AssistantAction): string | null {
   }
 }
 
+/**
+ * True when `key` appears in ONE instruction as a whole word (same Korean particle and ASCII boundaries as the glossary
+ * matcher). Keys the matcher cannot take (one character) must be a whitespace-delimited token.
+ */
+function wordTyped(key: string, instructions: string[]): boolean {
+  const k = key.normalize('NFC').trim();
+  if (k === '') return false;
+  const c = compileRules([{ wrong: k, right: '\u0001' }]);
+  if (c.rules.length > 0) return instructions.some((s) => replaceTerms(s, c, 'plain').count > 0);
+  return instructions.some((s) => s.normalize('NFC').split(/\s+/).includes(k));
+}
+
 export function validateReply(raw: RawAssistantReply, snap: AssistantSnapshot, instructions: string[]): ValidatedReply {
   const ctx: Ctx = { snap, newProject: new Set() };
   const reply = (raw.reply ?? '').replace(CONTROL_KEEP_NL_RE, ' ').trim().slice(0, 1500);
@@ -425,11 +451,7 @@ export function validateReply(raw: RawAssistantReply, snap: AssistantSnapshot, i
   kept = remaining;
 
   // ---- provenance (never drops, only unchecks) and the reviewed warning
-  const said = normalizeForCompare(instructions.join('\n'));
-  const typed = (key: string): boolean => {
-    const k = normalizeForCompare(key);
-    return k !== '' && said.includes(k);
-  };
+  const typed = (key: string): boolean => wordTyped(key, instructions);
   const actions: ValidatedAction[] = kept.map(({ core }) => {
     const a = core.action;
     const warnings = [...core.warnings];
@@ -448,7 +470,7 @@ export function validateReply(raw: RawAssistantReply, snap: AssistantSnapshot, i
         keys = [a.name];
         break;
       case 'project_move':
-        keys = ctx.newProject.has(a.id) ? [a.project] : [];
+        keys = [a.project];
         break;
       default:
         break;

@@ -358,8 +358,8 @@ export function stripConflictMarkers(text: string): { text: string; changed: boo
 
 // ------------------------------------------------------------------ validation
 
-const BAD_TERM_RE = /[\r\n←,[\]|]|<-| — | -- /;
-const BAD_VARIANT_RE = /[\r\n←,，、;[\]|]|<-| — | -- /;
+const BAD_TERM_RE = /[\r\n←→,[\]|^`]|<-|->|<!--|-->| — | -- /;
+const BAD_VARIANT_RE = /[\r\n←→,，、;[\]|]|<-|->| — | -- /;
 
 function cpLength(s: string): number {
   return Array.from(s).length;

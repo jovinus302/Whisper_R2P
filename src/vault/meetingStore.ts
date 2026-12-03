@@ -847,11 +847,15 @@ export async function correctCanonicalSummary(
   const missing = corrections.filter((_, i) => r.counts[i] === 0).map((c) => `"${c.find}"`);
   if (missing.length > 0) throw new InvalidInputError(`정리본에서 찾지 못한 문구: ${missing.join(', ')}`);
   if (r.markdown === canon.markdown) throw new InvalidInputError('수정 결과가 현재 정리본과 같음');
+  const summary = canon.format === 'structured' ? parseCanonicalBody(r.markdown) : null;
+  if (canon.format === 'structured' && summary === null) {
+    throw new InvalidInputError('요약 형식이 깨질 수 있어 이 문구는 바꿀 수 없습니다.');
+  }
   const record: CanonicalRecord = {
     origin: canon.origin,
     format: canon.format,
     markdown: r.markdown,
-    summary: canon.format === 'structured' ? parseCanonicalBody(r.markdown) : null,
+    summary,
   };
   const replaced = replaceCanonicalInText(text, canon, record, 'correct', now);
   await commitMeetingNote(vault, meetingPath, replaced.text, text);

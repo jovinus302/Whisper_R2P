@@ -26,6 +26,7 @@ import {
   NotesError,
   UNSORTED_PROJECT,
   correctCanonicalSummary,
+  normalizeForCompare,
   normalizeRoot,
   parseMeetingNote,
   projectNotePath,
@@ -136,6 +137,8 @@ export async function applyAssistantActions(deps: AppDeps, p: AssistantProposal,
   const edits = approved.filter((a): a is SummaryEdit => SUMMARY_EDIT_TYPES.has(a.type) && a.type !== 'unsupported') as SummaryEdit[];
   await step(edits, async () => {
     await serialMeetingOp(async () => {
+      // edits are by index: nothing may have changed since the proposal (another op, a sync) before they are read
+      if (meeting && (await currentFingerprint(d, path)) !== meeting.fingerprint) throw new InvalidInputError(STALE_MESSAGE);
       const text = await d.vault.read(path);
       if (text === null) throw new InvalidInputError('회의 노트를 찾을 수 없습니다.');
       const doc = parseMeetingNote(path, text);
@@ -228,8 +231,10 @@ export async function applyAssistantActions(deps: AppDeps, p: AssistantProposal,
     addWritten(r.written);
     result.warnings.push(...r.warnings);
     for (const a of fixes) {
-      const hit = r.perRule.find((x) => x.wrong === a.wrong && x.right === a.right);
-      if (hit && hit.count === 0) say(a, 'skipped', '이 회의에서 해당 표기를 찾지 못했습니다.');
+      const hit = r.perRule.find(
+        (x) => normalizeForCompare(x.wrong) === normalizeForCompare(a.wrong) && normalizeForCompare(x.right) === normalizeForCompare(a.right),
+      );
+      if (!hit || hit.count === 0) say(a, 'skipped', '이 회의에서 해당 표기를 찾지 못했습니다.');
     }
   });
 

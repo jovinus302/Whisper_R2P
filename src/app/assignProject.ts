@@ -106,6 +106,14 @@ export function trashEmptyAutoProject(deps: AppDeps, project: string): Promise<{
         trashed.push(p);
       }
     }
+    // the project folder goes too, but only when nothing is left in it (never a recursive delete)
+    if (trashed.length > 0 && deps.vault.rmdirIfEmpty) {
+      try {
+        await deps.vault.rmdirIfEmpty(path.slice(0, path.lastIndexOf('/')));
+      } catch {
+        /* an empty folder left behind is harmless */
+      }
+    }
     const reg = await rebuildProjectRegistry(deps.vault, config, deps.now());
     // the Index must not keep a link to the trashed project note
     const idx = await runIndexStage({ vault: deps.vault, llm: deps.llm, config, now: deps.now });

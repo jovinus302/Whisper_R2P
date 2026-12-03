@@ -35,6 +35,16 @@ describe('trashEmptyAutoProject', () => {
     const r = await trashEmptyAutoProject(d, '자동');
     expect(r.trashed).toEqual([`${ROOT}/Projects/자동/자동.md`]);
     expect(vault.files.has(`${ROOT}/Projects/자동/자동.md`)).toBe(false);
+    expect(vault.folders.has(`${ROOT}/Projects/자동`)).toBe(false);
+  });
+
+  it('keeps the project folder when something else is in it', async () => {
+    const vault = new FakeVault();
+    const d = deps(vault);
+    await ensureProjectNote(vault, ROOT, '자동', NOW, { autoCreatedFrom: '2026-11-30 1400 회의' });
+    vault.files.set(`${ROOT}/Projects/자동/첨부.md`, 'x');
+    await trashEmptyAutoProject(d, '자동');
+    expect(vault.files.has(`${ROOT}/Projects/자동/첨부.md`)).toBe(true);
   });
 
   it('keeps an auto-created project whose glossary the user filled in', async () => {
