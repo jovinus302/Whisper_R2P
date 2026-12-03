@@ -1,7 +1,7 @@
 import type { ActionItem, Clarification, CorrectionApplied, Decision, DiscussionTopic, MeetingSummary, SelectedContext, SummarizeResult } from '../vault';
 import type { LlmClient, MeetingMeta, Transcript } from '../types';
 import { LlmCallError, SPEAKER_LABEL_RE, cleanPersonName, guardDueAgainstTask, isIsoDate, normalizeForCompare, normalizeSummary, parseHms } from '../vault';
-import { buildSummarizeSystem, buildSummarizeUser, SUMMARY_SCHEMA } from './prompts/summarize';
+import { buildSummarizeSystem, buildSummarizeUser, SUMMARY_SCHEMA, SUMMARY_VALIDATION_SCHEMA } from './prompts/summarize';
 import { callStructured } from './structured';
 import { cleanMeetingTitle } from './meetingTitle';
 
@@ -57,6 +57,7 @@ export async function summarizeMeeting(llm: LlmClient, input: SummarizeInput): P
     messages: [{ role: 'user', content: buildSummarizeUser(input) }],
     schemaName: 'meeting_summary',
     schema: SUMMARY_SCHEMA,
+    validationSchema: SUMMARY_VALIDATION_SCHEMA,
     maxTokens: 16000,
     timeoutMs: 240000,
   });

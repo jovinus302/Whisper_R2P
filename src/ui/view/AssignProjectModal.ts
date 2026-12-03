@@ -17,6 +17,8 @@ export interface AssignOptions {
 }
 
 /** Touch-friendly picker: an existing project (44 px rows), the suggestion, or a new name. Files an Unsorted meeting via `assignMeetingToProject`. */
+const UNFILE_NOTE = '미분류로 옮기면 이 회의의 할 일 완료 표시와 변경 이력은 남지 않습니다.';
+
 class AssignProjectModal extends Modal {
   private projects: string[] = [];
   private choice: { kind: 'existing' | 'new' | 'unsorted'; name: string } | null = null;
@@ -118,6 +120,7 @@ class AssignProjectModal extends Modal {
         this.input.value = '';
         this.paint();
       });
+      if (on) list.createDiv({ cls: 'r2p-hint', text: UNFILE_NOTE });
     }
     this.input.disabled = this.busy;
     this.cancelBtn.disabled = this.busy;
@@ -150,7 +153,7 @@ class AssignProjectModal extends Modal {
           : `‘${r.project}’ 프로젝트로 옮겼습니다.${r.created ? ' 새 프로젝트 노트를 만들었습니다.' : ''}`,
         6000,
       );
-      for (const l of [...r.removal, ...r.warnings]) new Notice(l, 10000);
+      for (const l of [...r.removal, ...(r.unfiled && r.from ? [UNFILE_NOTE] : []), ...r.warnings]) new Notice(l, 10000);
       this.busy = false;
       this.close();
       this.o.onDone?.(r);

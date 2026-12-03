@@ -88,13 +88,17 @@ describe('meeting title', () => {
     expect((await summarizeMeeting(llm, input())).meetingTitle).toBe('베타 출시 점검');
     const generic = new FakeLlm([jsonResult(rawSummaryJson({ meeting_title: '회의' }))]);
     expect((await summarizeMeeting(generic, input())).meetingTitle).toBeNull();
-    // a reply without the field fails the strict schema once and is repaired by the second call
+    // a reply without the field (or null) is accepted as is: exactly one call, no repair
     const raw = rawSummaryJson() as Record<string, unknown>;
     delete raw.meeting_title;
-    const repaired = new FakeLlm([jsonResult(raw), jsonResult(rawSummaryJson())]);
-    const r = await summarizeMeeting(repaired, input());
-    expect(r.repaired).toBe(true);
-    expect(r.meetingTitle).toBe('베타 출시 일정 점검');
+    const missing = new FakeLlm([jsonResult(raw)]);
+    const r = await summarizeMeeting(missing, input());
+    expect(missing.calls).toHaveLength(1);
+    expect(r.repaired).toBe(false);
+    expect(r.meetingTitle).toBeNull();
+    const nul = new FakeLlm([jsonResult(rawSummaryJson({ meeting_title: null }))]);
+    expect((await summarizeMeeting(nul, input())).meetingTitle).toBeNull();
+    expect(nul.calls).toHaveLength(1);
   });
 
   it('labels a placeholder title as the file name, and a typed title as the user title', () => {

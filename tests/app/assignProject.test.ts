@@ -37,6 +37,16 @@ describe('trashEmptyAutoProject', () => {
     expect(vault.files.has(`${ROOT}/Projects/자동/자동.md`)).toBe(false);
   });
 
+  it('keeps an auto-created project whose glossary the user filled in', async () => {
+    const vault = new FakeVault();
+    const d = deps(vault);
+    await ensureProjectNote(vault, ROOT, '자동', NOW, { autoCreatedFrom: '2026-11-30 1400 회의' });
+    const path = `${ROOT}/Projects/자동/자동.md`;
+    vault.files.set(path, vault.get(path).replace('- 용어: 설명', '- 베타: 시범 서비스'));
+    expect((await trashEmptyAutoProject(d, '자동')).trashed).toEqual([]);
+    expect(vault.files.has(path)).toBe(true);
+  });
+
   it('refuses without trash support', async () => {
     const vault = new FakeVault();
     (vault as { trash?: unknown }).trash = undefined;

@@ -15,6 +15,16 @@ export function guardWriting(host: ViewHost, path: string): boolean {
   return true;
 }
 
+/** Obsidian's 'Deleted files' setting ('permanent' | 'system' | 'local'); null when it cannot be read. */
+function trashOptionOf(host: ViewHost): string | null {
+  try {
+    const v = (host.app.vault as unknown as { getConfig?: (k: string) => unknown }).getConfig?.('trashOption');
+    return typeof v === 'string' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Asks for a new shown title and applies it (the file name stays). `onDone` runs after a successful change. */
 export async function promptRenameMeeting(host: ViewHost, path: string, current: string, onDone?: (title: string) => void): Promise<void> {
   const v = await promptText(host.app, { title: '제목 바꾸기', placeholder: '회의 제목', initial: current, ok: '바꾸기' });
@@ -44,22 +54,25 @@ export async function promptDeleteMeeting(host: ViewHost, path: string, onDone?:
     noticeError('회의를 지우지 못했습니다', e);
     return;
   }
+  const permanent = trashOptionOf(host) === 'permanent';
   const lines = [
     `‘${info.title}’ 회의를 지웁니다.`,
     '',
-    `· 회의 노트와 전사 노트 ${info.transcriptCount}개를 휴지통으로 옮깁니다 (Obsidian 휴지통 설정을 따릅니다).`,
+    permanent
+      ? `· 회의 노트와 전사 노트 ${info.transcriptCount}개를 완전히 삭제합니다 (Obsidian 설정이 ‘완전히 삭제’라서 되돌릴 수 없습니다).`
+      : `· 회의 노트와 전사 노트 ${info.transcriptCount}개를 휴지통으로 옮깁니다 (Obsidian 휴지통 설정을 따릅니다).`,
   ];
   if (info.project !== null) {
     lines.push(`· 프로젝트 ‘${info.project}’에서 이 회의의 할 일 ${info.actions}건, 결정 ${info.decisions}건, 회의 연결을 뺍니다.`);
     lines.push('· 이 회의를 근거로 완료 처리된 할 일은 다시 열리고, 프로젝트 상태는 가능하면 이 회의 이전으로 되돌립니다.');
   }
   lines.push('· 같은 녹음 파일을 나중에 다시 처리하면 새 회의로 만들어집니다.', '· 사람 노트는 그대로 둡니다.');
-  const ok = await confirmModal(host.app, { title: '회의 삭제', body: lines.join('\n'), ok: '휴지통으로 옮기기', cancel: '취소', danger: true });
+  const ok = await confirmModal(host.app, { title: '회의 삭제', body: lines.join('\n'), ok: permanent ? '삭제' : '휴지통으로 옮기기', cancel: '취소', danger: true });
   if (!ok) return;
   if (!guardWriting(host, path)) return;
   try {
     const r = await deleteMeeting(host.buildDeps(), path);
-    new Notice('회의를 휴지통으로 옮겼습니다.', 5000);
+    new Notice(permanent ? '회의를 삭제했습니다.' : '회의를 휴지통으로 옮겼습니다.', 5000);
     for (const l of [...r.removal, ...r.warnings]) new Notice(l, 10000);
     onDone?.();
     for (const p of r.emptyAutoProjects) void offerTrashEmptyProject(host, p);

@@ -1,4 +1,5 @@
 import { Notice, type App } from 'obsidian';
+import { meetingOpBusy } from '../app/assignProject';
 import {
   FinalizeCancelledError,
   loadMeeting,
@@ -189,7 +190,7 @@ export class RunController {
 
   /** Throws Error('busy') while another run is active. */
   startRecording(req: RecordingRequest, opts: RerunOptions = {}): void {
-    if (this.running) throw new Error('busy');
+    if (this.running || meetingOpBusy()) throw new Error('busy');
     saveDraft(this.app, req.file, req.form);
     this.targetPath = null;
     this.lastNotePath = null;
@@ -198,7 +199,7 @@ export class RunController {
   }
 
   startPasted(req: PastedRequest): void {
-    if (this.running) throw new Error('busy');
+    if (this.running || meetingOpBusy()) throw new Error('busy');
     this.targetPath = null;
     this.lastNotePath = null;
     this.request = { kind: 'pasted', req };

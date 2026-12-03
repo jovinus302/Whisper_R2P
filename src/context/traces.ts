@@ -184,7 +184,9 @@ export function removeMeetingTracesFromText(
   if (cur.source === note) {
     const label = reason === 'move' ? '이 회의 이동' : '이 회의 삭제';
     const header = `> [!quote]- 되돌린 상태 (${label}) · ${displayTime(now)}`;
-    const prev = history[0];
+    // the first entry that is neither a "reverted" copy nor derived from this very meeting
+    const prevIdx = history.findIndex((e) => !isRevertedEntry(e) && e.meta['source'] !== note);
+    const prev = prevIdx >= 0 ? history[prevIdx] : undefined;
     if (prev !== undefined) {
       const rest = histContent.replace(prev.raw, '').replace(/^\n+/, '').replace(/\n{3,}/g, '\n\n').replace(/\n+$/, '');
       out = replaceBlock(out, BLOCK.stateHistory, rest, placement(PROJECT_HEADINGS.stateHistory), path);
@@ -198,7 +200,7 @@ export function removeMeetingTracesFromText(
       out = replaceBlock(out, BLOCK.state, '', placement(PROJECT_HEADINGS.state), path);
       report.state = 'cleared';
     }
-  } else if (history.some((e) => e.meta['source'] === note && !(e.raw.split('\n')[1] ?? '').includes('되돌린 상태'))) {
+  } else if (history.some((e) => e.meta['source'] === note && !isRevertedEntry(e))) {
     report.state = 'may-include';
   }
 
@@ -213,6 +215,10 @@ export function removeMeetingTracesFromText(
     out = patchFrontmatter(out, fmUpdates);
   }
   return { text: out, changed: out !== text, report };
+}
+
+function isRevertedEntry(e: { raw: string }): boolean {
+  return e.raw.includes('[!quote]- 되돌린 상태');
 }
 
 /**

@@ -169,7 +169,7 @@ export class MeetingScreen implements Screen {
       const p = d.doc.transcriptPath;
       m.addItem((i) => i.setTitle('전사 노트 열기').setIcon('file-text').onClick(() => this.ctx.host.actions.openNoteFile(p)));
     }
-    if (d && d.doc.frontmatter.project && d.doc.frontmatter.project !== UNSORTED_PROJECT) {
+    if (d && d.doc.frontmatter.project && d.doc.frontmatter.project !== UNSORTED_PROJECT && !d.doc.frontmatter.movingFrom) {
       m.addItem((i) => i.setTitle('프로젝트 바꾸기').setIcon('folder-input').onClick(() => this.openMove()));
     }
     m.addItem((i) => i.setTitle('새로고침').setIcon('refresh-cw').onClick(() => void this.load(true)));
@@ -316,7 +316,8 @@ export class MeetingScreen implements Screen {
       const link = chips.createEl('button', { cls: 'r2p-pill is-accent r2p-pill-link', text: fm.projectAuto ? `${project} (자동)` : project, attr: { type: 'button', title: '프로젝트 화면 열기' } });
       link.createSpan({ cls: 'r2p-projlink-chev', text: '›' });
       link.addEventListener('click', () => this.ctx.navigate({ screen: 'project', name: project }, 'push'));
-      textButton(chips, '바꾸기', () => this.openMove(), { icon: 'folder-input', cls: 'r2p-assign-btn' });
+      // while a move is unfinished only '마저 옮기기' (the banner) may change anything
+      if (!fm.movingFrom) textButton(chips, '바꾸기', () => this.openMove(), { icon: 'folder-input', cls: 'r2p-assign-btn' });
     }
     if (fm.titleAuto) pill(chips, '자동 제목', 'muted');
     if (fm.status === 'reviewed') pill(chips, '검토 완료');

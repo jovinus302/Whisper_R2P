@@ -1,8 +1,9 @@
 import {
   assignMeetingProject as assignInContext,
   listUnsortedMeetings,
+  GLOSSARY_TEMPLATE_LINE,
   moveMeetingProject,
-  openActions,
+  runIndexStage,
   readProjectContext,
   rebuildProjectRegistry,
   type AssignProjectResult,
@@ -20,14 +21,26 @@ import { notesConfig, type AppDeps } from './deps';
 import { ensureScaffold } from './finalize';
 
 let meetingOpChain: Promise<unknown> = Promise.resolve();
+let meetingOpsInFlight = 0;
+
+/** True while a serialised meeting operation (move, assign, delete, rename) is running or queued. */
+export function meetingOpBusy(): boolean {
+  return meetingOpsInFlight > 0;
+}
 
 /**
  * Runs meeting-note edits that touch project notes (assign, move, delete, title) one after another, so two of them
  * never interleave their read-modify-write cycles. The chain keeps going after a rejection.
+ * An operation must never call another wrapped function (the chain is not re-entrant: it would deadlock), and
+ * `meetingOpBusy()` keeps new runs from starting meanwhile.
  */
 export function serialMeetingOp<T>(fn: () => Promise<T>): Promise<T> {
+  meetingOpsInFlight += 1;
   const run = meetingOpChain.then(fn, fn);
   meetingOpChain = run.catch(() => undefined);
+  void meetingOpChain.then(() => {
+    meetingOpsInFlight -= 1;
+  });
   return run;
 }
 
@@ -70,7 +83,8 @@ export async function listInboxMeetings(deps: AppDeps): Promise<MeetingRef[]> {
 
 /**
  * Moves an automatically created project that no longer has a meeting to the trash (note and context pack). The
- * condition is checked again here: `auto_created`, no linked meeting and no open action; otherwise nothing is touched.
+ * condition is checked again here: `auto_created`, no linked meeting, and nothing the user may have added (no action at all,
+ * no decision, a glossary that is empty or only the template); otherwise nothing is touched.
  */
 export function trashEmptyAutoProject(deps: AppDeps, project: string): Promise<{ trashed: string[]; written: string[] }> {
   return serialMeetingOp(async () => {
@@ -81,7 +95,10 @@ export function trashEmptyAutoProject(deps: AppDeps, project: string): Promise<{
     const text = await deps.vault.read(path);
     if (text === null || parseFrontmatter(text).data['auto_created'] !== true) return { trashed: [], written: [] };
     const ctx = await readProjectContext(deps.vault, root, project);
-    if (!ctx || ctx.meetings.length > 0 || openActions(ctx).length > 0) return { trashed: [], written: [] };
+    if (!ctx || ctx.meetings.length > 0 || ctx.actions.length > 0 || ctx.decisions.length > 0) return { trashed: [], written: [] };
+    if (ctx.glossary.split(/\r?\n/).some((l) => l.trim() !== '' && l.trim() !== GLOSSARY_TEMPLATE_LINE)) {
+      return { trashed: [], written: [] };
+    }
     const trashed: string[] = [];
     for (const p of [path, contextPackPath(root, project)]) {
       if (await deps.vault.exists(p)) {
@@ -90,6 +107,8 @@ export function trashEmptyAutoProject(deps: AppDeps, project: string): Promise<{
       }
     }
     const reg = await rebuildProjectRegistry(deps.vault, config, deps.now());
-    return { trashed, written: reg.written };
+    // the Index must not keep a link to the trashed project note
+    const idx = await runIndexStage({ vault: deps.vault, llm: deps.llm, config, now: deps.now });
+    return { trashed, written: [...reg.written, ...idx.written.filter((w) => !reg.written.includes(w))] };
   });
 }

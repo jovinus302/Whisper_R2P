@@ -1,6 +1,7 @@
 import type { ContextWriteResult, MeetingSummary, MeetingDoc } from '../vault';
 import {
   InvalidInputError,
+  findBlocks,
   NotesError,
   UNSORTED_PROJECT,
   normalizeForCompare,
@@ -169,16 +170,17 @@ export async function moveMeetingProject(
     return base(await fileIntoProject(deps, doc, meetingPath, cur, { setProject: false }), cur);
   }
 
+  // an unfinished move must be finished first; picking another target would leave the traces in the half-way project
+  if (pending !== null && normalizeForCompare(dest) !== normalizeForCompare(cur ?? UNSORTED_PROJECT)) {
+    throw new InvalidInputError('이전 프로젝트 이동이 끝나지 않았습니다. 먼저 ‘마저 옮기기’를 눌러 주세요.');
+  }
+
   const from = (pending ?? cur) as string;
   const written: string[] = [];
   const warnings: string[] = [];
   const pushW = (list: string[]): void => {
     for (const w of list) if (!written.includes(w)) written.push(w);
   };
-
-  // 6. commit marker, one frontmatter write
-  const marker = await setMeetingProject(vault, meetingPath, dest, { movingFrom: from, clearAuto: true });
-  pushW(marker.written);
 
   let traces: MeetingTraces | null = null;
   let removal: string[] = [];
@@ -187,13 +189,24 @@ export async function moveMeetingProject(
   const sameProject = normalizeForCompare(from) === normalizeForCompare(dest);
   const fromPath = projectNotePath(root, from);
   const fromText = sameProject ? null : await vault.read(fromPath);
+  // validate both notes BEFORE the marker is written: a malformed note must not leave the meeting stuck half-way
+  if (fromText !== null) traces = collectMeetingTraces(fromText, name, fromPath);
+  if (!wantUnsorted) {
+    const destPath0 = projectNotePath(root, dest);
+    const destText0 = await vault.read(destPath0);
+    if (destText0 !== null) findBlocks(destText0, destPath0);
+  }
   if (fromText === null && !sameProject) {
     warnings.push(`원래 프로젝트 노트(‘${from}’)를 찾지 못해 그쪽은 정리하지 않았습니다.`);
   }
-  if (fromText !== null) {
-    // 8. carry the old project's state of this meeting over to the target
-    traces = collectMeetingTraces(fromText, name, fromPath);
-    if (!wantUnsorted) {
+
+  // 6. commit marker, one frontmatter write
+  const marker = await setMeetingProject(vault, meetingPath, dest, { movingFrom: from, clearAuto: true });
+  pushW(marker.written);
+
+  // 8. carry the old project's state of this meeting over to the target
+  if (!wantUnsorted) {
+    if (traces !== null) {
       const ensured = await ensureProjectNote(vault, root, dest, now);
       created = ensured.created;
       pushW(ensured.written);
@@ -207,8 +220,45 @@ export async function moveMeetingProject(
         }
       }
     }
-    // 9. take the traces out of the old project
-    const r = removeMeetingTracesFromText(fromText, name, 'move', config, now, fromPath);
+  }
+
+  // 10-11. file into the target (links, last_meeting, ONE state proposal, pack) BEFORE the old project is cleaned, so a
+  // resumed move still knows what the old project held and never resurrects deleted or pruned items
+  let result: AssignProjectResult;
+  if (wantUnsorted) {
+    result = emptyResult(meetingPath, UNSORTED_PROJECT);
+  } else {
+    result = await fileIntoProject(deps, doc, meetingPath, dest, { setProject: false, traces });
+    result.created = result.created || created;
+    if (result.context === null) {
+      // the target was not updated: keep the marker and the old project as they are, the retry finishes the move
+      warnings.push(...result.warnings);
+      pushW(result.written);
+      warnings.push(`‘${dest}’ 프로젝트 노트를 갱신하지 못해 이동을 마치지 못했습니다. 회의 화면의 ‘마저 옮기기’로 다시 시도해 주세요.`);
+      return {
+        meetingPath,
+        project: dest,
+        created: result.created,
+        context: null,
+        written,
+        warnings,
+        from,
+        unfiled: wantUnsorted,
+        removal,
+        fromNowEmptyAuto,
+      };
+    }
+    if (doc.canonical?.origin.kind === 'pipeline') {
+      warnings.push(`요약은 ‘${from}’ 프로젝트 맥락을 참고해 만들어졌습니다. 내용이 어색하면 회의를 다시 정리해 주세요.`);
+    }
+  }
+  warnings.push(...result.warnings);
+  pushW(result.written);
+
+  // 9. take the traces out of the old project (re-read it: it may have been written while the target was filed)
+  if (fromText !== null) {
+    const freshText = (await vault.read(fromPath)) ?? fromText;
+    const r = removeMeetingTracesFromText(freshText, name, 'move', config, now, fromPath);
     if (r.changed) {
       await writeProjectNoteText(vault, fromPath, r.text, written);
       pushW([fromPath]);
@@ -225,23 +275,11 @@ export async function moveMeetingProject(
     const left = await readProjectContext(vault, root, from);
     fromNowEmptyAuto = fromAuto && left !== null && left.meetings.length === 0;
   }
-
-  // 10-11. file into the target (links, last_meeting, ONE state proposal, pack) and refresh the index
-  let result: AssignProjectResult;
-  if (wantUnsorted) {
+  if (fromText !== null || wantUnsorted) {
     const idx = await runIndexStage(deps);
     warnings.push(...idx.warnings);
     pushW(idx.written);
-    result = emptyResult(meetingPath, UNSORTED_PROJECT);
-  } else {
-    result = await fileIntoProject(deps, doc, meetingPath, dest, { setProject: false, traces });
-    result.created = result.created || created;
-    if (doc.canonical?.origin.kind === 'pipeline') {
-      warnings.push(`요약은 ‘${from}’ 프로젝트 맥락을 참고해 만들어졌습니다. 내용이 어색하면 회의를 다시 정리해 주세요.`);
-    }
   }
-  warnings.push(...result.warnings);
-  pushW(result.written);
 
   // 12. remove the marker: the last write
   const done = await setMeetingProject(vault, meetingPath, dest, { movingFrom: null });
