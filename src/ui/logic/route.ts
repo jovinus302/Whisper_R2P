@@ -2,7 +2,8 @@ export type MeetingTab = 'summary' | 'transcript' | 'gpt' | 'ask';
 export type Route =
   | { screen: 'home'; query: string; project: string | null } // project: null = 전체, UNSORTED_PROJECT = 미분류
   | { screen: 'meeting'; path: string; tab: MeetingTab }
-  | { screen: 'project'; name: string };
+  | { screen: 'project'; name: string }
+  | { screen: 'glossary' };
 
 export const HOME: Route = { screen: 'home', query: '', project: null };
 
@@ -32,6 +33,7 @@ export function parseRoute(v: unknown): Route {
   if (v.screen === 'project') {
     return typeof v.name === 'string' && v.name !== '' ? { screen: 'project', name: v.name } : HOME;
   }
+  if (v.screen === 'glossary') return { screen: 'glossary' };
   return HOME;
 }
 
@@ -39,6 +41,7 @@ export function sameRoute(a: Route, b: Route): boolean {
   if (a.screen === 'home' && b.screen === 'home') return a.query === b.query && a.project === b.project;
   if (a.screen === 'meeting' && b.screen === 'meeting') return a.path === b.path && a.tab === b.tab;
   if (a.screen === 'project' && b.screen === 'project') return a.name === b.name;
+  if (a.screen === 'glossary' && b.screen === 'glossary') return true;
   return false;
 }
 
@@ -50,6 +53,8 @@ export function routeKey(r: Route): string {
       return `meeting:${r.path}`;
     case 'project':
       return `project:${r.name}`;
+    case 'glossary':
+      return 'glossary';
   }
 }
 

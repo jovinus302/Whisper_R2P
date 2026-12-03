@@ -39,6 +39,7 @@ export function meetingDoc(over: Partial<MeetingDoc> = {}): MeetingDoc {
       projectAuto: false,
       movingFrom: null,
       attendeesInferred: false,
+      termFixes: [],
       transcript: null,
       sourceFile: null,
       fingerprint: null,

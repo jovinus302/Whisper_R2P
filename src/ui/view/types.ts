@@ -4,6 +4,7 @@ import type { R2PSettings } from '../../types';
 import type { R2PActions } from '../actions';
 import type { RunController } from '../RunController';
 import type { FlowStore } from '../logic/flowStore';
+import type { UndoStore } from '../logic/undoStore';
 import type { WidthClass } from '../logic/layout';
 import type { Route } from '../logic/route';
 import type { MeetingIndex } from './MeetingIndex';
@@ -19,6 +20,8 @@ export interface ViewHost {
   runner: RunController;
   /** Drafts, running advice/ask requests and advice under review, per meeting (outlives the view). */
   flows: FlowStore;
+  /** The last undoable edit (term fix, glossary edit, backfill). */
+  undo: UndoStore;
   readonly pluginDir: string;
   buildDeps(): AppDeps;
   openView(route?: Route): Promise<void>;

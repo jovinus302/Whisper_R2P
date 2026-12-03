@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { capTerms, mergeTerms } from '../../src/app/hints';
 import { buildTranscriptionPrompt } from '../../src/transcript/transcribe';
 
 const base = { language: 'ko' };
@@ -33,5 +34,37 @@ describe('buildTranscriptionPrompt hints', () => {
 
   it('omits the glossary block when every entry is blank', () => {
     expect(buildTranscriptionPrompt({ ...base, glossary: [' ', ''] }, 0)).not.toContain('Glossary');
+  });
+
+  it('adds the known-mishearings paragraph only with entries', () => {
+    expect(buildTranscriptionPrompt({ ...base, misheard: [] }, 0)).not.toContain('Known mishearings');
+    const p = buildTranscriptionPrompt(
+      {
+        ...base,
+        misheard: [
+          { right: 'R2P', wrong: ['알투피', '아르투피'] },
+          { right: '베타플로우', wrong: ['베타 플로'] },
+        ],
+      },
+      0,
+    );
+    expect(p).toContain(
+      "Known mishearings from this user's earlier meetings (wrong form → real term). When the audio contains such a word, write the real term: " +
+        '알투피 / 아르투피 → R2P; 베타 플로 → 베타플로우. Use them only where the audio really contains that term.',
+    );
+  });
+});
+
+describe('capTerms', () => {
+  it('keeps order, dedupes case-insensitively and caps the term count', () => {
+    expect(capTerms([['B', 'a'], ['A', 'c', ' ']], 3)).toEqual(['B', 'a', 'c']);
+    expect(mergeTerms(Array.from({ length: 70 }, (_, i) => `t${i}`))).toHaveLength(60);
+  });
+
+  it('stops before the joined text would pass the char cap', () => {
+    expect(capTerms([['aaaa', 'bbbb', 'cccc']], 10, 9)).toEqual(['aaaa']);
+    expect(capTerms([['aaaa', 'bbbb', 'cccc']], 10, 10)).toEqual(['aaaa', 'bbbb']);
+    expect(capTerms([['aaaa', 'bbbb', 'cccc']], 10, 15)).toEqual(['aaaa', 'bbbb']);
+    expect(capTerms([['aaaa', 'bbbb', 'cccc']], 10, 16)).toEqual(['aaaa', 'bbbb', 'cccc']);
   });
 });

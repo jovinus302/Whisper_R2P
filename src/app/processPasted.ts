@@ -1,10 +1,13 @@
+import { applyRulesToTranscript } from '../glossary/apply';
+import { compileRules } from '../glossary/match';
 import { parseClovaTranscriptDetailed } from '../share';
 import type { MeetingMeta } from '../types';
-import { InvalidInputError, localDate } from '../vault';
+import { InvalidInputError, localDate, recordTermFixes } from '../vault';
 import type { CancelFlag } from '../pipeline/transcribeRecording';
 import type { AppDeps } from './deps';
 import { summarizeAndWrite, type FinalizeResult, type FinalizeStage } from './finalize';
-import { hhmm, transcriptionGlossary } from './processRecording';
+import { vocabularyHints } from './hints';
+import { hhmm } from './processRecording';
 
 export interface PastedTranscriptInput {
   text: string;
@@ -20,6 +23,8 @@ export interface ProcessPastedResult {
   final: FinalizeResult;
   /** Parser notes (e.g. "no speaker/time headers found, treated as one utterance"). */
   parseWarnings: string[];
+  /** Places changed by the glossary's automatic correction (0 = none). */
+  termFixCount: number;
 }
 
 /** Existing transcript text (Clova Note etc.) -> same summarize/write path as a recording. No audio, no job. */
@@ -44,7 +49,20 @@ export async function processPastedTranscript(
     attendees,
     autoTitle: input.titleAuto === true || input.title.trim() === '',
   };
-  const glossary = await transcriptionGlossary(deps, input.project);
-  const final = await summarizeAndWrite(deps, { meta, transcript: parsed.transcript, glossary, onStage, signal });
-  return { notePath: final.meeting.meetingPath, final, parseWarnings: parsed.warnings };
+  const vocab = await vocabularyHints(deps, { project: input.project, attendees });
+  const fix =
+    deps.settings.glossaryAutoFix !== false && vocab.rules.length > 0
+      ? applyRulesToTranscript(parsed.transcript, compileRules(vocab.rules))
+      : { transcript: parsed.transcript, count: 0, applied: [] };
+  const final = await summarizeAndWrite(deps, { meta, transcript: fix.transcript, glossary: vocab.terms, onStage, signal });
+  const notePath = final.meeting.meetingPath;
+  if (fix.applied.length > 0) {
+    try {
+      const rec = await recordTermFixes(deps.vault, notePath, fix.applied);
+      for (const w of rec.written) if (!final.written.includes(w)) final.written.push(w);
+    } catch {
+      final.warnings.push('적용한 용어 교정을 회의 노트에 기록하지 못했습니다');
+    }
+  }
+  return { notePath, final, parseWarnings: parsed.warnings, termFixCount: fix.count };
 }

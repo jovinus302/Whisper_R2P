@@ -11,6 +11,7 @@ import { emptyState, iconButton, pill, textButton } from './dom';
 import { MeetingList } from './HomeScreen';
 import { openAssignProject } from './AssignProjectModal';
 import { openSpeakerMenu } from './SpeakerMenu';
+import { openFixTerm } from './FixTermModal';
 import { RunBar } from './RunPanel';
 import { guardWriting, promptDeleteMeeting, promptRenameMeeting } from './meetingOps';
 import { moveMeetingToProject } from '../../app/assignProject';
@@ -172,6 +173,7 @@ export class MeetingScreen implements Screen {
     if (d && d.doc.frontmatter.project && d.doc.frontmatter.project !== UNSORTED_PROJECT) {
       m.addItem((i) => i.setTitle('프로젝트 바꾸기').setIcon('folder-input').onClick(() => this.openMove()));
     }
+    if (d) m.addItem((i) => i.setTitle('용어 고치기').setIcon('spell-check').onClick(() => this.openFix(null, null)));
     m.addItem((i) => i.setTitle('새로고침').setIcon('refresh-cw').onClick(() => void this.load(true)));
     if (d) {
       m.addSeparator();
@@ -413,6 +415,7 @@ export class MeetingScreen implements Screen {
     } else if (tab === 'transcript') {
       this.transcript = new TranscriptTab(this.ctx, d, {
         onSpeaker: (evt, label, row) => this.openSpeaker(evt, label, row),
+        onFixTerm: (row, selected) => this.openFix(row, selected),
         avatars: this.avatars,
       });
       this.transcript.render(pane, { renderAll: (this.scrollPos.get('transcript') ?? 0) > 0 && keep !== null, query: keep?.query });
@@ -457,6 +460,27 @@ export class MeetingScreen implements Screen {
   }
 
   // ---------------------------------------------------------------- edits and refresh guard
+
+  private openFix(row: number | null, selected: string | null): void {
+    const d = this.detail;
+    if (!d || this.editing > 0) return;
+    if (this.ctx.host.runner.targets(this.route.path)) {
+      new Notice('이 회의를 처리하는 중이라 지금은 고칠 수 없습니다.');
+      return;
+    }
+    const utterance = row === null ? null : (d.transcript?.utterances[row]?.text ?? null);
+    const project = d.doc.frontmatter.project;
+    openFixTerm(this.ctx.host, {
+      meetingPath: this.route.path,
+      utterance,
+      selected,
+      project: project && project !== UNSORTED_PROJECT ? project : null,
+      onDone: () => {
+        this.noteWrite();
+        void this.load(true);
+      },
+    });
+  }
 
   private noteWrite(): void {
     this.suppressUntil = Date.now() + 2500;

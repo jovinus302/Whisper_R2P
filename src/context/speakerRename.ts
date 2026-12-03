@@ -39,32 +39,33 @@ export function replaceSpeakerLabels(text: string, map: Record<string, string>):
 const ACTION_PROVENANCE = ' (출처 [[';
 const OWNER_RE = / — ([^—()[\]]+?)( \(추정\))?$/;
 
-function renameActionLine(line: string, meetingName: string, map: Record<string, string>): string {
-  const marker = `${ACTION_PROVENANCE}${meetingName}]]`;
-  const at = line.indexOf(marker);
-  if (at < 0 || !/^- \[[ xX]\] /.test(line)) return line;
-  const head = line.slice(0, at);
-  const tail = line.slice(at);
+/** The owner of an action may be renamed to a wikilink; the rest of the head only gets label replacement. */
+function renameActionHead(head: string, map: Record<string, string>): string {
   const ow = OWNER_RE.exec(head);
   if (ow && Object.prototype.hasOwnProperty.call(map, ow[1].trim())) {
     const before = replaceSpeakerLabels(head.slice(0, ow.index), map);
-    return `${before} — [[${cleanName(map[ow[1].trim()])}]]${ow[2] ?? ''}${tail}`;
+    return `${before} — [[${cleanName(map[ow[1].trim()])}]]${ow[2] ?? ''}`;
   }
-  return replaceSpeakerLabels(head, map) + tail;
+  return replaceSpeakerLabels(head, map);
 }
 
-function renameActionsBlock(content: string, meetingName: string, map: Record<string, string>): string {
+/** Applies `fn` to the head (the text before ` (출처 [[meeting]]`) of every task line produced by this meeting. */
+export function mapActionHeads(content: string, meetingName: string, fn: (head: string) => string): string {
+  const marker = `${ACTION_PROVENANCE}${meetingName}]]`;
   return content
     .split('\n')
     .map((l) => {
       const cr = l.endsWith('\r');
-      const r = renameActionLine(cr ? l.slice(0, -1) : l, meetingName, map);
-      return cr ? r + '\r' : r;
+      const line = cr ? l.slice(0, -1) : l;
+      const at = line.indexOf(marker);
+      if (at < 0 || !/^- \[[ xX]\] /.test(line)) return l;
+      return fn(line.slice(0, at)) + line.slice(at) + (cr ? '\r' : '');
     })
     .join('\n');
 }
 
-function renameDecisionsBlock(content: string, meetingName: string, map: Record<string, string>): string {
+/** Applies `fn` to the text of every decision line of this meeting (the part before the source link). */
+export function mapDecisionsBlock(content: string, meetingName: string, fn: (s: string) => string): string {
   return content
     .split('\n')
     .map((l) => {
@@ -74,33 +75,33 @@ function renameDecisionsBlock(content: string, meetingName: string, map: Record<
       const line = cr ? l.slice(0, -1) : l;
       const at = line.lastIndexOf(' ([[');
       if (at < 0) return l;
-      return replaceSpeakerLabels(line.slice(0, at), map) + line.slice(at) + (cr ? '\r' : '');
+      return fn(line.slice(0, at)) + line.slice(at) + (cr ? '\r' : '');
     })
     .join('\n');
 }
 
-/** Replaces labels in the payload of `state` only when it was produced by this meeting. */
-function renameStateBlock(content: string, meetingName: string, map: Record<string, string>): string {
+/** Applies `fn` to the payload of `state` only when it was produced by this meeting. */
+export function mapStateBlock(content: string, meetingName: string, fn: (s: string) => string): string {
   if (parseStateBlock(content).source !== meetingName) return content;
   const nl = content.indexOf('\n');
   if (nl < 0) return content;
-  return content.slice(0, nl + 1) + replaceSpeakerLabels(content.slice(nl + 1), map);
+  return content.slice(0, nl + 1) + fn(content.slice(nl + 1));
 }
 
-function renameStateHistoryBlock(content: string, meetingName: string, map: Record<string, string>): string {
+export function mapStateHistoryBlock(content: string, meetingName: string, fn: (s: string) => string): string {
   let out = content;
   for (const e of parseEntries(content, 0).entries) {
     if (e.meta['source'] !== meetingName) continue;
     const lines = e.raw.split('\n');
     if (lines.length < 3) continue;
-    const inner = replaceSpeakerLabels(lines.slice(1, -1).join('\n'), map);
+    const inner = fn(lines.slice(1, -1).join('\n'));
     const next = [lines[0], inner, lines[lines.length - 1]].join('\n');
     if (next !== e.raw) out = out.replace(e.raw, () => next);
   }
   return out;
 }
 
-function mapBlock(text: string, name: string, path: string, fn: (content: string) => string): string {
+export function mapBlock(text: string, name: string, path: string, fn: (content: string) => string): string {
   const b = findBlock(text, name, path);
   if (!b) return text;
   const next = fn(b.content);
@@ -109,7 +110,7 @@ function mapBlock(text: string, name: string, path: string, fn: (content: string
   return text.slice(0, b.contentStart) + inner + text.slice(b.contentEnd);
 }
 
-async function writeChecked(vault: VaultAdapter, path: string, content: string): Promise<void> {
+export async function writeChecked(vault: VaultAdapter, path: string, content: string): Promise<void> {
   try {
     await vault.write(path, content);
   } catch (e) {
@@ -161,10 +162,10 @@ export async function renameSpeakersInMeetingNotes(
   const note = await vault.read(notePath);
   if (note === null) return { written };
   let next = note;
-  next = mapBlock(next, BLOCK.state, notePath, (c) => renameStateBlock(c, doc.name, map));
-  next = mapBlock(next, BLOCK.stateHistory, notePath, (c) => renameStateHistoryBlock(c, doc.name, map));
-  next = mapBlock(next, BLOCK.actions, notePath, (c) => renameActionsBlock(c, doc.name, map));
-  next = mapBlock(next, BLOCK.decisions, notePath, (c) => renameDecisionsBlock(c, doc.name, map));
+  next = mapBlock(next, BLOCK.state, notePath, (c) => mapStateBlock(c, doc.name, (x) => replaceSpeakerLabels(x, map)));
+  next = mapBlock(next, BLOCK.stateHistory, notePath, (c) => mapStateHistoryBlock(c, doc.name, (x) => replaceSpeakerLabels(x, map)));
+  next = mapBlock(next, BLOCK.actions, notePath, (c) => mapActionHeads(c, doc.name, (h) => renameActionHead(h, map)));
+  next = mapBlock(next, BLOCK.decisions, notePath, (c) => mapDecisionsBlock(c, doc.name, (x) => replaceSpeakerLabels(x, map)));
   const projectChanged = next !== note;
   if (projectChanged) {
     await writeChecked(vault, notePath, next);

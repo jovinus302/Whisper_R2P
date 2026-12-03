@@ -212,7 +212,9 @@ export interface R2PSettings {
   autoCreateProject: boolean;
   /** Start processing as soon as a recording is picked (details stay under a collapsed section). */
   quickStart: boolean;
-  /** Default vocabulary handed to transcription as hints (project glossaries are added on top). */
+  /** Replace the glossary's wrong forms by the right ones in new transcripts (before summary, title and project choice). */
+  glossaryAutoFix: boolean;
+  /** Extra vocabulary of THIS device only (data.json is not synced); the vault glossary note is shared. */
   glossary: string[];
   /** Set after the vault folder structure was created once (scaffoldVault is create-only, so rerunning is harmless). */
   scaffolded: boolean;
@@ -249,6 +251,7 @@ export const DEFAULT_SETTINGS: R2PSettings = {
   autoTitle: true,
   autoCreateProject: true,
   quickStart: true,
+  glossaryAutoFix: true,
   glossary: [],
   scaffolded: false,
 };

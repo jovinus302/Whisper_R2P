@@ -8,3 +8,7 @@ export * from './share';
 export * from './speakers';
 export * from './assignProject';
 export * from './deleteMeeting';
+export * from './glossary';
+export * from './undo';
+export * from './termFix';
+export * from './transcriptWrite';

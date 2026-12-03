@@ -5,13 +5,12 @@ import {
   InvalidInputError,
   NotesError,
   ensurePeopleStubs,
-  noteNameFromPath,
   normalizeRoot,
   renameMeetingAttendees,
-  renderTranscriptNote,
 } from '../vault';
 import { notesConfig, type AppDeps } from './deps';
 import { loadMeeting } from './meeting';
+import { writeTranscriptNote } from './transcriptWrite';
 
 export interface SpeakerInfo {
   label: string;
@@ -53,26 +52,6 @@ export function normalizeSpeakerName(raw: string): string {
   return raw.replace(/\s+/g, ' ').trim().split(' — ').join(' - ').replace(/[[\]|*]/g, '').trim();
 }
 
-type LoadedDoc = Awaited<ReturnType<typeof loadMeeting>>['doc'];
-
-/** Re-renders a parsed transcript one block per utterance (`keepTurns`), so edits never merge rows or drop line breaks. */
-async function writeTranscript(deps: AppDeps, doc: LoadedDoc, t: Transcript): Promise<void> {
-  if (!doc.transcriptPath) throw new InvalidInputError('전사 노트를 찾을 수 없습니다.');
-  const fm = doc.frontmatter;
-  await deps.vault.write(
-    doc.transcriptPath,
-    renderTranscriptNote({
-      name: noteNameFromPath(doc.transcriptPath),
-      meetingName: doc.name,
-      title: fm.title,
-      date: fm.date,
-      transcript: t,
-      fingerprint: fm.fingerprint,
-      keepTurns: true,
-    }),
-  );
-}
-
 export interface AssignSpeakersResult {
   renamed: Record<string, string>;
   written: string[];
@@ -106,7 +85,7 @@ export async function assignSpeakers(
   }
 
   const renamed = renameSpeakers(transcript, map);
-  await writeTranscript(deps, doc, renamed);
+  await writeTranscriptNote(deps, doc, renamed);
   const root = normalizeRoot(notesConfig(deps.settings).rootFolder);
   const stubs = await ensurePeopleStubs(deps.vault, root, Object.values(map), deps.now());
   const written = [doc.transcriptPath];
@@ -200,7 +179,7 @@ export async function reassignSpeaker(
     gaps: transcript.gaps.map((g) => ({ ...g })),
   };
   for (const i of idx) next.utterances[i].speaker = name;
-  await writeTranscript(deps, doc, next);
+  await writeTranscriptNote(deps, doc, next);
   const root = normalizeRoot(notesConfig(deps.settings).rootFolder);
   const stubs = await ensurePeopleStubs(deps.vault, root, [name], deps.now());
   return {
@@ -232,6 +211,6 @@ export async function undoSpeakerReassign(
     gaps: transcript.gaps.map((g) => ({ ...g })),
   };
   for (const i of undo.indices) next.utterances[i].speaker = undo.from;
-  await writeTranscript(deps, doc, next);
+  await writeTranscriptNote(deps, doc, next);
   return { written: [doc.transcriptPath] };
 }

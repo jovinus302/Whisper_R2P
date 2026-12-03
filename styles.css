@@ -650,3 +650,29 @@ span.r2p-spk-chip { cursor: default; }
 .r2p-choice-title { font-weight: 600; }
 .r2p-choice-detail { font-size: var(--font-ui-small); color: var(--text-muted); }
 .mod-cta .r2p-choice-detail { color: inherit; opacity: .85; }
+
+/* ---- glossary: fix-term modal, glossary screen, backfill ---- */
+.r2p-fix-label { font-size: var(--font-ui-small); font-weight: 600; color: var(--text-muted); margin: 10px 0 4px; }
+.r2p-fix-tokens { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 8px; max-height: 30vh; overflow-y: auto; }
+.r2p-modal button.r2p-fix-token, .r2p-modal button.r2p-fix-chip { min-height: 36px; padding: 4px 10px; background: var(--background-secondary); box-shadow: none; }
+.r2p-app.r2p-touch .r2p-modal button.r2p-fix-token, .r2p-touch .r2p-modal button.r2p-fix-chip { min-height: 44px; }
+.r2p-modal button.r2p-fix-token.is-selected, .r2p-modal button.r2p-fix-chip.is-selected { background: rgba(var(--interactive-accent-rgb), .15); outline: 2px solid var(--interactive-accent); }
+.r2p-fix-suggest, .r2p-fix-cats, .r2p-fix-scope { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; align-items: center; }
+.r2p-fix-scope { flex-direction: column; align-items: flex-start; }
+.r2p-fix-radio { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+.r2p-fix-preview { margin: 10px 0; min-height: 1.4em; color: var(--text-muted); }
+.r2p-fix-error { color: var(--text-error); margin: 6px 0; }
+.r2p-fixbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; margin: 0 0 8px; border-radius: var(--radius-m); background: rgba(var(--interactive-accent-rgb), .12); }
+.r2p-fixbar > span { flex: 1 1 auto; }
+.is-fixing .r2p-utt { cursor: pointer; }
+.is-fixing .r2p-utt:hover { outline: 1px dashed var(--interactive-accent); }
+.r2p-glossary-banners { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.r2p-glossary-list { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.r2p-app button.r2p-glossary-row { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; min-height: 44px; height: auto; padding: 8px 12px; text-align: left; background: var(--background-secondary); box-shadow: none; }
+.r2p-glossary-term { font-weight: 700; overflow-wrap: anywhere; }
+.r2p-backfill-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px; border-radius: var(--radius-m); background: var(--background-secondary); min-height: 44px; }
+.r2p-backfill-row.is-skipped { opacity: .55; }
+.r2p-backfill-body { flex: 1 1 auto; min-width: 0; }
+.r2p-backfill-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.r2p-backfill-title { font-weight: 600; overflow-wrap: anywhere; }
+.r2p-backfill-progress { margin: 12px 0; }

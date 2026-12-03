@@ -376,6 +376,7 @@ export class RunController {
           reprocessed: res.reprocessed,
           parseWarnings: [],
           gaps,
+          termFixCount: res.termFixCount,
         };
       }
     }
@@ -400,6 +401,7 @@ export class RunController {
       reprocessed: null,
       parseWarnings: r.parseWarnings,
       gaps: [],
+      termFixCount: r.termFixCount,
     };
   }
 

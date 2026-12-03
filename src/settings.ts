@@ -1,3 +1,6 @@
+import { importDeviceGlossary } from './app/glossary';
+import type { AppDeps } from './app';
+import type { Route } from './ui/logic/route';
 import { App, Notice, Plugin, PluginSettingTab, Setting } from 'obsidian';
 import { DEFAULT_SETTINGS, type EndpointConfig, type R2PSettings } from './types';
 import { loadViewPrefs, saveViewPrefs } from './ui/localState';
@@ -22,6 +25,8 @@ export type TestConnection = (cfg: EndpointConfig) => Promise<string[]>;
 export interface SettingsHost extends Plugin {
   settings: R2PSettings;
   saveSettings(): Promise<void>;
+  buildDeps(): AppDeps;
+  openView(route?: Route): Promise<void>;
 }
 
 interface ModelRow {
@@ -508,9 +513,24 @@ export class R2PSettingTab extends PluginSettingTab {
       );
     this.langSetting(containerEl, '음성 언어', '녹음에서 쓰는 말', () => s.language, (v) => (s.language = v), DEFAULT_SETTINGS.language);
     this.langSetting(containerEl, '정리본 언어', '회의록을 쓰는 언어', () => s.outputLanguage, (v) => (s.outputLanguage = v), DEFAULT_SETTINGS.outputLanguage);
+    // ---- 용어집 ----
+    new Setting(containerEl).setName('용어집').setHeading();
     new Setting(containerEl)
-      .setName('기본 용어집')
-      .setDesc('전사할 때 힌트로 전달할 고유명사·전문용어. 쉼표 또는 줄바꿈으로 구분합니다. 프로젝트 노트의 “용어집”은 자동으로 함께 쓰입니다.')
+      .setName('용어집으로 전사 자동 교정')
+      .setDesc('새로 전사한 회의에서 용어집의 틀린 표기를 바른 표기로 바꿉니다. 회의 제목·요약·프로젝트 분류도 고친 전사로 만듭니다.')
+      .addToggle((t) =>
+        t.setValue(s.glossaryAutoFix).onChange(async (v) => {
+          s.glossaryAutoFix = v;
+          await this.save();
+        }),
+      );
+    new Setting(containerEl)
+      .setName('용어집 열기')
+      .setDesc('기억한 용어를 보고 고치는 화면입니다.')
+      .addButton((b) => b.setButtonText('용어집 열기').onClick(() => void this.host.openView({ screen: 'glossary' })));
+    new Setting(containerEl)
+      .setName('이 기기 전용 용어')
+      .setDesc('이 기기의 설정에만 저장되어 다른 기기와 동기화되지 않습니다. 함께 쓰려면 ‘용어집으로 옮기기’를 누르세요. 프로젝트 노트의 “용어집”은 자동으로 함께 쓰입니다.')
       .addTextArea((t) => {
         t.inputEl.rows = 3;
         t.setValue(s.glossary.join(', ')).onChange(async (v) => {
@@ -520,7 +540,23 @@ export class R2PSettingTab extends PluginSettingTab {
             .filter((x) => x !== '');
           await this.save();
         });
-      });
+      })
+      .addButton((b) =>
+        b
+          .setButtonText('용어집으로 옮기기')
+          .setDisabled(s.glossary.length === 0)
+          .onClick(async () => {
+            b.setDisabled(true);
+            try {
+              const r = await importDeviceGlossary(this.host.buildDeps());
+              new Notice(`용어 ${r.added}개를 용어집으로 옮겼습니다.`);
+              this.display();
+            } catch (e) {
+              new Notice(`용어를 옮기지 못했습니다: ${friendlyError(e).message}`);
+              b.setDisabled(false);
+            }
+          }),
+      );
 
     // ---- 노트 저장 위치 ----
     new Setting(containerEl).setName('노트 저장 위치').setHeading();

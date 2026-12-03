@@ -1,5 +1,4 @@
 import { inspectAudio, releaseAudio } from '../audio';
-import { listProjects, readProjectContext } from '../context';
 import {
   transcribeRecording,
   type CancelFlag,
@@ -7,19 +6,21 @@ import {
   type PipelineProgress,
   type PipelineStage,
 } from '../pipeline/transcribeRecording';
+import { applyRulesToTranscript } from '../glossary/apply';
+import { compileRules } from '../glossary/match';
+import type { TermRule } from '../glossary/rule';
 import type { JobState } from '../jobs/store';
 import type { AudioSource, MeetingMeta } from '../types';
 import {
   CanonicalLockedError,
-  UNSORTED_PROJECT,
   assertReprocessable,
   localDate,
-  normalizeForCompare,
-  normalizeRoot,
+  recordTermFixes,
+  type MeetingDoc,
 } from '../vault';
-import { notesConfig, type AppDeps } from './deps';
+import type { AppDeps } from './deps';
 import { FinalizeCancelledError, summarizeAndWrite, type FinalizeResult, type FinalizeStage } from './finalize';
-import { glossaryTerms, mergeTerms } from './hints';
+import { vocabularyHints } from './hints';
 
 export interface RecordingInput {
   source: AudioSource;
@@ -81,6 +82,8 @@ export type ProcessRecordingResult =
       /** 'update' = an existing note was rewritten in place, 'copy' = a second note was created, null = first run. */
       reprocessed: 'update' | 'copy' | null;
       final: FinalizeResult;
+      /** Places changed by the glossary's automatic correction (0 = none). */
+      termFixCount: number;
     };
 
 export function titleFromFileName(name: string): string {
@@ -92,22 +95,9 @@ export function hhmm(d: Date): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-/** Terms handed to the transcriber: default glossary from settings plus the chosen project's glossary section. */
+/** Terms handed to the transcriber and summarizer (see `vocabularyHints`). Kept for callers that only need the list. */
 export async function transcriptionGlossary(deps: AppDeps, project: string | undefined): Promise<string[]> {
-  const root = normalizeRoot(notesConfig(deps.settings).rootFolder);
-  let fromProject: string[] = [];
-  const wanted = project?.trim() ?? '';
-  if (wanted !== '' && wanted !== UNSORTED_PROJECT) {
-    try {
-      const key = normalizeForCompare(wanted);
-      const existing = (await listProjects(deps.vault, root)).find((p) => normalizeForCompare(p) === key);
-      const ctx = existing ? await readProjectContext(deps.vault, root, existing) : null;
-      if (ctx) fromProject = glossaryTerms(ctx.glossary);
-    } catch {
-      /* hints are optional */
-    }
-  }
-  return mergeTerms(deps.settings.glossary, fromProject);
+  return (await vocabularyHints(deps, { project, attendees: [] })).terms;
 }
 
 /**
@@ -147,10 +137,12 @@ export async function processRecording(
   const reprocessPath = existing !== null && mode === 'update' ? existing : null;
   const reprocessed: 'update' | 'copy' | null = existing === null ? null : mode;
   let existingProject = '';
+  let reprocessDoc: MeetingDoc | null = null;
   if (reprocessPath !== null) {
     // Fail before any transcription cost when the note cannot be rewritten.
     try {
       const doc = await assertReprocessable(deps.vault, reprocessPath, !!opts.overwriteReviewed);
+      reprocessDoc = doc;
       existingProject = doc.frontmatter.project?.trim() ?? '';
     } catch (e) {
       if (e instanceof CanonicalLockedError) return { status: 'locked', notePath: reprocessPath };
@@ -173,8 +165,12 @@ export async function processRecording(
   }
   const resumed = !!priorJob && (priorJob.summary !== null || priorJob.segments.some((s) => s.status === 'done'));
 
-  const glossary = await transcriptionGlossary(deps, input.project?.trim() ? input.project : existingProject);
   const attendees = input.attendees.map((a) => a.trim()).filter((a) => a !== '');
+  const vocab = await vocabularyHints(deps, {
+    project: input.project?.trim() ? input.project : existingProject,
+    attendees,
+    meetingFixes: reprocessDoc?.frontmatter.termFixes,
+  });
   let segmentCount = 0;
   const emit = (stage: RecordingStage, segmentIndex = 0): void => opts.onProgress?.({ stage, segmentIndex, segmentCount });
 
@@ -182,7 +178,8 @@ export async function processRecording(
     { llm: deps.transcribeLlm, jobs: deps.jobs, settings: deps.settings },
     source,
     {
-      glossary,
+      glossary: vocab.terms,
+      misheard: vocab.misheard,
       attendees,
       allowGaps: opts.allowGaps,
       signal: opts.signal,
@@ -214,13 +211,19 @@ export async function processRecording(
     autoTitle: input.titleAuto === true || input.title.trim() === '',
   };
 
+  // Deterministic glossary correction BEFORE summary, title and project choice; the job keeps the raw stitched text.
+  const fix =
+    deps.settings.glossaryAutoFix !== false && vocab.rules.length > 0
+      ? applyRulesToTranscript(t.transcript, compileRules(vocab.rules))
+      : { transcript: t.transcript, count: 0, applied: [] as TermRule[] };
+
   let final: FinalizeResult;
   try {
     final = await summarizeAndWrite(deps, {
       meta,
-      transcript: t.transcript,
+      transcript: fix.transcript,
       stored: job.summary,
-      glossary,
+      glossary: vocab.terms,
       reprocessPath,
       force: !!opts.overwriteReviewed,
       onSummary: (s) => deps.jobs.setSummary(job, s),
@@ -233,11 +236,19 @@ export async function processRecording(
   }
 
   const notePath = final.meeting.meetingPath;
+  if (fix.applied.length > 0) {
+    try {
+      const rec = await recordTermFixes(deps.vault, notePath, fix.applied);
+      for (const w of rec.written) if (!final.written.includes(w)) final.written.push(w);
+    } catch {
+      final.warnings.push('적용한 용어 교정을 회의 노트에 기록하지 못했습니다');
+    }
+  }
   await deps.jobs.setNotes(job, final.written);
   // A copy must not take over the fingerprint: the default in-place target stays the original note.
   if (reprocessed !== 'copy') await deps.jobs.recordProcessed(info.fingerprint, notePath);
   await deps.jobs.completeJob(job); // also drops the cache record from the job
   await deps.audioCache?.remove(job.fingerprint);
   emit('done');
-  return { status: 'done', notePath, segmentCount, resumed, reprocessed, final };
+  return { status: 'done', notePath, segmentCount, resumed, reprocessed, final, termFixCount: fix.count };
 }

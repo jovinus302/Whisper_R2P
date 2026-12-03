@@ -11,6 +11,7 @@ import {
 import { widthClass, type WidthClass } from '../logic/layout';
 import { HOME, parseRoute, routeKey, sameRoute, type Route } from '../logic/route';
 import { VIEW_TYPE_R2P } from './constants';
+import { GlossaryScreen } from './GlossaryScreen';
 import { HomeScreen } from './HomeScreen';
 import { MeetingScreen } from './MeetingScreen';
 import { ProjectScreen } from './ProjectScreen';
@@ -185,7 +186,9 @@ export class R2PView extends ItemView {
         ? new MeetingScreen(ctx, route)
         : route.screen === 'project'
           ? new ProjectScreen(ctx, route)
-          : new HomeScreen(ctx, route);
+          : route.screen === 'glossary'
+            ? new GlossaryScreen(ctx)
+            : new HomeScreen(ctx, route);
     this.screen = screen;
     this.renderedKey = routeKey(route);
     try {

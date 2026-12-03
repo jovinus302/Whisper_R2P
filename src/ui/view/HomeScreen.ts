@@ -396,6 +396,7 @@ export class HomeScreen implements Screen {
     const { host } = this.ctx;
     const m = new Menu();
     m.addItem((i) => i.setTitle('R2P 메뉴 열기').setIcon('mic').onClick(() => host.actions.openHub()));
+    m.addItem((i) => i.setTitle('용어집').setIcon('book-a').onClick(() => this.ctx.navigate({ screen: 'glossary' }, 'push')));
     m.addItem((i) => i.setTitle('설정').setIcon('settings').onClick(() => host.actions.openSettings()));
     m.addItem((i) => i.setTitle('볼트 폴더 만들기').setIcon('folder-plus').onClick(() => void host.actions.setup()));
     m.addItem((i) => i.setTitle('새로고침').setIcon('refresh-cw').onClick(() => host.index.invalidateAll()));

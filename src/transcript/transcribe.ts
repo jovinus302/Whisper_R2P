@@ -13,6 +13,8 @@ export interface TranscribeHints {
   language: string;
   glossary?: string[];
   attendees?: string[];
+  /** Known mishearings (wrong forms of a real term) from the user's glossary; capped by the caller. */
+  misheard?: { right: string; wrong: string[] }[];
   previous?: PreviousHints;
   /** Render per-speaker notes (size, last heard, sample lines) and the next unused label in the prompt. Default false. */
   rosterNotes?: boolean;
@@ -175,6 +177,15 @@ export function buildTranscriptionPrompt(hints: Omit<TranscribeHints, 'model'>, 
       'Glossary of proper nouns, product names, team names and jargon used in this meeting. Whenever you hear one of ' +
         'these terms, including a slightly garbled or differently pronounced version of it, write it exactly like this: ' +
         `${glossary.join(', ')}. Use a glossary spelling only where the audio really contains that term.`,
+    );
+  }
+  const misheard = (hints.misheard ?? []).filter((m) => m.right.trim() !== '' && m.wrong.length > 0);
+  if (misheard.length > 0) {
+    L.push('');
+    L.push(
+      "Known mishearings from this user's earlier meetings (wrong form → real term). When the audio contains such a word, write the real term: " +
+        misheard.map((m) => `${m.wrong.join(' / ')} → ${m.right}`).join('; ') +
+        '. Use them only where the audio really contains that term.',
     );
   }
   L.push('');

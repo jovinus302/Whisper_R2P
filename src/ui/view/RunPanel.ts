@@ -217,6 +217,7 @@ export class RunCard {
     const lines = body.createDiv({ cls: 'r2p-run-lines' });
     const unsorted = f.project.project === UNSORTED_PROJECT;
     lines.createDiv({ text: `제목: ${o.title}${o.titleAuto ? ' (자동)' : ''}` });
+    if (o.termFixCount > 0) lines.createDiv({ cls: 'r2p-run-sub', text: `용어집으로 ${o.termFixCount}곳을 고쳤습니다.` });
     const proj = lines.createDiv();
     proj.createSpan({ text: projectOutcomeText(f.project) });
     if (f.project.method === 'llm' && f.project.reason) proj.createSpan({ cls: 'r2p-run-sub', text: ` · 자동 분류: ${f.project.reason}` });

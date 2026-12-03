@@ -24,6 +24,7 @@ import { RunController } from './ui/RunController';
 import { noticeWithAction } from './ui/util';
 import { HubModal } from './ui/HubModal';
 import { FlowStore, realFlowOps } from './ui/logic/flowStore';
+import { UndoStore } from './ui/logic/undoStore';
 import { keysReady, type HubContext } from './ui/logic/hubActions';
 import { meetingPathFor } from './ui/logic/meetingPath';
 import { HOME, type Route } from './ui/logic/route';
@@ -37,6 +38,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
   actions!: R2PActions;
   index!: MeetingIndex;
   flows!: FlowStore;
+  undo = new UndoStore();
   runner!: RunController;
   private headerActions: MeetingHeaderActions | null = null;
   private readonly visibility = documentVisibility();

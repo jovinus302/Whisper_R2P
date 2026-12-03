@@ -51,7 +51,7 @@ describe('etaText', () => {
 describe('outcomeHeadline', () => {
   const final = {} as never;
   it('covers every outcome', () => {
-    const done = { type: 'done', notePath: 'p', title: 't', titleAuto: false, final, segmentCount: 1, resumed: false, reprocessed: null, parseWarnings: [], gaps: [] } satisfies RunOutcome;
+    const done = { type: 'done', notePath: 'p', title: 't', titleAuto: false, final, segmentCount: 1, resumed: false, reprocessed: null, parseWarnings: [], gaps: [], termFixCount: 0 } satisfies RunOutcome;
     expect(outcomeHeadline(done)).toBe('회의 노트를 만들었습니다');
     expect(outcomeHeadline({ ...done, reprocessed: 'update' })).toBe('기존 노트를 새 결과로 고쳤습니다');
     expect(outcomeHeadline({ type: 'duplicate', notePath: 'p' })).toBe('이미 처리한 녹음입니다.');

@@ -1,5 +1,8 @@
 import { App, Notice, TFile } from 'obsidian';
+import { undoRecorded, type UndoRecord } from '../app/undo';
+import type { AppDeps } from '../app';
 import { parseHms } from '../vault';
+import type { UndoStore } from './logic/undoStore';
 import { friendlyError, type ErrorAction, type FriendlyError } from './logic/errors';
 import { meetingPathFor } from './logic/meetingPath';
 import { VIEW_TYPE_R2P } from './view/constants';
@@ -115,4 +118,38 @@ export function noticeWithAction(text: string, button: string, onClick: () => vo
     notice.hide();
   });
   return notice;
+}
+
+/**
+ * Tells the user what was changed and, when the edit was recorded, offers to undo it for 10 s. The record is also kept
+ * as `host.undo.last` until the next change.
+ */
+export function offerUndo(host: { buildDeps(): AppDeps; undo: UndoStore }, rec: UndoRecord | null, text: string): void {
+  if (!rec) {
+    new Notice(text);
+    return;
+  }
+  if (rec.tooLarge) {
+    new Notice(`${text} (변경이 커서 되돌리기는 제공하지 않습니다)`);
+    return;
+  }
+  if (rec.files.length === 0) {
+    new Notice(text);
+    return;
+  }
+  host.undo.set(rec);
+  noticeWithAction(
+    text,
+    '되돌리기',
+    () => {
+      void undoRecorded(host.buildDeps().vault, rec)
+        .then((r) => {
+          const bad = r.skipped.filter((s) => !s.reason.startsWith('휴지통'));
+          new Notice(bad.length === 0 ? '되돌렸습니다.' : `일부만 되돌렸습니다: ${[...new Set(bad.map((s) => s.reason))].join(' · ')}`);
+          if (host.undo.last === rec) host.undo.clear();
+        })
+        .catch((e) => new Notice(`되돌리지 못했습니다: ${e instanceof Error ? e.message : String(e)}`));
+    },
+    10000,
+  );
 }

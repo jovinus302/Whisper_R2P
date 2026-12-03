@@ -215,6 +215,8 @@ export interface MeetingFrontmatter {
   /** Plain names (brackets stripped). */
   attendees: string[];
   attendeesInferred: boolean;
+  /** `term_fixes`: "wrong → right" pairs applied to this meeting (audit + reapplied on reprocess). */
+  termFixes: string[];
   /** Transcript note name (brackets stripped) or null. */
   transcript: string | null;
   sourceFile: string | null;

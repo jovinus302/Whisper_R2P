@@ -59,3 +59,12 @@ describe('tabStates', () => {
     expect(t[0]).toMatchObject({ tab: 'summary', label: '요약', enabled: true, reason: null });
   });
 });
+
+describe('glossary route', () => {
+  it('parses, compares and keys', () => {
+    expect(parseRoute({ screen: 'glossary' })).toEqual({ screen: 'glossary' });
+    expect(sameRoute({ screen: 'glossary' }, { screen: 'glossary' })).toBe(true);
+    expect(sameRoute({ screen: 'glossary' }, HOME)).toBe(false);
+    expect(routeKey({ screen: 'glossary' })).toBe('glossary');
+  });
+});

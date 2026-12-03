@@ -235,6 +235,7 @@ export function parseMeetingNote(path: string, text: string): MeetingDoc {
     ...(str(d.suggested_project)?.trim() ? { suggestedProject: (str(d.suggested_project) as string).trim() } : {}),
     attendees: strList(d.attendees).map((a) => unwikilink(a)),
     attendeesInferred: d.attendees_inferred === true,
+    termFixes: Array.isArray(d.term_fixes) ? d.term_fixes.map((x) => String(x)) : [],
     transcript: transcriptName,
     sourceFile: str(d.source_file),
     fingerprint: str(d.fingerprint),

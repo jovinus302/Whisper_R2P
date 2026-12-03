@@ -47,7 +47,7 @@ import {
   renderHistoryEntry,
   renderNewMeetingNote,
 } from './meetingNote';
-import { normalizeText } from './markdown';
+import { normalizeForCompare, normalizeText } from './markdown';
 import { ensurePeopleStubs } from './people';
 import {
   joinPath,
@@ -66,6 +66,7 @@ import { normalizeSummary, parseCanonicalBody, renderCanonicalBody } from './sum
 import { parseTranscriptNote, renderTranscriptNote, sameTranscript } from './transcriptNote';
 import { compactDate, localDate, localDateTime } from './time';
 import { parseFrontmatter, patchFrontmatter } from './yaml';
+import { formatTermFix, parseTermFix, type TermRule } from '../glossary/rule';
 import { unwikilink } from './paths';
 import type { YamlValue } from './yaml';
 
@@ -598,6 +599,8 @@ export async function setMeetingTitle(
   vault: VaultAdapter,
   meetingPath: string,
   title: string,
+  /** `keepAuto`: the title is only corrected (not typed by the user), so `title_auto` stays as it is. */
+  opts: { keepAuto?: boolean } = {},
 ): Promise<{ written: string[]; title: string; warnings: string[] }> {
   const clean = sanitizeFileName(collapseWs(title), 80, '');
   if (clean === '') throw new InvalidInputError('제목이 비어 있습니다.');
@@ -606,7 +609,7 @@ export async function setMeetingTitle(
   const oldTitle = doc.frontmatter.title;
   const warnings: string[] = [];
   const written: string[] = [];
-  let next = patchFrontmatter(text, [['title', clean]], ['title_auto']);
+  let next = patchFrontmatter(text, [['title', clean]], opts.keepAuto ? [] : ['title_auto']);
   const h1 = replaceFirstH1(next, [collapseWs(oldTitle), doc.name], clean);
   if (h1 !== null) next = h1;
   if (next !== text) {
@@ -698,6 +701,33 @@ export async function renameMeetingAttendees(
   }
   if (!changed) return { written: [] };
   const next = patchFrontmatter(text, [['attendees', out]]);
+  if (next === text) return { written: [] };
+  await commitMeetingNote(vault, meetingPath, next, text);
+  return { written: [meetingPath] };
+}
+
+/**
+ * Adds "wrong → right" pairs to the frontmatter `term_fixes` (audit trail; reapplied when the meeting is processed
+ * again). A newer pair for the same wrong form replaces the older one. Only the frontmatter changes, in ONE write.
+ */
+export async function recordTermFixes(
+  vault: VaultAdapter,
+  meetingPath: string,
+  rules: TermRule[],
+): Promise<{ written: string[] }> {
+  const text = await readText(vault, meetingPath);
+  const doc = parseMeetingNote(meetingPath, text); // validates type and markers
+  const wrongKey = (s: string): string => normalizeForCompare(parseTermFix(s)?.wrong ?? s);
+  let list = [...doc.frontmatter.termFixes];
+  for (const r of rules) {
+    const k = normalizeForCompare(r.wrong);
+    list = list.filter((x) => wrongKey(x) !== k);
+    list.push(formatTermFix(r));
+  }
+  if (list.length === doc.frontmatter.termFixes.length && list.every((x, i) => x === doc.frontmatter.termFixes[i])) {
+    return { written: [] };
+  }
+  const next = patchFrontmatter(text, [['term_fixes', list]]);
   if (next === text) return { written: [] };
   await commitMeetingNote(vault, meetingPath, next, text);
   return { written: [meetingPath] };

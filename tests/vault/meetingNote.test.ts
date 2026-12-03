@@ -140,6 +140,7 @@ describe('parseMeetingNote', () => {
       projectAuto: false,
       movingFrom: null,
       attendeesInferred: false,
+      termFixes: [],
       transcript: `${MEETING_NAME} (transcript)`,
       sourceFile: 'Voice 001.m4a',
       fingerprint: 'fp-0001',

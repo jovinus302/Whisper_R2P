@@ -114,3 +114,9 @@ describe('wikilinks', () => {
     expect(unwikilink('Unsorted')).toBe('Unsorted');
   });
 });
+
+describe('vaultPaths glossary', () => {
+  it('puts the glossary under 00 Context', () => {
+    expect(vaultPaths('R2P').glossary).toBe('R2P/00 Context/Glossary.md');
+  });
+});

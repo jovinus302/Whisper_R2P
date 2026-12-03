@@ -73,6 +73,8 @@ export interface TranscribeRecordingOptions {
   model?: string;
   glossary?: string[];
   attendees?: string[];
+  /** Known mishearings (wrong forms of a glossary term) for the prompt. */
+  misheard?: { right: string; wrong: string[] }[];
   /** Number of trailing utterances handed to the next segment (default 6). */
   tailCount?: number;
   temperature?: number;
@@ -248,6 +250,7 @@ export async function transcribeRecording(
             language: settings.language,
             glossary: opts.glossary,
             attendees: opts.attendees,
+            misheard: opts.misheard,
             previous,
             rosterNotes: opts.rosterNotes,
             identityRule: opts.identityRule,

@@ -18,6 +18,8 @@ export type RunOutcome =
       parseWarnings: string[];
       /** Transcription quality warnings (also stored as gaps of the transcript note). */
       gaps: GapNote[];
+      /** Places changed by the glossary's automatic correction (0 = none). */
+      termFixCount: number;
     }
   | { type: 'duplicate'; notePath: string }
   | { type: 'locked'; notePath: string }

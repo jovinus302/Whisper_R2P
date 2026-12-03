@@ -31,6 +31,8 @@ export interface TranscriptTabHooks {
   /** Audio seams: no behaviour yet. */
   onUtteranceActivate?(row: UtteranceRow): void;
   onTimestampActivate?(row: UtteranceRow): void;
+  /** 용어 고치기: the utterance (index into the transcript) and the selected text, either may be null. */
+  onFixTerm?(row: number | null, selected: string | null): void;
 }
 
 /** 전사 tab: speaker-coloured utterance list with search, tap-to-rename and multi-select copy. */
@@ -58,6 +60,10 @@ export class TranscriptTab {
   private flashTimer: number | null = null;
   private playing: number | null = null;
   private disposed = false;
+  private fixing = false;
+  private fixBar: HTMLElement | null = null;
+  private selCache: { row: number; text: string; at: number } | null = null;
+  private selListening = false;
 
   constructor(
     private readonly ctx: ScreenContext,
@@ -124,6 +130,10 @@ export class TranscriptTab {
 
     this.buildToolbar(el);
     this.buildLegend(el);
+    this.fixBar = el.createDiv({ cls: 'r2p-fixbar r2p-hidden' });
+    this.fixing = false;
+    this.fixBar.createSpan({ text: '고칠 단어가 있는 발언을 누르세요.' });
+    textButton(this.fixBar, '취소', () => this.setFixing(false));
     this.listEl = el.createDiv({ cls: 'r2p-ulist' });
     this.listEl.addEventListener('click', (e) => this.onListClick(e));
     this.selbar = el.createDiv({ cls: 'r2p-selbar r2p-hidden' });
@@ -164,6 +174,10 @@ export class TranscriptTab {
     iconButton(bar, 'chevron-down', '다음 결과', () => this.step(1));
     this.selectBtn = textButton(bar, '선택', () => this.setSelecting(!this.selecting), { icon: 'check-square', cls: 'r2p-ttool-btn' });
     this.selectBtn.setAttr('aria-pressed', 'false');
+    if (this.hooks.onFixTerm) {
+      textButton(bar, '용어 고치기', () => this.startFix(), { icon: 'spell-check', cls: 'r2p-ttool-btn' });
+      this.listenSelection();
+    }
     textButton(bar, '화자 이름 지정', () => this.ctx.host.actions.nameSpeakers(this.detail.doc.path), { icon: 'users', cls: 'r2p-ttool-btn' });
   }
 
@@ -267,6 +281,11 @@ export class TranscriptTab {
     const i = Number(rowEl.dataset.i);
     const it = this.items[i];
     if (!it || it.kind !== 'utt') return;
+    if (this.fixing) {
+      this.setFixing(false);
+      this.hooks.onFixTerm?.(it.row.index, null);
+      return;
+    }
     if (this.selecting) {
       this.toggleSelect(i, e.shiftKey);
       return;
@@ -332,12 +351,50 @@ export class TranscriptTab {
   // ---------------------------------------------------------------- selection and copy
 
   private setSelecting(on: boolean): void {
+    if (on) this.setFixing(false);
     this.selecting = on;
     this.rootEl.toggleClass('is-selecting', on);
     this.selectBtn.toggleClass('is-active', on);
     this.selectBtn.setAttr('aria-pressed', String(on));
     if (!on) this.clearSelection();
     this.updateSelbar();
+  }
+
+  /** The text selection is cached because on Android tapping a button clears it before the click handler runs. */
+  private listenSelection(): void {
+    if (this.selListening) return;
+    this.selListening = true;
+    this.ctx.component.registerDomEvent(document, 'selectionchange', () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+      const node = sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement;
+      const textEl = node?.closest<HTMLElement>('.r2p-utt-text');
+      const rowEl = textEl?.closest<HTMLElement>('.r2p-utt');
+      if (!textEl || !rowEl) return;
+      const it = this.items[Number(rowEl.dataset.i)];
+      if (!it || it.kind !== 'utt') return;
+      const text = sel.toString().trim();
+      const n = Array.from(text).length;
+      if (n < 1 || n > 40) return;
+      this.selCache = { row: it.row.index, text, at: Date.now() };
+    });
+  }
+
+  private startFix(): void {
+    const c = this.selCache;
+    this.selCache = null;
+    if (c && Date.now() - c.at <= 10_000) {
+      this.hooks.onFixTerm?.(c.row, c.text);
+      return;
+    }
+    this.setFixing(true);
+  }
+
+  private setFixing(on: boolean): void {
+    if (on && this.selecting) this.setSelecting(false);
+    this.fixing = on;
+    this.fixBar?.toggleClass('r2p-hidden', !on);
+    this.rootEl?.toggleClass('is-fixing', on);
   }
 
   private toggleSelect(itemIndex: number, range: boolean): void {

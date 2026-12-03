@@ -10,3 +10,4 @@ export * from './assign';
 export * from './speakerMap';
 export * from './traces';
 export * from './autoProject';
+export * from './termRewrite';

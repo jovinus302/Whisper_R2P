@@ -47,6 +47,7 @@ function meeting(over: Partial<MeetingDoc['frontmatter']> = {}, canonical = true
       projectAuto: false,
       movingFrom: null,
       attendeesInferred: false,
+      termFixes: [],
       transcript: null,
       sourceFile: null,
       fingerprint: null,

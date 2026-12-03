@@ -8,6 +8,7 @@ export interface VaultPaths {
   agentsMd: string;
   profile: string;
   index: string;
+  glossary: string;
   inbox: string;
   meetingsDir: string;
   transcriptsDir: string;
@@ -42,6 +43,7 @@ export function vaultPaths(root: string): VaultPaths {
     agentsMd: joinPath(r, 'AGENTS.md'),
     profile: joinPath(r, '00 Context', 'Profile.md'),
     index: joinPath(r, '00 Context', 'Index.md'),
+    glossary: joinPath(r, '00 Context', 'Glossary.md'),
     inbox: joinPath(r, 'Inbox'),
     meetingsDir: joinPath(r, 'Meetings'),
     transcriptsDir: joinPath(r, 'Transcripts'),
