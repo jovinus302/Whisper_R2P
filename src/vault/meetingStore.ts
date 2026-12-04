@@ -401,6 +401,7 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
       meta: metaWithDuration,
       project: input.project,
       suggestedProject: input.suggestedProject,
+      meetingKind: input.meetingKind,
       titleAuto: input.titleAuto,
       projectAuto: input.projectAuto,
       attendees,
@@ -434,7 +435,13 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
     }
     const wantSuggestion = input.project === UNSORTED_PROJECT && input.suggestedProject ? input.suggestedProject : undefined;
     if (wantSuggestion !== undefined) updates.push(['suggested_project', wantSuggestion]);
-    meetingText = patchFrontmatter(replaced.text, updates, wantSuggestion === undefined ? ['suggested_project'] : []);
+    const removeKeys = wantSuggestion === undefined ? ['suggested_project'] : [];
+    if (input.meetingKind) {
+      updates.push(['meeting_kind', input.meetingKind.name]);
+      if (input.meetingKind.auto) updates.push(['meeting_kind_auto', true]);
+      else removeKeys.push('meeting_kind_auto');
+    }
+    meetingText = patchFrontmatter(replaced.text, updates, removeKeys);
   }
   findBlocks(meetingText, meetingPath); // self-check
 
@@ -638,6 +645,35 @@ export async function setMeetingTitle(
     }
   }
   return { written, title: clean, warnings };
+}
+
+// ---------------------------------------------------------------- meeting kind
+
+/**
+ * Sets the `meeting_kind` frontmatter. Only the frontmatter changes, in one write (none when nothing changes).
+ * Manual by default: the auto flag is removed; `opts.auto` sets `meeting_kind_auto: true`.
+ */
+export async function setMeetingKind(
+  vault: VaultAdapter,
+  meetingPath: string,
+  kind: string,
+  opts: { auto?: boolean } = {},
+): Promise<{ written: string[] }> {
+  const name = collapseWs(kind);
+  if (name === '') throw new InvalidInputError('유형이 비어 있습니다.');
+  const text = await readText(vault, meetingPath);
+  parseMeetingNote(meetingPath, text); // validates type and markers
+  const next = opts.auto
+    ? patchFrontmatter(text, [['meeting_kind', name], ['meeting_kind_auto', true]])
+    : patchFrontmatter(text, [['meeting_kind', name]], ['meeting_kind_auto']);
+  if (next === text) return { written: [] };
+  findBlocks(next, meetingPath); // self-check
+  try {
+    await vault.write(meetingPath, next);
+  } catch (e) {
+    throw new VaultWriteError(meetingPath, [], e);
+  }
+  return { written: [meetingPath] };
 }
 
 // ---------------------------------------------------------------- project assignment

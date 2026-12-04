@@ -1,12 +1,12 @@
 export type MeetingTab = 'summary' | 'transcript' | 'gpt' | 'ask';
 export type Route =
-  | { screen: 'home'; query: string; project: string | null } // project: null = 전체, UNSORTED_PROJECT = 미분류
+  | { screen: 'home'; query: string; project: string | null; kind: string | null } // project: null = 전체, UNSORTED_PROJECT = 미분류; kind: null = 전체
   | { screen: 'meeting'; path: string; tab: MeetingTab }
-  | { screen: 'project'; name: string }
+  | { screen: 'project'; name: string; kind?: string | null }
   | { screen: 'glossary' }
   | { screen: 'people' };
 
-export const HOME: Route = { screen: 'home', query: '', project: null };
+export const HOME: Route = { screen: 'home', query: '', project: null, kind: null };
 
 export const TAB_LABELS: Record<MeetingTab, string> = { summary: '요약', transcript: '전사', gpt: 'GPT', ask: '질문' };
 const TAB_ORDER: readonly MeetingTab[] = ['summary', 'transcript', 'gpt', 'ask'];
@@ -24,6 +24,7 @@ export function parseRoute(v: unknown): Route {
       screen: 'home',
       query: typeof v.query === 'string' ? v.query : '',
       project: typeof v.project === 'string' && v.project !== '' ? v.project : null,
+      kind: typeof v.kind === 'string' && v.kind !== '' ? v.kind : null,
     };
   }
   if (v.screen === 'meeting') {
@@ -32,7 +33,8 @@ export function parseRoute(v: unknown): Route {
     return { screen: 'meeting', path: v.path, tab };
   }
   if (v.screen === 'project') {
-    return typeof v.name === 'string' && v.name !== '' ? { screen: 'project', name: v.name } : HOME;
+    if (typeof v.name !== 'string' || v.name === '') return HOME;
+    return typeof v.kind === 'string' && v.kind !== '' ? { screen: 'project', name: v.name, kind: v.kind } : { screen: 'project', name: v.name };
   }
   if (v.screen === 'glossary') return { screen: 'glossary' };
   if (v.screen === 'people') return { screen: 'people' };
@@ -40,9 +42,9 @@ export function parseRoute(v: unknown): Route {
 }
 
 export function sameRoute(a: Route, b: Route): boolean {
-  if (a.screen === 'home' && b.screen === 'home') return a.query === b.query && a.project === b.project;
+  if (a.screen === 'home' && b.screen === 'home') return a.query === b.query && a.project === b.project && a.kind === b.kind;
   if (a.screen === 'meeting' && b.screen === 'meeting') return a.path === b.path && a.tab === b.tab;
-  if (a.screen === 'project' && b.screen === 'project') return a.name === b.name;
+  if (a.screen === 'project' && b.screen === 'project') return a.name === b.name && (a.kind ?? null) === (b.kind ?? null);
   if (a.screen === 'glossary' && b.screen === 'glossary') return true;
   if (a.screen === 'people' && b.screen === 'people') return true;
   return false;

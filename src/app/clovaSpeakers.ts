@@ -17,6 +17,7 @@ import { loadMeeting } from './meeting';
 import { trashOrphanStubs } from './people';
 import { writeTranscriptSpeakers } from './transcriptWrite';
 import { recordingVault, type UndoRecord } from './undo';
+import { reRuleMeetingKind } from './meetingKind';
 
 export const CLOVA_UNDO_LABEL = '클로바 화자 가져오기';
 export const CLOVA_STALE = '그 사이 전사 노트가 바뀌었습니다. 미리 보기를 다시 만들어 주세요.';
@@ -168,6 +169,14 @@ export function applyClovaSpeakers(deps: AppDeps, preview: ClovaSpeakerPreview):
         warnings.push(`참석자 목록을 갱신하지 못했습니다: ${e.message}`);
       }
     }
+
+    // Titles often show up only once the labels have names: re-decide an absent/automatic meeting kind (rules only).
+    const kind = await reRuleMeetingKind(
+      d,
+      preview.meetingPath,
+      transcript ? { ...transcript, utterances: transcript.utterances.map((u, i) => ({ ...u, speaker: plan.finalSpeakers[i] ?? null })) } : null,
+    );
+    if (kind.warning) warnings.push(kind.warning);
 
     const stubs = await ensurePeopleStubs(d.vault, normalizeRoot(notesConfig(d.settings).rootFolder), plan.speakers, deps.now());
     if (stubs.failed.length > 0) warnings.push(`사람 노트를 만들지 못했습니다: ${stubs.failed.join(', ')}`);

@@ -9,6 +9,7 @@ import {
   dayParts,
   filterRows,
   groupByMonth,
+  kindFacets,
   projectFacets,
   rowMetaLine,
   type MeetingRow,
@@ -20,6 +21,9 @@ import { openAssignProject } from './AssignProjectModal';
 import { RunCard } from './RunPanel';
 import { promptDeleteMeeting, promptRenameMeeting } from './meetingOps';
 import { openAssistant } from './AssistantModal';
+import { openKindBackfill } from './KindBackfillModal';
+import { ensureKindsNote } from '../../app/meetingKind';
+import { noticeError } from '../util';
 import { activateOnKey, emptyState, iconButton, pill, section, textButton } from './dom';
 import type { Screen, ScreenContext } from './types';
 
@@ -85,7 +89,7 @@ export class MeetingList {
     const rows = filterRows(all, this.filter, (p) => index.digest(p)?.summaryLine);
     if (rows.length === 0) {
       const e = emptyState(this.el, '검색 결과가 없습니다.');
-      const b = textButton(e, '필터 지우기', () => this.ctx.navigate({ screen: 'home', query: '', project: null }, 'push'), {});
+      const b = textButton(e, '필터 지우기', () => this.ctx.navigate({ screen: 'home', query: '', project: null, kind: null }, 'push'), {});
       b.addClass('r2p-clear-filter');
       return;
     }
@@ -138,6 +142,7 @@ export class MeetingList {
     const unsorted = r.project === null || r.project === UNSORTED_PROJECT;
     if (unsorted) pill(badges, r.suggestedProject ? `미분류 · 추천: ${r.suggestedProject}` : '미분류', 'muted');
     else pill(badges, r.project as string, 'accent');
+    if (r.kind !== null) pill(badges, r.kind, 'muted');
     if (r.reviewed) pill(badges, '검토 완료');
     if (!r.hasTranscript) pill(badges, '전사 없음', 'muted');
     if (digest?.canonical === 'placeholder') pill(badges, '요약 실패', 'error');
@@ -187,6 +192,7 @@ export class HomeScreen implements Screen {
   private list: MeetingList | null = null;
   private unsubscribe: (() => void) | null = null;
   private facetEls: HTMLElement[] = [];
+  private kindEls: HTMLElement[] = [];
   private jobsEl: HTMLElement | null = null;
   private runCard: RunCard | null = null;
   private runUnsub: (() => void) | null = null;
@@ -220,6 +226,8 @@ export class HomeScreen implements Screen {
     search.value = this.route.query;
     const chips = tools.createDiv({ cls: 'r2p-filter-chips' });
     this.facetEls.push(chips);
+    const kindChips = tools.createDiv({ cls: 'r2p-filter-chips r2p-kind-chips' });
+    this.kindEls.push(kindChips);
 
     const apply = debounce(
       () => {
@@ -255,6 +263,8 @@ export class HomeScreen implements Screen {
     this.hero(side);
     const facets = side.createDiv({ cls: 'r2p-facets' });
     this.facetEls.push(facets);
+    const kindSide = side.createDiv({ cls: 'r2p-facets r2p-kind-facets' });
+    this.kindEls.push(kindSide);
     const main = layout.createEl('main', { cls: 'r2p-home-main' });
     this.hero(main);
     const runEl = main.createDiv({ cls: 'r2p-run' });
@@ -290,7 +300,7 @@ export class HomeScreen implements Screen {
   }
 
   private currentFilter(): RowFilter {
-    return { query: this.route.query, project: this.route.project };
+    return { query: this.route.query, project: this.route.project, kind: this.route.kind };
   }
 
   private hero(parent: HTMLElement): void {
@@ -300,8 +310,37 @@ export class HomeScreen implements Screen {
     textButton(hero, '전사문 붙여넣기', () => actions.pasteTranscript(), { icon: 'clipboard-paste', cls: 'r2p-bigbtn' });
   }
 
+  /** Kind facet group: only when the list is non-empty and some meeting has a kind (no clutter for non-users). */
+  private renderKindFacets(): void {
+    const { index } = this.ctx.host;
+    const rows = index.rows();
+    const kinds = index.kinds().kinds;
+    const show = kinds.length > 0 && rows.some((r) => r.kind !== null);
+    const facets = show ? kindFacets(rows, kinds) : [];
+    for (const el of this.kindEls) {
+      const chip = el.hasClass('r2p-filter-chips');
+      el.empty();
+      if (facets.length === 0) continue;
+      if (!chip) el.createDiv({ cls: 'r2p-facet-group-title', text: '유형' });
+      else el.createSpan({ cls: 'r2p-facet-group-label', text: '유형' });
+      for (const f of facets) {
+        const b = el.createEl('button', { cls: chip ? 'r2p-filter-chip r2p-kind-chip' : 'r2p-facet r2p-kind-facet', attr: { type: 'button' } });
+        if (f.key === this.route.kind) b.addClass('is-selected');
+        b.createSpan({ cls: 'r2p-facet-label', text: f.label });
+        b.createSpan({ cls: 'r2p-facet-count', text: String(f.count) });
+        b.addEventListener('click', () => {
+          this.route = { ...this.route, kind: f.key };
+          this.ctx.navigate(this.route, 'replace');
+          this.list?.setFilter(this.currentFilter());
+          this.renderFacets();
+        });
+      }
+    }
+  }
+
   private renderFacets(): void {
     this.renderExtras();
+    this.renderKindFacets();
     const facets = projectFacets(this.ctx.host.index.rows());
     // A selected project that no longer exists falls back to the full list without changing the route.
     for (const el of this.facetEls) {
@@ -399,6 +438,17 @@ export class HomeScreen implements Screen {
     m.addItem((i) => i.setTitle('R2P 메뉴 열기').setIcon('mic').onClick(() => host.actions.openHub()));
     m.addItem((i) => i.setTitle('말로 시키기').setIcon('wand-2').onClick(() => openAssistant(host, { meetingPath: null })));
     m.addItem((i) => i.setTitle('용어집').setIcon('book-a').onClick(() => this.ctx.navigate({ screen: 'glossary' }, 'push')));
+    m.addItem((i) => i.setTitle('기존 회의 유형 채우기').setIcon('tag').onClick(() => openKindBackfill(host)));
+    m.addItem((i) =>
+      i
+        .setTitle('회의 유형 목록 편집')
+        .setIcon('list-checks')
+        .onClick(() => {
+          ensureKindsNote(host.buildDeps())
+            .then((p) => host.actions.openNoteFile(p))
+            .catch((e) => noticeError('회의 유형 노트를 열지 못했습니다', e));
+        }),
+    );
     m.addItem((i) => i.setTitle('사람').setIcon('users').onClick(() => this.ctx.navigate({ screen: 'people' }, 'push')));
     m.addItem((i) => i.setTitle('설정').setIcon('settings').onClick(() => host.actions.openSettings()));
     m.addItem((i) => i.setTitle('볼트 폴더 만들기').setIcon('folder-plus').onClick(() => void host.actions.setup()));

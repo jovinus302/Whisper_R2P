@@ -12,6 +12,7 @@ import {
 } from '../vault';
 import { notesConfig, type AppDeps } from './deps';
 import { loadMeeting } from './meeting';
+import { reRuleMeetingKind } from './meetingKind';
 import { trashOrphanStubs } from './people';
 import { writeTranscriptSpeakers, type LoadedDoc } from './transcriptWrite';
 
@@ -139,6 +140,10 @@ export async function renameWholeNow(
     if (!(e instanceof NotesError)) throw e;
     warnings.push(`참석자 목록의 화자 이름을 갱신하지 못했습니다: ${e.message}`);
   }
+  // Titles often show up only once the labels have names: re-decide an absent/automatic meeting kind (rules only).
+  const kind = await reRuleMeetingKind(deps, meetingPath, transcript ? renameSpeakers(transcript, map) : null);
+  for (const w of kind.written) if (!written.includes(w)) written.push(w);
+  if (kind.warning) warnings.push(kind.warning);
   return { written, warnings };
 }
 

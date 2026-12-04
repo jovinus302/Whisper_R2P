@@ -1,5 +1,6 @@
 import { debounce, TFile, type App, type Plugin, type TAbstractFile } from 'obsidian';
 import { digestMeetingNote, type NoteDigest } from '../../app/meetingReadModel';
+import { parseKinds, type ParsedKinds } from '../../kinds/model';
 import { vaultPaths } from '../../vault';
 import { buildMeetingRow, sortRows, type MeetingRow } from '../logic/meetingRows';
 
@@ -20,6 +21,9 @@ export class MeetingIndex {
   private warmedUp = false;
   private warmTimer: number | null = null;
   private readonly notify = debounce(() => this.fire(), 250, true);
+  private kindsCache: ParsedKinds = parseKinds(null);
+  private kindsLoaded = false;
+  private readonly reloadKinds = debounce(() => void this.loadKinds(), 300, true);
 
   constructor(
     private readonly app: App,
@@ -36,6 +40,14 @@ export class MeetingIndex {
         this.markDirty();
       }),
     );
+    const onKindsNote = (f: TAbstractFile, oldPath?: string): void => {
+      const p = this.kindsPath();
+      if (f.path === p || oldPath === p) this.reloadKinds();
+    };
+    plugin.registerEvent(this.app.vault.on('modify', (f) => onKindsNote(f)));
+    plugin.registerEvent(this.app.vault.on('create', (f) => onKindsNote(f)));
+    plugin.registerEvent(this.app.vault.on('delete', (f) => onKindsNote(f)));
+    plugin.registerEvent(this.app.vault.on('rename', (f, old) => onKindsNote(f, old)));
     plugin.registerEvent(
       mc.on('resolved', () => {
         this.resolved = true;
@@ -56,6 +68,36 @@ export class MeetingIndex {
         this.markDirty();
       }),
     );
+  }
+
+  /**
+   * The meeting-kind list (note `Meeting Kinds.md`, or the built-in defaults while it is missing). Cached; loaded on
+   * first use and reloaded (debounced) when the note changes, after which the subscribers are called.
+   */
+  kinds(): ParsedKinds {
+    if (!this.kindsLoaded) {
+      this.kindsLoaded = true;
+      void this.loadKinds();
+    }
+    return this.kindsCache;
+  }
+
+  private kindsPath(): string {
+    return vaultPaths(this.getRoot()).meetingKinds;
+  }
+
+  private async loadKinds(): Promise<void> {
+    const f = this.app.vault.getAbstractFileByPath(this.kindsPath());
+    let text: string | null = null;
+    if (f instanceof TFile) {
+      try {
+        text = await this.app.vault.read(f);
+      } catch {
+        text = null;
+      }
+    }
+    this.kindsCache = parseKinds(text);
+    this.fire();
   }
 
   ready(): boolean {
@@ -115,6 +157,7 @@ export class MeetingIndex {
   /** E.g. root folder changed. */
   invalidateAll(): void {
     this.digests.clear();
+    this.kindsLoaded = false;
     this.warmedUp = false;
     this.markDirty();
   }

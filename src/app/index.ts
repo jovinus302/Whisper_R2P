@@ -14,3 +14,5 @@ export * from './termFix';
 export * from './transcriptWrite';
 export * from './clovaSpeakers';
 export * from './people';
+export * from './meetingKind';
+export * from './kindBackfill';

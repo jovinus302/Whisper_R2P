@@ -2,6 +2,7 @@ import { isIsoDate, weekdayKo } from '../../vault';
 import { languageName } from '../language';
 import { renderContextForPrompt, renderTranscriptForPrompt } from '../promptContext';
 import type { JsonSchema } from '../schema';
+import type { MeetingKindDef } from '../../kinds/model';
 import type { SummarizeInput } from '../summarize';
 
 const SUMMARIZE_SYSTEM_TEMPLATE = `You write the canonical summary of ONE meeting for a personal Obsidian vault. The summary becomes the
@@ -116,6 +117,12 @@ RULES
     in your output. Each must appear character for character in the transcript lines you cite (or be a
     permitted glossary / attendee / people spelling listed in "corrections", or the meeting date). If it does
     not, put the transcript's version back, and mark it "(표기 불확실)" if it looks wrong.
+16. meeting_kind: whose review this meeting is, chosen from <meeting_kinds> (listed in priority order with the
+    titles that define each kind). A kind applies when a person with one of its titles takes part (speaks, or is
+    the one being reported to). If several apply, the first listed wins. Use the kind marked (기본) when nobody
+    with a listed title takes part. user_name in <meeting> is the vault owner; the owner's own title never decides
+    the kind. Return an empty string when unsure or when the list is (없음). meeting_kind_confidence: high only
+    when the speakers make it unmistakable; otherwise medium or low.
 Return only the JSON object required by the schema.`;
 
 export function buildSummarizeSystem(outputLanguage: string): string {
@@ -125,6 +132,13 @@ export function buildSummarizeSystem(outputLanguage: string): string {
 function list(items: string[]): string {
   const xs = items.map((s) => s.trim()).filter((s) => s !== '');
   return xs.length === 0 ? '(없음)' : xs.join('\n');
+}
+
+function kindsBlock(kinds: readonly MeetingKindDef[] | undefined): string {
+  if (!kinds || kinds.length === 0) return '(없음)';
+  return kinds
+    .map((k, i) => `${i + 1}. ${k.name}${k.keywords.length > 0 ? `: ${k.keywords.join(', ')}` : ''}${k.fallback ? ' (기본)' : ''}`)
+    .join('\n');
 }
 
 export function buildSummarizeUser(input: SummarizeInput): string {
@@ -144,6 +158,7 @@ export function buildSummarizeUser(input: SummarizeInput): string {
     `start: ${meta.startTime ?? '미상'}`,
     `duration_min: ${durationMin}`,
     `attendees: ${attendees.length === 0 ? '(없음)' : attendees.join(', ')}`,
+    `user_name: ${input.userName?.trim() ? input.userName.trim() : '(없음)'}`,
     '</meeting>',
     '<people>',
     list(context.people),
@@ -151,6 +166,9 @@ export function buildSummarizeUser(input: SummarizeInput): string {
     '<projects>',
     list(context.projects),
     '</projects>',
+    '<meeting_kinds>',
+    kindsBlock(input.kinds),
+    '</meeting_kinds>',
     '<glossary_terms>',
     list(input.glossary ?? []),
     '</glossary_terms>',
@@ -184,6 +202,8 @@ export const SUMMARY_SCHEMA: JsonSchema = {
     'new_people',
     'new_project',
     'meeting_title',
+    'meeting_kind',
+    'meeting_kind_confidence',
   ],
   properties: {
     topics: {
@@ -276,6 +296,11 @@ export const SUMMARY_SCHEMA: JsonSchema = {
     new_people: { type: 'array', items: { type: 'string' } },
     new_project: { type: ['string', 'null'] },
     meeting_title: { type: 'string', description: 'short topic title, <= 30 chars, no date' },
+    meeting_kind: {
+      type: 'string',
+      description: 'exact name from <meeting_kinds>, or empty string when unsure or the list is (없음)',
+    },
+    meeting_kind_confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
   },
 };
 
@@ -285,9 +310,12 @@ export const SUMMARY_SCHEMA: JsonSchema = {
  */
 export const SUMMARY_VALIDATION_SCHEMA: JsonSchema = {
   ...SUMMARY_SCHEMA,
-  required: (SUMMARY_SCHEMA.required ?? []).filter((k) => k !== 'meeting_title'),
+  required: (SUMMARY_SCHEMA.required ?? []).filter((k) => k !== 'meeting_title' && k !== 'meeting_kind' && k !== 'meeting_kind_confidence'),
   properties: {
     ...SUMMARY_SCHEMA.properties,
     meeting_title: { type: ['string', 'null'], description: 'short topic title, <= 30 chars, no date' },
+    // cosmetic extras: a missing or odd value must never cost a repair call (the mapper clamps them)
+    meeting_kind: { type: ['string', 'null'] },
+    meeting_kind_confidence: { type: ['string', 'null'] },
   },
 };

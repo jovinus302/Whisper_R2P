@@ -8,3 +8,5 @@ export * from './prompts/contextUpdate';
 export * from './summarize';
 export * from './classify';
 export * from './contextUpdate';
+export * from './prompts/meetingKind';
+export * from './meetingKind';

@@ -27,6 +27,9 @@ import {
   writeMeetingNotes,
 } from '../vault';
 import { renameSpeakers } from '../transcript';
+import { decideMeetingKind } from '../kinds/decide';
+import type { ParsedKinds } from '../kinds/model';
+import { kindEvidence, ruleKind } from '../kinds/rules';
 import { classifyProject } from '../llm/classify';
 import { proposeContextUpdate } from '../llm/contextUpdate';
 import type { ContextProposal } from '../llm/contextUpdate';
@@ -55,6 +58,10 @@ export interface ProcessMeetingInput {
   force?: boolean;
   /** Terms the summary may use to normalise heard words (settings glossary + project glossary). */
   glossary?: string[];
+  /** The meeting-kind list; absent = the kind feature is off. */
+  kinds?: ParsedKinds;
+  /** The vault owner's names (their titles never decide the kind). */
+  userNames?: string[];
 }
 
 /** Thrown when a run is cancelled before the meeting note was written. */
@@ -80,6 +87,8 @@ export interface ReusedSummary {
   warnings: string[];
   /** Title the summarizer proposed (cleaned); null/absent = none. */
   meetingTitle?: string | null;
+  /** The model's kind guess; absent in caches written by older versions. */
+  kindGuess?: { kind: string; confidence: 'high' | 'medium' | 'low' } | null;
 }
 
 export interface RunMeetingInput extends ProcessMeetingInput {
@@ -340,6 +349,16 @@ export async function runMeetingPipeline(deps: NotesDeps, input: RunMeetingInput
     }
   }
 
+  // Meeting kind: rules first (speaker/attendee titles); the model only when the rules cannot decide.
+  const kinds = input.kinds;
+  const userNames = input.userNames ?? [];
+  const kindRule = kinds
+    ? ruleKind(kinds.kinds, kindEvidence(transcript, input.meta.attendees), [...userNames, ...kinds.me])
+    : null;
+  const manualExisting = existing?.frontmatter.meetingKind != null && !existing.frontmatter.meetingKindAuto;
+  const needKindLlm = !!kinds && kinds.kinds.length > 0 && !manualExisting && !input.meta.kind?.trim() && kindRule?.kind === null;
+  let kindGuess: { kind: string; confidence: 'high' | 'medium' | 'low' } | null = null;
+
   let choice: ProjectChoice;
   let summary: MeetingSummary | null = null;
   let summaryModel = config.models.summarize;
@@ -358,6 +377,7 @@ export async function runMeetingPipeline(deps: NotesDeps, input: RunMeetingInput
     summary = input.reuse.summary;
     summaryModel = input.reuse.model;
     generatedTitle = cleanMeetingTitle(input.reuse.meetingTitle ?? null);
+    kindGuess = input.reuse.kindGuess ?? null;
     warnings.push(...input.reuse.warnings);
     reused = true;
   } else {
@@ -382,8 +402,11 @@ export async function runMeetingPipeline(deps: NotesDeps, input: RunMeetingInput
         model: config.models.summarize,
         outputLanguage: config.outputLanguage,
         ...(input.glossary && input.glossary.length > 0 ? { glossary: input.glossary } : {}),
+        kinds: needKindLlm && kinds ? kinds.kinds : [],
+        userName: userNames[0] ?? null,
       });
       summary = r.summary;
+      kindGuess = r.kindGuess;
       summaryModel = r.model;
       generatedTitle = r.meetingTitle;
       warnings.push(...r.warnings);
@@ -397,7 +420,7 @@ export async function runMeetingPipeline(deps: NotesDeps, input: RunMeetingInput
       choice = decided.choice;
       if (decided.note !== null && !choice.autoCreated) warnings.push(decided.note);
       // Persist before writing notes: a failed write must not cost another LLM call.
-      await input.onSummary?.({ choice, summary, model: r.model, warnings: r.warnings, meetingTitle: generatedTitle });
+      await input.onSummary?.({ choice, summary, model: r.model, warnings: r.warnings, meetingTitle: generatedTitle, kindGuess });
     } catch (e) {
       if (e instanceof LlmCallError || e instanceof LlmOutputError) summaryError = e;
       else throw e;
@@ -426,6 +449,20 @@ export async function runMeetingPipeline(deps: NotesDeps, input: RunMeetingInput
   }
   const useGenerated = input.meta.autoTitle === true && !existing && config.autoTitle !== false && generatedTitle !== null;
   const meta: MeetingMeta = useGenerated ? { ...input.meta, title: generatedTitle as string } : input.meta;
+  let kindDecision: ProcessMeetingResult['kind'] = null;
+  let kindWrite: { name: string; auto: boolean } | null = null;
+  if (kinds && kindRule) {
+    const kd = decideMeetingKind({
+      kinds: kinds.kinds,
+      existing: existing ? { kind: existing.frontmatter.meetingKind, auto: existing.frontmatter.meetingKindAuto } : null,
+      requested: input.meta.kind ?? null,
+      rule: kindRule,
+      llm: kindGuess,
+    });
+    kindDecision = kd.decision;
+    kindWrite = kd.write;
+    if (kinds.warnings.length > 0) warnings.push(`회의 유형 노트: ${kinds.warnings[0]}`);
+  }
   const meeting = await writeMeetingNotes(vault, root, {
     meta,
     transcript,
@@ -436,6 +473,7 @@ export async function runMeetingPipeline(deps: NotesDeps, input: RunMeetingInput
     project: choice.project,
     projectAuto: choice.method === 'llm' && choice.project !== UNSORTED_PROJECT,
     suggestedProject: choice.project === UNSORTED_PROJECT ? choice.suggestedProject : undefined,
+    meetingKind: kindWrite,
     reprocessPath: input.reprocessPath ?? null,
     force: !!input.force,
     people,
@@ -474,7 +512,7 @@ export async function runMeetingPipeline(deps: NotesDeps, input: RunMeetingInput
   pushUnique(written, idx.written);
   warnings.push(...idx.warnings);
 
-  return { project: choice, meeting, context: contextResult, written, warnings, summaryError, summaryReused: reused, title: meeting.title, titleAuto: useGenerated };
+  return { project: choice, meeting, context: contextResult, written, warnings, summaryError, summaryReused: reused, title: meeting.title, titleAuto: useGenerated, kind: kindDecision };
 }
 
 /** Same as `runMeetingPipeline` without resume/cancel hooks. */

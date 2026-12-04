@@ -1,12 +1,14 @@
 import { Menu, Notice } from 'obsidian';
 import { loadMeetingDetail, type MeetingDetail } from '../../app/meetingReadModel';
-import { NoteNotFoundError, UNSORTED_PROJECT } from '../../vault';
+import { NoteNotFoundError, UNSORTED_PROJECT, normalizeForCompare } from '../../vault';
 import type { WidthClass } from '../logic/layout';
 import { formatMeetingDate, formatMinutes } from '../logic/meetingRows';
 import { TAB_LABELS, tabStates, type MeetingTab, type Route } from '../logic/route';
 import { avatarLabels } from '../logic/avatar';
 import { UNKNOWN_SPEAKER, speakerColorMap, type UtteranceRow } from '../logic/transcriptRows';
-import { noticeError, renderError } from '../util';
+import { noticeError, offerUndo, renderError } from '../util';
+import { changeMeetingKind, ensureKindsNote } from '../../app/meetingKind';
+import { KIND_UNSET, kindByName } from '../../kinds/model';
 import { emptyState, iconButton, pill, textButton } from './dom';
 import { MeetingList } from './HomeScreen';
 import { openAssignProject } from './AssignProjectModal';
@@ -220,6 +222,64 @@ export class MeetingScreen implements Screen {
     });
   }
 
+  /** Menu at the button: the kinds in priority order (check on the current one), 미지정, and the list note. */
+  private openKindPicker(e: MouseEvent): void {
+    const fm = this.detail?.doc.frontmatter;
+    if (!fm || this.editing > 0) return;
+    const host = this.ctx.host;
+    const kinds = host.index.kinds().kinds;
+    const current = fm.meetingKind;
+    const isUnset = current === null || normalizeForCompare(current) === normalizeForCompare(KIND_UNSET);
+    const found = current !== null && !isUnset ? kindByName(kinds, current) : null;
+    const m = new Menu();
+    if (current !== null && !isUnset && !found) {
+      m.addItem((i) => i.setTitle(`${current} (목록에 없음)`).setChecked(true).setDisabled(true));
+    }
+    for (const k of kinds) {
+      m.addItem((i) =>
+        i
+          .setTitle(k.name)
+          .setChecked(found?.name === k.name)
+          .onClick(() => void this.setKind(k.name)),
+      );
+    }
+    m.addSeparator();
+    m.addItem((i) =>
+      i
+        .setTitle(KIND_UNSET)
+        .setChecked(isUnset && current !== null)
+        .onClick(() => void this.setKind(KIND_UNSET)),
+    );
+    m.addSeparator();
+    m.addItem((i) =>
+      i
+        .setTitle('유형 목록 편집…')
+        .setIcon('list-checks')
+        .onClick(() => {
+          ensureKindsNote(host.buildDeps())
+            .then((p) => host.actions.openNoteFile(p))
+            .catch((err) => noticeError('회의 유형 노트를 열지 못했습니다', err));
+        }),
+    );
+    m.showAtMouseEvent(e);
+  }
+
+  private async setKind(kind: string): Promise<void> {
+    const fm = this.detail?.doc.frontmatter;
+    if (!fm || !guardWriting(this.ctx.host, this.route.path)) return;
+    const cur = fm.meetingKind;
+    if (cur !== null && normalizeForCompare(cur) === normalizeForCompare(kind)) return; // the current value: nothing to do
+    try {
+      this.noteWrite();
+      const r = await changeMeetingKind(this.ctx.host.buildDeps(), this.route.path, kind);
+      offerUndo(this.ctx.host, r.undo, `유형을 ‘${kind}’(으)로 바꿨습니다.`);
+      this.noteWrite();
+      await this.load(true);
+    } catch (err) {
+      noticeError('유형을 바꾸지 못했습니다', err);
+    }
+  }
+
   private async finishMove(): Promise<void> {
     const fm = this.detail?.doc.frontmatter;
     if (!fm || !guardWriting(this.ctx.host, this.route.path)) return;
@@ -339,6 +399,10 @@ export class MeetingScreen implements Screen {
       // while a move is unfinished only '마저 옮기기' (the banner) may change anything
       if (!fm.movingFrom) textButton(chips, '바꾸기', () => this.openMove(), { icon: 'folder-input', cls: 'r2p-assign-btn' });
     }
+    const kind = fm.meetingKind;
+    if (kind === null || normalizeForCompare(kind) === normalizeForCompare(KIND_UNSET)) pill(chips, '유형 미지정', 'muted');
+    else pill(chips, fm.meetingKindAuto ? `${kind} (자동)` : kind, 'accent');
+    textButton(chips, '유형 바꾸기', (e) => this.openKindPicker(e), { icon: 'tag', cls: 'r2p-assign-btn r2p-kind-btn' });
     if (fm.titleAuto) pill(chips, '자동 제목', 'muted');
     if (fm.status === 'reviewed') pill(chips, '검토 완료');
     const colors = d.transcript ? speakerColorMap(d.transcript) : new Map<string, number>();

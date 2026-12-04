@@ -1,4 +1,8 @@
-import { UNSORTED_PROJECT, unwikilink, weekdayKo } from '../../vault';
+import { UNSORTED_PROJECT, normalizeForCompare, unwikilink, weekdayKo } from '../../vault';
+import { KIND_UNSET, kindByName, type MeetingKindDef } from '../../kinds/model';
+
+/** Filter value of the kind facet "미지정" (rows without a usable kind). */
+export const KIND_FILTER_UNSET = '\u0000unset';
 
 export interface MeetingRow {
   path: string;
@@ -16,6 +20,10 @@ export interface MeetingRow {
   reviewed: boolean;
   /** Project proposed for an Unsorted meeting (frontmatter `suggested_project`); null when absent. */
   suggestedProject: string | null;
+  /** Frontmatter `meeting_kind`; null = key absent or 미지정. */
+  kind: string | null;
+  /** `meeting_kind_auto: true`. */
+  kindAuto: boolean;
   mtime: number;
 }
 
@@ -48,6 +56,8 @@ export function buildMeetingRow(
   const sm = typeof fm.start === 'string' ? /^(\d{1,2}):(\d{2})$/.exec(fm.start.trim()) : null;
   const start = sm ? `${sm[1].padStart(2, '0')}:${sm[2]}` : null;
   const dur = fm.duration_min;
+  const kindRaw = typeof fm.meeting_kind === 'string' ? fm.meeting_kind.trim() : '';
+  const kind = kindRaw === '' || normalizeForCompare(kindRaw) === normalizeForCompare(KIND_UNSET) ? null : kindRaw;
   return {
     path: f.path,
     name: f.basename,
@@ -61,6 +71,8 @@ export function buildMeetingRow(
     hasTranscript: typeof fm.transcript === 'string' && fm.transcript.trim() !== '',
     reviewed: fm.status === 'reviewed',
     suggestedProject: typeof fm.suggested_project === 'string' && fm.suggested_project.trim() !== '' ? unwikilink(fm.suggested_project).trim() : null,
+    kind,
+    kindAuto: kind !== null && fm.meeting_kind_auto === true,
     mtime: f.mtime,
   };
 }
@@ -72,6 +84,8 @@ export function sortRows(rows: MeetingRow[]): MeetingRow[] {
 export interface RowFilter {
   query: string;
   project: string | null;
+  /** null = 전체, KIND_FILTER_UNSET = 미지정, else the kind name. */
+  kind?: string | null;
 }
 
 export function queryTokens(q: string): string[] {
@@ -92,8 +106,11 @@ export function filterRows(rows: MeetingRow[], f: RowFilter, summaryOf?: (path: 
     if (f.project !== null) {
       if (f.project === UNSORTED_PROJECT ? !isUnsorted(r) : r.project !== f.project) return false;
     }
+    if (f.kind !== undefined && f.kind !== null) {
+      if (f.kind === KIND_FILTER_UNSET ? r.kind !== null : r.kind === null || normalizeForCompare(r.kind) !== normalizeForCompare(f.kind)) return false;
+    }
     if (tokens.length === 0) return true;
-    const hay = [r.title, r.project ?? '', r.attendees.join(' '), r.date, r.name, summaryOf?.(r.path) ?? '']
+    const hay = [r.title, r.project ?? '', r.kind ?? '', r.attendees.join(' '), r.date, r.name, summaryOf?.(r.path) ?? '']
       .join(' ')
       .normalize('NFC')
       .toLowerCase();
@@ -119,6 +136,37 @@ export function projectFacets(rows: MeetingRow[]): ProjectFacet[] {
   const out: ProjectFacet[] = [{ key: null, label: '전체', count: rows.length }];
   for (const [name, count] of named) out.push({ key: name, label: name, count });
   if (unsorted > 0) out.push({ key: UNSORTED_PROJECT, label: '미분류', count: unsorted });
+  return out;
+}
+
+/**
+ * Kind facets: 전체, the list kinds in priority order (zero counts included, so the order is stable), values that are
+ * not in the list ("X (목록에 없음)"), and 미지정 (only when some meeting has none).
+ */
+export function kindFacets(rows: MeetingRow[], kinds: readonly MeetingKindDef[]): ProjectFacet[] {
+  const counts = new Map<string, { label: string; count: number }>();
+  let unset = 0;
+  for (const r of rows) {
+    if (r.kind === null) {
+      unset += 1;
+      continue;
+    }
+    const found = kindByName(kinds, r.kind);
+    const key = found ? found.name : r.kind;
+    const e = counts.get(normalizeForCompare(key)) ?? { label: key, count: 0 };
+    e.count += 1;
+    counts.set(normalizeForCompare(key), e);
+  }
+  const out: ProjectFacet[] = [{ key: null, label: '전체', count: rows.length }];
+  const listed = new Set<string>();
+  for (const k of kinds) {
+    listed.add(normalizeForCompare(k.name));
+    out.push({ key: k.name, label: k.name, count: counts.get(normalizeForCompare(k.name))?.count ?? 0 });
+  }
+  for (const [norm, e] of counts) {
+    if (!listed.has(norm)) out.push({ key: e.label, label: `${e.label} (목록에 없음)`, count: e.count });
+  }
+  if (unset > 0) out.push({ key: KIND_FILTER_UNSET, label: '미지정', count: unset });
   return out;
 }
 

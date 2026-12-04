@@ -145,6 +145,19 @@ export interface SummarizeResult {
   warnings: string[];
   repaired: boolean;
   usage: { promptTokens: number; completionTokens: number } | null;
+  /** The model's meeting-kind guess (list spelling), or null (none, unusable, or the kind list was not sent). */
+  kindGuess: { kind: string; confidence: 'high' | 'medium' | 'low' } | null;
+}
+
+/** How the kind of a meeting was decided (declared here to keep the layer direction kinds -> vault). */
+export interface KindDecision {
+  /** null = undecided. */
+  kind: string | null;
+  method: 'rule' | 'fallback-rule' | 'llm' | 'manual' | 'kept' | 'none';
+  confidence: 'high' | 'medium' | 'low' | null;
+  /** Korean one-liner. */
+  reason: string;
+  matchedBy: string | null;
 }
 
 // ---------------------------------------------------------------- analyses, canonical, history
@@ -210,6 +223,10 @@ export interface MeetingFrontmatter {
   movingFrom: string | null;
   /** Plain project name (wikilink brackets stripped) or null if absent. */
   project: string | null;
+  /** `meeting_kind`: absent = never classified; `미지정` = cleared by the user; else the kind name. */
+  meetingKind: string | null;
+  /** `meeting_kind_auto: true`: the kind was decided automatically. */
+  meetingKindAuto: boolean;
   /** Project the classifier proposed for an Unsorted meeting (`suggested_project`); absent on older notes. */
   suggestedProject?: string;
   /** Plain names (brackets stripped). */
@@ -552,6 +569,8 @@ export interface WriteMeetingInput {
   project: string;
   /** Suggested project for an Unsorted meeting; stored as `suggested_project` (ignored for a real project). */
   suggestedProject?: string;
+  /** Meeting kind to store (`meeting_kind` + `meeting_kind_auto`); null/undefined = do not touch. */
+  meetingKind?: { name: string; auto: boolean } | null;
   /** Existing meeting note path to reprocess, or null to create new notes. */
   reprocessPath: string | null;
   /** Allow replacing the canonical of a 'reviewed' note. */
@@ -612,6 +631,8 @@ export interface ProcessMeetingResult {
   warnings: string[];
   /** Set when summarization failed and a placeholder canonical was written. */
   summaryError: NotesError | null;
+  /** How the meeting kind was decided; null when the kind feature is off. */
+  kind: KindDecision | null;
 }
 
 export interface ScaffoldResult {

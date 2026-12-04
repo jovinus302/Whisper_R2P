@@ -183,6 +183,8 @@ export interface MeetingMeta {
   fingerprint?: string;
   /** True when `title` is a placeholder (file name / default), not typed by the user. */
   autoTitle?: boolean;
+  /** Meeting kind picked by the user (manual); absent/empty = decided automatically. */
+  kind?: string | null;
 }
 
 /** Endpoint base URL and key. */

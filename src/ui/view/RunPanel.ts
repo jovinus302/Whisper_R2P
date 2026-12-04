@@ -14,6 +14,7 @@ import {
   outageGaveUpText,
   outageText,
   outcomeHeadline,
+  kindOutcomeText,
   projectOutcomeText,
   statusText,
 } from '../logic/runView';
@@ -221,6 +222,8 @@ export class RunCard {
     const proj = lines.createDiv();
     proj.createSpan({ text: projectOutcomeText(f.project) });
     if (f.project.method === 'llm' && f.project.reason) proj.createSpan({ cls: 'r2p-run-sub', text: ` · 자동 분류: ${f.project.reason}` });
+    const kindLine = kindOutcomeText(f.kind);
+    if (kindLine !== null) lines.createDiv({ cls: 'r2p-run-kind', text: kindLine });
     if (o.segmentCount !== null) lines.createDiv({ text: `구간 ${o.segmentCount}개${o.resumed ? ' · 이어서 처리함' : ''} · 걸린 시간 ${formatDuration(s.elapsedSec)}` });
 
     if (f.summaryError) {

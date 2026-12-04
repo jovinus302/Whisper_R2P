@@ -1,4 +1,4 @@
-import type { ProjectChoice } from '../../vault';
+import type { KindDecision, ProjectChoice } from '../../vault';
 import { formatDuration } from './progress';
 import type { OutageView, RunOutcome, RunSnapshot } from './runTypes';
 
@@ -92,6 +92,25 @@ export const BACKGROUND_HINT_DESKTOP = '이 화면을 벗어나거나 창을 닫
 
 export function hiddenBanner(hiddenSec: number): string {
   return `앱이 백그라운드에 있던 ${formatDuration(hiddenSec)} 동안 처리가 멈췄을 수 있습니다. 진행이 없으면 중단한 뒤 이어서 처리해 주세요.`;
+}
+
+/** The meeting-kind line of the done card (null decision = the feature is off: no line). */
+export function kindOutcomeText(d: KindDecision | null): string | null {
+  if (d === null) return null;
+  switch (d.method) {
+    case 'rule':
+      return `유형: ${d.kind} (자동 · ${d.reason})`;
+    case 'fallback-rule':
+      return `유형: ${d.kind} (자동 · ${d.reason})`;
+    case 'llm':
+      return `유형: ${d.kind} (자동 · AI 판단)`;
+    case 'manual':
+      return `유형: ${d.kind} (직접 지정)`;
+    case 'kept':
+      return `유형: ${d.kind} (직접 지정한 값 유지)`;
+    case 'none':
+      return d.kind === null ? '유형: 미지정 (판단 보류)' : `유형: ${d.kind} (판단 보류 · 기존 값 유지)`;
+  }
 }
 
 /** The project line of the done card. */
