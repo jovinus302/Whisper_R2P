@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_KINDS } from '../../src/kinds/model';
+import { DEFAULT_KINDS, parseKinds } from '../../src/kinds/model';
 import { kindEvidence, kindEvidenceFromNames, nameHasKeyword, ruleKind } from '../../src/kinds/rules';
 import type { Transcript } from '../../src/types';
 
@@ -69,5 +69,34 @@ describe('kindEvidenceFromNames', () => {
     expect(e.speakers).toEqual(['김가람']);
     expect(e.attendees).toEqual(['이나래']);
     expect(e.unlabeled).toBe(2);
+  });
+});
+
+describe('title keywords', () => {
+  const lines = (...l: string[]) => parseKinds(`## 유형\n\n${l.join('\n')}\n`).kinds;
+  const first = lines('- Tech review ← 제목: tech review, 제목: 테크 리뷰', '- 팀장 리뷰 ← 팀장', '- 내부회의 (기본)');
+  const last = lines('- 팀장 리뷰 ← 팀장', '- Tech review ← 제목: tech review, 제목: 테크 리뷰', '- 내부회의 (기본)');
+  const ev = kindEvidence(tr(['김가람 팀장']), []);
+
+  it('matches ignoring case and whitespace, high confidence, with a reason', () => {
+    for (const t of ['Tech Review', 'techreview', '주간 TECH  REVIEW 회의', '테크리뷰', '테크 리뷰']) {
+      const d = ruleKind(first, ev, [], t);
+      expect(d.kind, t).toBe('Tech review');
+      expect(d.method).toBe('rule');
+      expect(d.confidence).toBe('high');
+    }
+    expect(ruleKind(first, ev, [], '테크 리뷰').reason).toContain('제목에');
+  });
+  it('a title kind listed first beats a 팀장 speaker; listed after it does not', () => {
+    expect(ruleKind(first, ev, [], 'Tech review').kind).toBe('Tech review');
+    expect(ruleKind(last, ev, [], 'Tech review').kind).toBe('팀장 리뷰');
+  });
+  it('no title or another title: person rules as before', () => {
+    expect(ruleKind(first, ev, [], '주간 회의').kind).toBe('팀장 리뷰');
+    expect(ruleKind(first, ev, [], null).kind).toBe('팀장 리뷰');
+  });
+  it('a plain keyword is never matched against the title', () => {
+    const k = lines('- 팀장 리뷰 ← 팀장', '- 내부회의 (기본)');
+    expect(ruleKind(k, kindEvidence(tr(['이나래']), []), [], '팀장 보고').kind).toBe('내부회의');
   });
 });

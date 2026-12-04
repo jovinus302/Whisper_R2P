@@ -3,7 +3,7 @@ import { KINDS_TEMPLATE } from '../kinds/model';
 import { readKinds, readUserNames, updateKinds } from '../kinds/store';
 import { kindEvidence, ruleKind } from '../kinds/rules';
 import type { Transcript } from '../types';
-import { normalizeRoot, readMeetingDoc, setMeetingKind, vaultPaths, type KindDecision } from '../vault';
+import { normalizeRoot, readMeetingDoc, readTranscriptForMeeting, setMeetingKind, vaultPaths, type KindDecision } from '../vault';
 import { serialMeetingOp } from './assignProject';
 import { errorMessage, notesConfig, type AppDeps } from './deps';
 import { recordingVault, type UndoRecord } from './undo';
@@ -36,7 +36,7 @@ export async function reRuleMeetingKind(
     if (kinds.kinds.length === 0) return { written: [], decision: null, warning: null };
     const names = await readUserNames(deps.vault, root, kinds);
     const empty: Transcript = { utterances: [], durationSec: 0, model: '', source: 'import', gaps: [] };
-    const rule = ruleKind(kinds.kinds, kindEvidence(transcript ?? empty, fm.attendees), [...names, ...kinds.me]);
+    const rule = ruleKind(kinds.kinds, kindEvidence(transcript ?? empty, fm.attendees), [...names, ...kinds.me], fm.title);
     if (rule.kind === null) return { written: [], decision: rule, warning: null };
     const r = await setMeetingKind(deps.vault, meetingPath, rule.kind, { auto: true });
     return { written: r.written, decision: rule, warning: null };
@@ -50,4 +50,35 @@ export async function ensureKindsNote(deps: AppDeps): Promise<string> {
   const root = normalizeRoot(notesConfig(deps.settings).rootFolder);
   await updateKinds(deps.vault, root, (text) => (text === null ? { text: KINDS_TEMPLATE, changed: true } : { text, changed: false }));
   return vaultPaths(root).meetingKinds;
+}
+
+/**
+ * Rules only, no model: after the user changed the title of a meeting whose kind is absent or automatic, a title
+ * keyword may now decide the kind. Only a title-keyword match is applied (a speaker/attendee rule or fallback is not
+ * replace the earlier decision). Never throws.
+ */
+export async function reRuleKindAfterTitle(
+  deps: Pick<AppDeps, 'vault' | 'settings'>,
+  meetingPath: string,
+): Promise<{ written: string[]; decision: KindDecision | null }> {
+  try {
+    const root = normalizeRoot(notesConfig(deps.settings).rootFolder);
+    const doc = await readMeetingDoc(deps.vault, meetingPath);
+    const fm = doc.frontmatter;
+    if (fm.meetingKind !== null && !fm.meetingKindAuto) return { written: [], decision: null };
+    const kinds = await readKinds(deps.vault, root);
+    const titled = kinds.kinds.filter((k) => (k.titleKeywords ?? []).length > 0);
+    if (titled.length === 0) return { written: [], decision: null };
+    // evaluated in list order among ALL kinds, so a person-title kind listed earlier still wins
+    const names = await readUserNames(deps.vault, root, kinds);
+    const empty: Transcript = { utterances: [], durationSec: 0, model: '', source: 'import', gaps: [] };
+    const t = await readTranscriptForMeeting(deps.vault, root, doc).catch(() => null);
+    const rule = ruleKind(kinds.kinds, kindEvidence(t ?? empty, fm.attendees), [...names, ...kinds.me], fm.title);
+    if (rule.kind === null || !rule.reason.startsWith('제목에')) return { written: [], decision: rule };
+    if (fm.meetingKind === rule.kind) return { written: [], decision: rule };
+    const r = await setMeetingKind(deps.vault, meetingPath, rule.kind, { auto: true });
+    return { written: r.written, decision: rule };
+  } catch {
+    return { written: [], decision: null };
+  }
 }

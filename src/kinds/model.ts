@@ -10,6 +10,8 @@ export const MAX_KINDS = 12;
 export interface MeetingKindDef {
   name: string;
   keywords: string[];
+  /** Keywords written `제목: …` in the note: matched against the meeting title, never against people. */
+  titleKeywords?: string[];
   fallback: boolean;
   note: string | null;
   /** 0-based line number in the note; -1 for the built-in defaults. */
@@ -55,6 +57,7 @@ ${DEFAULT_LIST_LINES.join('\n')}
 const LIST_RE = /^\s{0,3}[-*+]\s+(?:\[[ xX]\]\s+)?(.+?)\s*$/;
 const CONFLICT_RE = /^(?:<{7}|={7}|>{7})/;
 const HEADING_RE = /^#{1,6}\s+(.*?)\s*#*\s*$/;
+const TITLE_PREFIX_RE = /^제목\s*[:：]\s*/u;
 const FALLBACK_SRC = '[(（]\\s*기본\\s*[)）]';
 
 function splitLines(text: string): string[] {
@@ -148,17 +151,20 @@ export function parseKinds(text: string | null): ParsedKinds {
     body = body.replace(new RegExp(FALLBACK_SRC, 'g'), ' ');
     let head = body;
     const keywords: string[] = [];
+    const titleKeywords: string[] = [];
     const am = /(←|<-)/.exec(body);
     if (am) {
       head = body.slice(0, am.index);
       const seen = new Set<string>();
       for (const part of body.slice(am.index + am[1].length).split(/[,，、;]/)) {
-        const v = cleanKeyword(part);
+        const trimmed = part.trim();
+        const isTitle = TITLE_PREFIX_RE.test(trimmed);
+        const v = cleanKeyword(isTitle ? trimmed.replace(TITLE_PREFIX_RE, '') : trimmed);
         if (v === '') continue;
-        const k = normalizeForCompare(v);
+        const k = (isTitle ? '제목:' : '') + normalizeForCompare(v);
         if (seen.has(k)) continue;
         seen.add(k);
-        keywords.push(v);
+        (isTitle ? titleKeywords : keywords).push(v);
       }
     }
     const name = sanitizeFileName(cleanKeyword(head), 30, '');
@@ -182,16 +188,17 @@ export function parseKinds(text: string | null): ParsedKinds {
     }
     if (fb) fallbackSeen = true;
     names.add(key);
-    kinds.push({ name, keywords, fallback: fb, note, line: i });
+    kinds.push({ name, keywords, ...(titleKeywords.length > 0 ? { titleKeywords } : {}), fallback: fb, note, line: i });
   }
   return { kinds, me, warnings, fromNote: true };
 }
 
-export function renderKindLine(k: Pick<MeetingKindDef, 'name' | 'keywords' | 'fallback' | 'note'>): string {
+export function renderKindLine(k: Pick<MeetingKindDef, 'name' | 'keywords' | 'fallback' | 'note'> & { titleKeywords?: string[] }): string {
+  const kws = [...(k.titleKeywords ?? []).map((t) => `제목: ${t}`), ...k.keywords];
   return (
     '- ' +
     k.name +
-    (k.keywords.length > 0 ? ` ← ${k.keywords.join(', ')}` : '') +
+    (kws.length > 0 ? ` ← ${kws.join(', ')}` : '') +
     (k.fallback ? ' (기본)' : '') +
     (k.note ? ` — ${k.note}` : '')
   );
@@ -252,4 +259,13 @@ export function kindByName(kinds: readonly MeetingKindDef[], name: string): Meet
   const key = normalizeForCompare(name);
   if (key === '') return null;
   return kinds.find((k) => normalizeForCompare(k.name) === key) ?? null;
+}
+
+/** One line of the kinds list as shown to the model: person titles, and title/content keywords. */
+export function kindPromptLine(k: MeetingKindDef, index: number): string {
+  const parts: string[] = [];
+  if (k.keywords.length > 0) parts.push(k.keywords.join(', '));
+  const tk = k.titleKeywords ?? [];
+  if (tk.length > 0) parts.push(`제목/내용에 ${tk.map((t) => `‘${t}’`).join(', ')} 가 나오면`);
+  return `${index + 1}. ${k.name}${parts.length > 0 ? `: ${parts.join('; ')}` : ''}${k.fallback ? ' (기본)' : ''}`;
 }

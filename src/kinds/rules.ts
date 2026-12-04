@@ -99,7 +99,17 @@ export function isMe(name: string, me: string[]): boolean {
   return false;
 }
 
-export function ruleKind(kinds: readonly MeetingKindDef[], ev: KindEvidence, me: string[]): KindDecision {
+function squash(s: string): string {
+  return s.normalize('NFC').toLowerCase().replace(/\s+/gu, '');
+}
+
+/** Does the meeting title contain the keyword? NFC, case-insensitive, whitespace ignored. */
+export function titleHasKeyword(title: string, keyword: string): boolean {
+  const k = squash(keyword);
+  return k !== '' && squash(title).includes(k);
+}
+
+export function ruleKind(kinds: readonly MeetingKindDef[], ev: KindEvidence, me: string[], title?: string | null): KindDecision {
   const none = (reason: string): KindDecision => ({ kind: null, method: 'none', confidence: null, reason, matchedBy: null });
   if (kinds.length === 0) return none('유형 목록이 비어 있음');
   const all = [...ev.speakers, ...ev.attendees];
@@ -114,6 +124,11 @@ export function ruleKind(kinds: readonly MeetingKindDef[], ev: KindEvidence, me:
   const others = people.filter((p) => !isMe(p, me));
   const speakerKeys = new Set(ev.speakers.map((s) => normalizeForCompare(s)));
   for (const kind of kinds) {
+    for (const tk of kind.titleKeywords ?? []) {
+      if (title && titleHasKeyword(title, tk)) {
+        return { kind: kind.name, method: 'rule', confidence: 'high', reason: `제목에 ‘${tk}’`, matchedBy: tk };
+      }
+    }
     for (const kw of kind.keywords) {
       for (const p of others) {
         if (!nameHasKeyword(p, kw)) continue;

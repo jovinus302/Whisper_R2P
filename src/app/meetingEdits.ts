@@ -13,6 +13,7 @@ import {
 } from '../vault';
 import { serialMeetingOp } from './assignProject';
 import { errorMessage, notesConfig, type AppDeps } from './deps';
+import { reRuleKindAfterTitle } from './meetingKind';
 
 /**
  * Writes made by the R2P app view that have no ready-made app function yet (ticking one action item). Imported by
@@ -149,5 +150,10 @@ export function renameMeetingTitle(
   meetingPath: string,
   title: string,
 ): Promise<{ written: string[]; title: string; warnings: string[] }> {
-  return serialMeetingOp(() => setMeetingTitle(deps.vault, meetingPath, title));
+  return serialMeetingOp(async () => {
+    const r = await setMeetingTitle(deps.vault, meetingPath, title);
+    // an automatic kind may now match a title keyword (rules only; a manual kind is never touched)
+    const k = await reRuleKindAfterTitle(deps, meetingPath);
+    return k.written.length > 0 ? { ...r, written: [...new Set([...r.written, ...k.written])] } : r;
+  });
 }

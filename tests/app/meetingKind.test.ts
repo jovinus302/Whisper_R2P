@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { assignSpeakers, processPastedTranscript } from '../../src/app';
 import { applyKindBackfill, previewKindBackfill } from '../../src/app/kindBackfill';
+import { renameMeetingTitle } from '../../src/app/meetingEdits';
+import { rawSummaryJson } from '../llm/fixtures';
 import { changeMeetingKind, ensureKindsNote, reRuleMeetingKind } from '../../src/app/meetingKind';
 import { undoRecorded } from '../../src/app/undo';
 import { parseMeetingNote, setMeetingKind, writeMeetingNotes } from '../../src/vault';
@@ -137,5 +139,83 @@ describe('ensureKindsNote', () => {
     vault.files.set(p, '## 유형\n\n- 가\n');
     await ensureKindsNote(deps);
     expect(vault.get(p)).toBe('## 유형\n\n- 가\n');
+  });
+});
+
+describe('title keyword kinds', () => {
+  const KINDS_PATH = `${ROOT}/00 Context/Meeting Kinds.md`;
+  const note = (...l: string[]) => `## 유형\n\n${l.join('\n')}\n`;
+  const TITLE_FIRST = note('- 설계 점검 ← 제목: 설계 점검', '- 팀장 리뷰 ← 팀장', '- 내부회의 (기본)');
+  const TITLE_LAST = note('- 팀장 리뷰 ← 팀장', '- 설계 점검 ← 제목: 설계 점검', '- 내부회의 (기본)');
+  const paste = (deps: ReturnType<typeof makeDeps>['deps'], title: string) =>
+    processPastedTranscript(deps, {
+      text: '화자 1 00:05\n알파 일정부터 확인하겠습니다 오늘은.\n\n화자 2 01:10\n베타 출시는 1월로 가야 합니다 정말로.',
+      title,
+      project: '알파',
+      attendees: ['김가람 팀장'],
+      startedAt: new Date(2026, 10, 30, 14, 0, 0),
+    });
+
+  it('a typed title with the keyword wins over a 팀장 attendee when listed first', async () => {
+    const made = makeDeps(routingLlm().llm);
+    made.vault.files.set(KINDS_PATH, TITLE_FIRST);
+    const r = await paste(made.deps, '알파 설계 점검');
+    expect(kindOf(made.vault, r.notePath)).toMatchObject({ meetingKind: '설계 점검', meetingKindAuto: true });
+  });
+
+  it('another title or a later position gives 팀장 리뷰', async () => {
+    const a = makeDeps(routingLlm().llm);
+    a.vault.files.set(KINDS_PATH, TITLE_FIRST);
+    expect(kindOf(a.vault, (await paste(a.deps, '알파 주간')).notePath).meetingKind).toBe('팀장 리뷰');
+    const b = makeDeps(routingLlm().llm);
+    b.vault.files.set(KINDS_PATH, TITLE_LAST);
+    expect(kindOf(b.vault, (await paste(b.deps, '알파 설계 점검')).notePath).meetingKind).toBe('팀장 리뷰');
+  });
+
+  it('the FINAL (generated) title decides: the keyword comes from the summary call', async () => {
+    const made = makeDeps(routingLlm({ summary: () => ({ ...(rawSummaryJson() as object), meeting_title: '알파 설계 점검' }) }).llm);
+    made.vault.files.set(KINDS_PATH, TITLE_FIRST);
+    const r = await paste(made.deps, '');
+    expect(kindOf(made.vault, r.notePath)).toMatchObject({ title: '알파 설계 점검', meetingKind: '설계 점검', meetingKindAuto: true });
+  });
+
+  it('a manual kind is never replaced by the title, at creation or on a title change', async () => {
+    const made = makeDeps(routingLlm().llm);
+    made.vault.files.set(KINDS_PATH, TITLE_FIRST);
+    const r = await paste(made.deps, '알파 주간');
+    await changeMeetingKind(made.deps, r.notePath, '내부회의');
+    await renameMeetingTitle(made.deps, r.notePath, '알파 설계 점검');
+    expect(kindOf(made.vault, r.notePath)).toMatchObject({ meetingKind: '내부회의', meetingKindAuto: false });
+  });
+
+  it('changing the title of an automatic-kind meeting re-evaluates the kind', async () => {
+    const made = makeDeps(routingLlm().llm);
+    made.vault.files.set(KINDS_PATH, TITLE_FIRST);
+    const r = await paste(made.deps, '알파 주간');
+    expect(kindOf(made.vault, r.notePath)).toMatchObject({ meetingKind: '팀장 리뷰', meetingKindAuto: true });
+    const t = await renameMeetingTitle(made.deps, r.notePath, '알파 설계 점검');
+    expect(t.written).toContain(r.notePath);
+    expect(kindOf(made.vault, r.notePath)).toMatchObject({ meetingKind: '설계 점검', meetingKindAuto: true });
+  });
+
+  it('backfill preview offers an automatic kind that a title keyword now changes, not a manual one', async () => {
+    const vault = new FakeVault();
+    const auto = await writeMeetingNotes(vault, ROOT, makeInput({ meetingKind: { name: '팀장 리뷰', auto: true }, meta: { ...makeInput().meta, title: '알파 설계 점검' } }));
+    await writeMeetingNotes(
+      vault,
+      ROOT,
+      makeInput({
+        meta: { ...makeInput().meta, title: '베타 설계 점검', startTime: '16:00', fingerprint: 'fp-2', sourceFile: 'Voice 002.m4a' },
+        meetingKind: { name: '팀장 리뷰', auto: false },
+      }),
+    );
+    vault.files.set(KINDS_PATH, TITLE_FIRST);
+    const { deps } = makeDeps(routingLlm().llm, {}, vault);
+    const items = await previewKindBackfill(deps, { cancelled: false });
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ path: auto.meetingPath, proposal: '설계 점검', currentKind: '팀장 리뷰', method: 'rule', confidence: 'high' });
+    const r = await applyKindBackfill(deps, items);
+    expect(r.written).toContain(auto.meetingPath);
+    expect(kindOf(vault, auto.meetingPath)).toMatchObject({ meetingKind: '설계 점검', meetingKindAuto: true });
   });
 });

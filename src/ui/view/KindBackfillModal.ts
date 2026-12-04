@@ -16,7 +16,7 @@ export function kindItemChecked(x: KindBackfillItem): boolean {
 export function kindMethodLabel(x: KindBackfillItem): string {
   if (x.proposal === null) return `판단 못 함 · ${x.reason}`;
   if (x.method === 'llm') return `AI 판단${x.confidence ? ` (${x.confidence === 'high' ? '확신 높음' : x.confidence === 'medium' ? '확신 보통' : '확신 낮음'})` : ''} · ${x.reason}`;
-  return `규칙 · ${x.reason}`;
+  return `${x.currentKind ? `현재 ${x.currentKind}(자동) → ` : ''}규칙 · ${x.reason}`;
 }
 
 class KindBackfillModal extends Modal {

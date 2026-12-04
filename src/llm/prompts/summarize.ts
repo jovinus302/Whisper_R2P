@@ -2,7 +2,7 @@ import { isIsoDate, weekdayKo } from '../../vault';
 import { languageName } from '../language';
 import { renderContextForPrompt, renderTranscriptForPrompt } from '../promptContext';
 import type { JsonSchema } from '../schema';
-import type { MeetingKindDef } from '../../kinds/model';
+import { kindPromptLine, type MeetingKindDef } from '../../kinds/model';
 import type { SummarizeInput } from '../summarize';
 
 const SUMMARIZE_SYSTEM_TEMPLATE = `You write the canonical summary of ONE meeting for a personal Obsidian vault. The summary becomes the
@@ -119,8 +119,8 @@ RULES
     not, put the transcript's version back, and mark it "(표기 불확실)" if it looks wrong.
 16. meeting_kind: whose review this meeting is, chosen from <meeting_kinds> (listed in priority order with the
     titles that define each kind). A kind applies when a person with one of its titles takes part (speaks, or is
-    the one being reported to). If several apply, the first listed wins. Use the kind marked (기본) when nobody
-    with a listed title takes part. user_name in <meeting> is the vault owner; the owner's own title never decides
+    the one being reported to), or when the title or content shows a keyword listed as "제목/내용에 … 가 나오면".
+    If several apply, the first listed wins. Use the kind marked (기본) when nobody with a listed title takes part. user_name in <meeting> is the vault owner; the owner's own title never decides
     the kind. Return an empty string when unsure or when the list is (없음). meeting_kind_confidence: high only
     when the speakers make it unmistakable; otherwise medium or low.
 Return only the JSON object required by the schema.`;
@@ -137,7 +137,7 @@ function list(items: string[]): string {
 function kindsBlock(kinds: readonly MeetingKindDef[] | undefined): string {
   if (!kinds || kinds.length === 0) return '(없음)';
   return kinds
-    .map((k, i) => `${i + 1}. ${k.name}${k.keywords.length > 0 ? `: ${k.keywords.join(', ')}` : ''}${k.fallback ? ' (기본)' : ''}`)
+    .map(kindPromptLine)
     .join('\n');
 }
 

@@ -352,11 +352,12 @@ export async function runMeetingPipeline(deps: NotesDeps, input: RunMeetingInput
   // Meeting kind: rules first (speaker/attendee titles); the model only when the rules cannot decide.
   const kinds = input.kinds;
   const userNames = input.userNames ?? [];
-  const kindRule = kinds
-    ? ruleKind(kinds.kinds, kindEvidence(transcript, input.meta.attendees), [...userNames, ...kinds.me])
-    : null;
+  const kindEv = kindEvidence(transcript, input.meta.attendees);
+  const kindMe = [...userNames, ...(kinds ? kinds.me : [])];
+  // Before the summary only a user-typed title counts; the final title is known after it (re-ruled below).
+  const earlyKindRule = kinds ? ruleKind(kinds.kinds, kindEv, kindMe, input.meta.autoTitle ? null : input.meta.title) : null;
   const manualExisting = existing?.frontmatter.meetingKind != null && !existing.frontmatter.meetingKindAuto;
-  const needKindLlm = !!kinds && kinds.kinds.length > 0 && !manualExisting && !input.meta.kind?.trim() && kindRule?.kind === null;
+  const needKindLlm = !!kinds && kinds.kinds.length > 0 && !manualExisting && !input.meta.kind?.trim() && earlyKindRule?.kind === null;
   let kindGuess: { kind: string; confidence: 'high' | 'medium' | 'low' } | null = null;
 
   let choice: ProjectChoice;
@@ -449,6 +450,8 @@ export async function runMeetingPipeline(deps: NotesDeps, input: RunMeetingInput
   }
   const useGenerated = input.meta.autoTitle === true && !existing && config.autoTitle !== false && generatedTitle !== null;
   const meta: MeetingMeta = useGenerated ? { ...input.meta, title: generatedTitle as string } : input.meta;
+  // The rules run again with the FINAL title (a generated title may carry a title keyword of a higher-priority kind).
+  const kindRule = kinds ? ruleKind(kinds.kinds, kindEv, kindMe, meta.title) : null;
   let kindDecision: ProcessMeetingResult['kind'] = null;
   let kindWrite: { name: string; auto: boolean } | null = null;
   if (kinds && kindRule) {

@@ -25,6 +25,8 @@ export interface KindBackfillItem {
   title: string;
   date: string;
   proposal: string | null;
+  /** An automatic kind the note already has (the proposal changes it); null = the note has none. */
+  currentKind?: string | null;
   method: 'rule' | 'fallback-rule' | 'llm' | 'none';
   confidence: 'high' | 'medium' | 'low' | null;
   reason: string;
@@ -60,7 +62,10 @@ function summaryLinesOf(doc: MeetingDoc): string[] {
   return s ? s.summary.map((l) => l.trim()).filter((l) => l !== '').slice(0, 10) : [];
 }
 
-/** Meetings without a `meeting_kind`, newest first, each with the rule result (rules only, no model). */
+/**
+ * Meetings without a `meeting_kind`, newest first, each with the rule result (rules only, no model). Meetings with an
+ * AUTOMATIC kind are listed too when a title keyword now decides a different kind; a manual kind is never listed.
+ */
 export async function previewKindBackfill(
   deps: AppDeps,
   signal: KindBackfillSignal,
@@ -83,7 +88,8 @@ export async function previewKindBackfill(
     try {
       const doc = await readMeetingDoc(deps.vault, ref.path);
       const fm = doc.frontmatter;
-      if (fm.meetingKind !== null) continue;
+      const hasAuto = fm.meetingKind !== null && fm.meetingKindAuto;
+      if (fm.meetingKind !== null && !hasAuto) continue;
       let speakers = canonicalNames(doc);
       const attendees = fm.attendees.map((a) => a.trim()).filter((a) => a !== '');
       if (attendees.length === 0) {
@@ -94,12 +100,14 @@ export async function previewKindBackfill(
           if (t.utterances.some((u) => (u.speaker ?? '').trim() === '')) speakers.push('화자 0');
         }
       }
-      const rule = ruleKind(kinds.kinds, kindEvidenceFromNames(speakers, attendees), me);
+      const rule = ruleKind(kinds.kinds, kindEvidenceFromNames(speakers, attendees), me, fm.title);
+      if (hasAuto && !(rule.kind !== null && rule.reason.startsWith('제목에') && rule.kind !== fm.meetingKind)) continue;
       out.push({
         path: ref.path,
         title: fm.title,
         date: ref.date as string,
         proposal: rule.kind,
+        ...(hasAuto ? { currentKind: fm.meetingKind } : {}),
         method: rule.kind === null ? 'none' : rule.method === 'fallback-rule' ? 'fallback-rule' : 'rule',
         confidence: rule.confidence,
         reason: rule.reason,
@@ -200,7 +208,9 @@ export function applyKindBackfill(
           continue;
         }
         const doc = await readMeetingDoc(rec.vault, x.path);
-        if (doc.frontmatter.meetingKind !== null) {
+        const cur = doc.frontmatter.meetingKind;
+        // a kind that appeared meanwhile is kept; an automatic kind is replaced only if it is still the one previewed
+        if (cur !== null && !(x.currentKind != null && doc.frontmatter.meetingKindAuto && cur === x.currentKind)) {
           skipped += 1;
           continue;
         }
