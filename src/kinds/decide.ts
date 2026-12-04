@@ -1,7 +1,7 @@
 /** Combines the rule result, the model's guess and the existing note into one write decision for the meeting kind. */
 import type { KindDecision } from '../vault/model';
 import { normalizeForCompare } from '../vault/markdown';
-import { KIND_UNSET, kindByName, type MeetingKindDef } from './model';
+import { KIND_UNSET, kindByModelName, kindByName, type MeetingKindDef } from './model';
 
 export const KIND_AUTO_MIN_CONFIDENCE = 'medium' as const;
 
@@ -43,7 +43,7 @@ export function decideMeetingKind(args: {
   }
   let dropped = '';
   if (llm) {
-    const found = kindByName(kinds, llm.kind);
+    const found = kindByModelName(kinds, llm.kind);
     if (found && meetsKindConfidence(llm.confidence)) {
       return {
         write: { name: found.name, auto: true },

@@ -233,6 +233,21 @@ export function renderKindsNote(p: { kinds: MeetingKindDef[]; me: string[] }, pr
   return patchFrontmatter(out.join(eol), [['me', p.me]]);
 }
 
+/**
+ * Looks a kind up by a name the MODEL wrote: it may copy the list line ("1. 내부회의 (기본)") instead of the bare name,
+ * so the list number and the (기본) marker are dropped before comparing. People-facing lookups stay strict.
+ */
+export function kindByModelName(kinds: readonly MeetingKindDef[], name: string): MeetingKindDef | null {
+  const exact = kindByName(kinds, name);
+  if (exact) return exact;
+  const bare = name
+    .trim()
+    .replace(/^\d+\s*[.)]\s*/u, '')
+    .replace(/\s*[(（]\s*기본\s*[)）]\s*$/u, '')
+    .replace(/\s*[:：].*$/u, '');
+  return bare === name.trim() ? null : kindByName(kinds, bare);
+}
+
 export function kindByName(kinds: readonly MeetingKindDef[], name: string): MeetingKindDef | null {
   const key = normalizeForCompare(name);
   if (key === '') return null;

@@ -1,6 +1,6 @@
 import type { ActionItem, Clarification, CorrectionApplied, Decision, DiscussionTopic, MeetingSummary, SelectedContext, SummarizeResult } from '../vault';
 import type { LlmClient, MeetingMeta, Transcript } from '../types';
-import { kindByName, type MeetingKindDef } from '../kinds/model';
+import { kindByModelName, type MeetingKindDef } from '../kinds/model';
 import { LlmCallError, SPEAKER_LABEL_RE, cleanPersonName, guardDueAgainstTask, isIsoDate, normalizeForCompare, normalizeSummary, parseHms } from '../vault';
 import { buildSummarizeSystem, buildSummarizeUser, SUMMARY_SCHEMA, SUMMARY_VALIDATION_SCHEMA } from './prompts/summarize';
 import { callStructured } from './structured';
@@ -93,7 +93,7 @@ export function mapKindGuess(
   if (name === '') return null;
   const c = raw.meeting_kind_confidence;
   const confidence = c === 'high' || c === 'medium' || c === 'low' ? c : 'low';
-  const found = kindByName(kinds, name);
+  const found = kindByModelName(kinds, name);
   if (!found) {
     warnings.push(`유형 제안 무시: 목록에 없는 이름 "${name}"`);
     return null;

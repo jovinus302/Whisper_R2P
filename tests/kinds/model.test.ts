@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_KINDS, KINDS_TEMPLATE, parseKinds, renderKindLine } from '../../src/kinds/model';
+import { DEFAULT_KINDS, KINDS_TEMPLATE, kindByModelName, kindByName, parseKinds, renderKindLine } from '../../src/kinds/model';
 
 describe('parseKinds', () => {
   it('missing note gives the defaults', () => {
@@ -41,5 +41,15 @@ describe('parseKinds', () => {
     const line = renderKindLine({ name: '팀장 리뷰', keywords: ['팀장', '김가람'], fallback: false, note: null });
     const p = parseKinds(`## 유형\n\n${line}\n`);
     expect(p.kinds[0].keywords).toEqual(['팀장', '김가람']);
+  });
+});
+
+describe('kindByModelName', () => {
+  it('accepts a copied list line, a numbered line and a listed keyword tail, but only for the model path', () => {
+    expect(kindByModelName(DEFAULT_KINDS, '내부회의 (기본)')?.name).toBe('내부회의');
+    expect(kindByModelName(DEFAULT_KINDS, '1. 팀장 리뷰: 팀장')?.name).toBe('팀장 리뷰');
+    expect(kindByModelName(DEFAULT_KINDS, '팀장 리뷰')?.name).toBe('팀장 리뷰');
+    expect(kindByModelName(DEFAULT_KINDS, '없는 유형 (기본)')).toBeNull();
+    expect(kindByName(DEFAULT_KINDS, '내부회의 (기본)')).toBeNull();
   });
 });

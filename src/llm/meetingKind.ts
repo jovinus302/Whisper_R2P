@@ -1,5 +1,5 @@
 import type { LlmClient } from '../types';
-import { kindByName, type MeetingKindDef } from '../kinds/model';
+import { kindByModelName, type MeetingKindDef } from '../kinds/model';
 import { MEETING_KIND_SCHEMA, MEETING_KIND_SYSTEM, buildMeetingKindUser } from './prompts/meetingKind';
 import { callStructured } from './structured';
 
@@ -46,7 +46,7 @@ export async function classifyMeetingKind(llm: LlmClient, input: KindClassifyInp
     const name = res.value.kind.trim();
     const reason = res.value.reason;
     if (name === '') return { kind: null, confidence: res.value.confidence, reason };
-    const found = kindByName(input.kinds, name);
+    const found = kindByModelName(input.kinds, name);
     if (!found) return { kind: null, confidence: res.value.confidence, reason: `목록에 없는 이름 "${name}"` };
     return { kind: found.name, confidence: res.value.confidence, reason };
   } catch (e) {
