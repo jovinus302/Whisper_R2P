@@ -1,4 +1,5 @@
 import { Platform, Plugin, TFile, type WorkspaceLeaf } from 'obsidian';
+import { runVoiceBench, type BenchOptions } from './voice/devBench';
 import { listSpeakers, loadMeeting, type AppDeps } from './app';
 import { createLlmClient, listModels } from './gateway';
 import { OutageController } from './gateway/outage';
@@ -286,6 +287,12 @@ export default class R2PPlugin extends Plugin implements ViewHost {
     });
     this.addCommand({ id: 'r2p-process-recording', name: '녹음 처리', callback: () => a.processRecording() });
     this.addCommand({ id: 'r2p-paste-transcript', name: '전사문 붙여넣어 정리', callback: () => a.pasteTranscript() });
+    if (typeof __R2P_VOICE_BENCH__ !== 'undefined' && __R2P_VOICE_BENCH__) {
+      // Stage B spike build only (R2P_VOICE_BENCH=1): benchmark of the voice runtime, driven over CDP or the command palette.
+      const bench = (o: BenchOptions) => runVoiceBench(this.app, o);
+      (this as unknown as { voiceBench: typeof bench }).voiceBench = bench;
+      this.addCommand({ id: 'r2p-voice-bench', name: 'R2P (dev): 목소리 모델 성능 측정', callback: () => void bench({ audio: 'bench/synth60.m4a', dir: `${this.manifest.dir}/voice` }) });
+    }
     this.addCommand({ id: 'r2p-copy-summary', name: '정리본 복사', callback: onMeeting((p) => a.copy({ kind: 'summary' }, p)) });
     this.addCommand({ id: 'r2p-copy-transcript', name: '전사 전문 복사', callback: onMeeting((p) => a.copy({ kind: 'transcript' }, p)) });
     this.addCommand({

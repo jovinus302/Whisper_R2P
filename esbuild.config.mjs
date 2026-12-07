@@ -35,6 +35,7 @@ const context = await esbuild.context({
   logLevel: 'info',
   sourcemap: production ? false : 'inline',
   treeShaking: true,
+  define: { __R2P_VOICE_BENCH__: process.env.R2P_VOICE_BENCH === '1' ? 'true' : 'false' },
   minify: production,
   outfile: 'main.js',
 });

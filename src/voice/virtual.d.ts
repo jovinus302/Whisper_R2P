@@ -3,3 +3,6 @@ declare module 'virtual:voice-worker-source' {
   const source: string;
   export default source;
 }
+
+/** Set by esbuild (R2P_VOICE_BENCH=1 builds only); undefined under vitest. */
+declare const __R2P_VOICE_BENCH__: boolean | undefined;
