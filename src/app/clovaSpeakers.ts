@@ -15,7 +15,7 @@ import { serialMeetingOp } from './assignProject';
 import { notesConfig, type AppDeps } from './deps';
 import { loadMeeting } from './meeting';
 import { trashOrphanStubs } from './people';
-import { isWholeRename, markSummaryStale } from './speakers';
+import { isWholeRename, markSummaryStale, syncReviewSpeakers } from './speakers';
 import { writeTranscriptSpeakers } from './transcriptWrite';
 import { recordingVault, type UndoRecord } from './undo';
 import { reRuleMeetingKind } from './meetingKind';
@@ -154,6 +154,8 @@ export function applyClovaSpeakers(deps: AppDeps, preview: ClovaSpeakerPreview):
     }
 
     if (plan.changed.length > 0) await writeTranscriptSpeakers(d, doc, transcript, plan.finalSpeakers, CLOVA_STALE);
+    // review signals follow the utterance they were said in (renames and per-block changes alike; no model call)
+    if (plan.changed.length > 0) warnings.push(...(await syncReviewSpeakers(d, doc.name, transcript, plan.finalSpeakers)).warnings);
 
     if (Object.keys(plan.rename).length > 0) {
       try {

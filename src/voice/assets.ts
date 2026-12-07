@@ -11,7 +11,7 @@ export interface VoiceAssetSpec {
 }
 
 /** Release the files are attached to (the release that ships the feature; tags have no "v" prefix). */
-export const VOICE_RELEASE_TAG = '0.2.19';
+export const VOICE_RELEASE_TAG = '0.2.20';
 export const VOICE_RELEASE_BASE = `https://github.com/jovinus302/Whisper_R2P/releases/download/${VOICE_RELEASE_TAG}`;
 
 export const VOICE_ASSETS: readonly VoiceAssetSpec[] = [

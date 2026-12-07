@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { SETTINGS_VERSION, migrateSettings } from '../src/settingsMigration';
+import { SETTINGS_VERSION, migrateSettings, reviewIntelFrom } from '../src/settingsMigration';
+import { notesConfigFromSettings } from '../src/vault';
 import { DEFAULT_SETTINGS } from '../src/types';
 
 describe('migrateSettings', () => {
@@ -54,6 +55,30 @@ describe('migrateSettings', () => {
     expect('quickStart' in bad || 'autoTitle' in bad || 'autoCreateProject' in bad).toBe(false);
     const ok = migrateSettings({ quickStart: false, autoTitle: false, autoCreateProject: true }) as Record<string, unknown>;
     expect(ok).toMatchObject({ quickStart: false, autoTitle: false, autoCreateProject: true });
+  });
+});
+
+describe('review intelligence settings', () => {
+  it('keeps a valid saved value, cleans names, and leaves an absent value to the defaults', () => {
+    const out = migrateSettings({ reviewIntel: { enabled: false, myProjects: [' 알파 ', '알파', '', 3, '베타'] } }) as Record<string, unknown>;
+    expect(out.reviewIntel).toEqual({ enabled: false, myProjects: ['알파', '베타'] });
+    expect('reviewIntel' in (migrateSettings({ language: 'ko' }) as Record<string, unknown>)).toBe(false);
+  });
+
+  it('replaces malformed values by the default (enabled, no projects)', () => {
+    for (const bad of ['on', null, [], { enabled: 'yes', myProjects: '알파' }]) {
+      const out = migrateSettings({ reviewIntel: bad }) as Record<string, unknown>;
+      expect(out.reviewIntel).toEqual({ enabled: true, myProjects: [] });
+    }
+    expect(reviewIntelFrom(undefined)).toEqual(DEFAULT_SETTINGS.reviewIntel);
+    expect(reviewIntelFrom(undefined)).not.toBe(DEFAULT_SETTINGS.reviewIntel);
+    expect(reviewIntelFrom(undefined).myProjects).not.toBe(DEFAULT_SETTINGS.reviewIntel.myProjects);
+  });
+
+  it('the pipeline config follows the settings', () => {
+    expect(notesConfigFromSettings(DEFAULT_SETTINGS).reviewIntel).toEqual({ enabled: true, myProjects: [] });
+    const s = { ...DEFAULT_SETTINGS, reviewIntel: { enabled: false, myProjects: ['알파', ' '] } };
+    expect(notesConfigFromSettings(s).reviewIntel).toEqual({ enabled: false, myProjects: ['알파'] });
   });
 });
 

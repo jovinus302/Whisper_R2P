@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AI_GUIDE_MD, GITIGNORE_LINES, PROFILE_HINT_LINES, PROFILE_TEMPLATE_MD, mergeGitignore, scaffoldVault } from '../../src/vault/scaffold';
+import { AI_GUIDE_MD, AI_GUIDE_MD_V1, GITIGNORE_LINES, PROFILE_HINT_LINES, PROFILE_TEMPLATE_MD, mergeGitignore, scaffoldVault, upgradeAiGuides } from '../../src/vault/scaffold';
 import { parseFrontmatter } from '../../src/vault/yaml';
 import { FakeVault } from './fakeVault';
 import { NOW } from './fixtures';
@@ -10,7 +10,7 @@ describe('scaffoldVault', () => {
     const first = await scaffoldVault(vault, 'R2P', NOW);
     expect(first.written).toEqual(['R2P/CLAUDE.md', 'R2P/AGENTS.md', 'R2P/00 Context/Profile.md', '.gitignore']);
     expect(first.skipped).toEqual([]);
-    for (const f of ['R2P', 'R2P/00 Context', 'R2P/Meetings', 'R2P/Transcripts', 'R2P/Projects', 'R2P/People', 'R2P/Inbox']) {
+    for (const f of ['R2P', 'R2P/00 Context', 'R2P/Meetings', 'R2P/Transcripts', 'R2P/Projects', 'R2P/People', 'R2P/Inbox', 'R2P/Intelligence']) {
       expect(vault.folders.has(f), f).toBe(true);
     }
     expect(vault.files.has('R2P/00 Context/Index.md')).toBe(false);
@@ -103,5 +103,25 @@ describe('templates', () => {
       expect(AI_GUIDE_MD).toContain(s);
     }
     expect(AI_GUIDE_MD).not.toMatch(/\r/);
+  });
+});
+
+describe('upgradeAiGuides', () => {
+  it('replaces an untouched earlier guide (any line endings), leaves edited, current and missing files alone', async () => {
+    const vault = new FakeVault({
+      'R2P/CLAUDE.md': AI_GUIDE_MD_V1.replace(/\n/g, '\r\n'),
+      'R2P/AGENTS.md': AI_GUIDE_MD_V1 + '\n내가 덧붙인 줄\n',
+    });
+    expect(await upgradeAiGuides(vault, 'R2P')).toEqual(['R2P/CLAUDE.md']);
+    expect(vault.get('R2P/CLAUDE.md')).toBe(AI_GUIDE_MD);
+    expect(vault.get('R2P/AGENTS.md')).toBe(AI_GUIDE_MD_V1 + '\n내가 덧붙인 줄\n');
+    expect(await upgradeAiGuides(vault, 'R2P')).toEqual([]);
+    expect(await upgradeAiGuides(new FakeVault(), 'R2P')).toEqual([]);
+  });
+
+  it('the current guide explains the Intelligence folder; the old one did not', () => {
+    for (const s of ['Intelligence/Review Signals/', '리뷰 평가 기준.md', '리뷰 레이더 - 내 프로젝트.md', '(리뷰어)', '리뷰 레이더', 'Pre-Reviews/']) expect(AI_GUIDE_MD).toContain(s);
+    expect(AI_GUIDE_MD_V1).not.toContain('Intelligence/');
+    expect(AI_GUIDE_MD.startsWith(AI_GUIDE_MD_V1.split('## 메모나')[0])).toBe(true);
   });
 });

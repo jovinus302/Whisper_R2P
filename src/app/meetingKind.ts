@@ -3,16 +3,41 @@ import { KINDS_TEMPLATE } from '../kinds/model';
 import { readKinds, readUserNames, updateKinds } from '../kinds/store';
 import { kindEvidence, ruleKind } from '../kinds/rules';
 import type { Transcript } from '../types';
-import { normalizeRoot, readMeetingDoc, readTranscriptForMeeting, setMeetingKind, vaultPaths, type KindDecision } from '../vault';
+import { syncMeetingReviewKind } from '../review/store';
+import type { VaultAdapter } from '../types';
+import { noteNameFromPath, normalizeRoot, readMeetingDoc, readTranscriptForMeeting, setMeetingKind, vaultPaths, type KindDecision } from '../vault';
 import { serialMeetingOp } from './assignProject';
 import { errorMessage, notesConfig, type AppDeps } from './deps';
 import { recordingVault, type UndoRecord } from './undo';
+
+/**
+ * `setMeetingKind` + the meeting's review signal note follows (`meeting_kind`). Write it through the same (recording)
+ * vault so an undo restores both. The signal-note part never throws (a kind change must not fail for it).
+ */
+export async function setMeetingKindWithReview(
+  vault: VaultAdapter,
+  settings: AppDeps['settings'],
+  meetingPath: string,
+  kind: string,
+  opts?: { auto?: boolean },
+): Promise<{ written: string[] }> {
+  const r = await setMeetingKind(vault, meetingPath, kind, opts);
+  const written = [...r.written];
+  if (r.written.length === 0) return { written };
+  try {
+    const rv = await syncMeetingReviewKind(vault, notesConfig(settings).rootFolder, noteNameFromPath(meetingPath), kind);
+    for (const w of rv.written) if (!written.includes(w)) written.push(w);
+  } catch {
+    /* the meeting note changed; a stale kind on the signal note is corrected by the next review run */
+  }
+  return { written };
+}
 
 /** Sets the kind by hand (removes the auto flag). One serial op; the returned undo record restores the note. */
 export function changeMeetingKind(deps: AppDeps, meetingPath: string, kind: string): Promise<{ written: string[]; undo: UndoRecord | null }> {
   return serialMeetingOp(async () => {
     const rec = recordingVault(deps.vault);
-    const r = await setMeetingKind(rec.vault, meetingPath, kind);
+    const r = await setMeetingKindWithReview(rec.vault, deps.settings, meetingPath, kind);
     return { written: r.written, undo: r.written.length > 0 ? rec.take('유형 변경', deps.now().getTime()) : null };
   });
 }
@@ -38,7 +63,7 @@ export async function reRuleMeetingKind(
     const empty: Transcript = { utterances: [], durationSec: 0, model: '', source: 'import', gaps: [] };
     const rule = ruleKind(kinds.kinds, kindEvidence(transcript ?? empty, fm.attendees), [...names, ...kinds.me], fm.title);
     if (rule.kind === null) return { written: [], decision: rule, warning: null };
-    const r = await setMeetingKind(deps.vault, meetingPath, rule.kind, { auto: true });
+    const r = await setMeetingKindWithReview(deps.vault, deps.settings, meetingPath, rule.kind, { auto: true });
     return { written: r.written, decision: rule, warning: null };
   } catch (e) {
     return { written: [], decision: null, warning: `회의 유형을 다시 판단하지 못했습니다: ${errorMessage(e)}` };
@@ -76,7 +101,7 @@ export async function reRuleKindAfterTitle(
     const rule = ruleKind(kinds.kinds, kindEvidence(t ?? empty, fm.attendees), [...names, ...kinds.me], fm.title);
     if (rule.kind === null || !rule.reason.startsWith('제목에')) return { written: [], decision: rule };
     if (fm.meetingKind === rule.kind) return { written: [], decision: rule };
-    const r = await setMeetingKind(deps.vault, meetingPath, rule.kind, { auto: true });
+    const r = await setMeetingKindWithReview(deps.vault, deps.settings, meetingPath, rule.kind, { auto: true });
     return { written: r.written, decision: rule };
   } catch {
     return { written: [], decision: null };

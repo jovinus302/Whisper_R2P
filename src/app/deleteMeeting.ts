@@ -21,6 +21,7 @@ import {
 } from '../vault';
 import type { MeetingDoc } from '../vault';
 import type { VaultAdapter } from '../types';
+import { removeMeetingReview } from '../review/store';
 import { notesConfig, type AppDeps } from './deps';
 import { serialMeetingOp } from './assignProject';
 
@@ -174,6 +175,16 @@ async function deleteMeetingNow(deps: AppDeps, meetingPath: string): Promise<Del
   // 6. the meeting note
   await vault.trash(meetingPath);
   result.trashed.push(meetingPath);
+
+  // 6b. review intelligence: signal note, radar entries, pre-review comparison; aggregates rebuilt (never fatal)
+  try {
+    const rv = await removeMeetingReview(vault, config.rootFolder, doc.name, now);
+    result.trashed.push(...rv.trashed);
+    for (const w of rv.written) if (!result.written.includes(w)) result.written.push(w);
+    result.warnings.push(...rv.warnings);
+  } catch (e) {
+    result.warnings.push(`리뷰 신호를 정리하지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
+  }
 
   // 7. index
   const idx = await runIndexStage({ vault, llm: deps.llm, config, now: deps.now });

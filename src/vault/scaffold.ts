@@ -22,6 +22,39 @@ export const AI_GUIDE_MD = `# R2P 노트 보관함 안내 (AI 에이전트용)
 - 파일 이름을 바꾸거나 파일을 옮기지 마세요. 노트 사이의 연결이 깨집니다.
 - 결정 로그는 다른 내용과 충돌할 때 가장 우선합니다. \`(추정)\` 표시는 확정이 아닌 추정입니다.
 
+## 리뷰 인텔리전스 (\`Intelligence/\`)
+- \`Intelligence/Review Signals/<회의> (리뷰 신호).md\`: 회의마다 리뷰어가 짚은 우려·질문·방향·평가 기준을 뽑은 노트입니다. 아래 노트들의 원천 자료입니다.
+- \`Intelligence/Criteria/리뷰 평가 기준.md\`: 쌓인 평가 기준과 각 기준이 몇 번, 어느 회의에서, 어느 리뷰어에게서 나왔는지. 리뷰 신호 노트에서 다시 만들어집니다.
+- \`Intelligence/Reviewers/<이름> (리뷰어).md\`: 리뷰어별로 자주 짚는 기준. 역시 다시 만들어집니다.
+- \`Intelligence/Project Insights/<프로젝트> - 리뷰 레이더.md\`: 다른 프로젝트의 리뷰가 이 프로젝트에 주는 시사점, 권장 대응, 예상 질문.
+- \`Intelligence/Pre-Reviews/\`: 리뷰 전에 만든 사전 리뷰와, 실제 리뷰와 비교한 결과.
+- \`Intelligence/리뷰 레이더 - 내 프로젝트.md\`: 내가 맡은 프로젝트 목록(frontmatter \`projects\`). 모든 기기가 이 노트를 함께 씁니다.
+- 리뷰를 준비할 때는 해당 프로젝트의 리뷰 레이더, 최근 사전 리뷰, \`리뷰 평가 기준.md\` 를 함께 읽으세요. 이 노트들의 관리 블록도 직접 수정하지 마세요.
+
+## 메모나 결정을 추가하려면
+\`Inbox/\` 폴더에 새 파일을 만들고, 프론트매터에 \`project: <프로젝트 이름>\` 을 적어 주세요. 기존 노트를 수정하지 마세요.
+
+## Obsidian Tasks 사용 시
+액션 아이템은 회의 노트와 프로젝트 노트에 모두 나타날 수 있습니다. 중복을 피하려면 쿼리에 \`path includes Projects/\` 필터를 추가하세요.
+`;
+
+/** The guide as written by versions before Review Intelligence; an untouched copy is upgraded in place. */
+export const AI_GUIDE_MD_V1 = `# R2P 노트 보관함 안내 (AI 에이전트용)
+
+이 폴더는 R2P 플러그인이 회의 녹음을 전사·정리해 쌓아 둔 노트 보관함입니다.
+
+## 읽는 순서
+1. \`00 Context/Index.md\` 를 먼저 읽습니다. 프로젝트 목록과 최근 회의가 있습니다.
+2. 관련 프로젝트의 \`Projects/<프로젝트>/<프로젝트>.md\` 를 읽습니다. 현재 상태, 열린 액션 아이템, 결정 로그가 있습니다.
+3. 필요하면 \`Meetings/\` 의 회의 노트를 읽습니다. 기준 정리본은 \`canonical\` 블록에 있습니다.
+
+## 지켜야 할 규칙
+- \`<!-- r2p:… -->\` 로 표시된 관리 블록 안쪽은 절대 직접 수정하지 마세요. 플러그인이 다시 쓰는 영역입니다.
+- \`Transcripts/\` 의 전사 노트는 원본이며 수정할 수 없는 자료로 취급합니다.
+- 회의의 기준 정리본은 회의 노트의 \`canonical\` 블록입니다. 다른 관점의 해석은 \`추가 분석\` 섹션에 있습니다.
+- 파일 이름을 바꾸거나 파일을 옮기지 마세요. 노트 사이의 연결이 깨집니다.
+- 결정 로그는 다른 내용과 충돌할 때 가장 우선합니다. \`(추정)\` 표시는 확정이 아닌 추정입니다.
+
 ## 메모나 결정을 추가하려면
 \`Inbox/\` 폴더에 새 파일을 만들고, 프론트매터에 \`project: <프로젝트 이름>\` 을 적어 주세요. 기존 노트를 수정하지 마세요.
 
@@ -118,7 +151,7 @@ export async function scaffoldVault(vault: VaultAdapter, root: string, now: Date
   const p = vaultPaths(r);
   const result: ScaffoldResult = { written: [], skipped: [] };
 
-  const folders = [r, joinPath(r, '00 Context'), p.meetingsDir, p.transcriptsDir, p.projectsDir, p.peopleDir, p.inbox];
+  const folders = [r, joinPath(r, '00 Context'), p.meetingsDir, p.transcriptsDir, p.projectsDir, p.peopleDir, p.inbox, p.intelligenceDir];
   for (const f of folders) {
     if (f === '') continue;
     try {
@@ -145,4 +178,29 @@ export async function scaffoldVault(vault: VaultAdapter, root: string, now: Date
     result.written.push(p.gitignore);
   }
   return result;
+}
+
+const PREVIOUS_GUIDES: readonly string[] = [AI_GUIDE_MD_V1];
+
+/**
+ * Brings CLAUDE.md / AGENTS.md of an already scaffolded vault up to the current guide, but only when the file still
+ * holds exactly an earlier version written by the plugin (line endings ignored). Edited or missing files are left alone.
+ */
+export async function upgradeAiGuides(vault: VaultAdapter, root: string): Promise<string[]> {
+  const p = vaultPaths(normalizeRoot(root));
+  const written: string[] = [];
+  for (const path of [p.claudeMd, p.agentsMd]) {
+    let text: string | null = null;
+    try {
+      text = await vault.read(path);
+    } catch {
+      continue;
+    }
+    if (text === null) continue;
+    const norm = text.replace(/\r\n?/g, '\n');
+    if (norm === AI_GUIDE_MD || !PREVIOUS_GUIDES.includes(norm)) continue;
+    await vault.write(path, AI_GUIDE_MD);
+    written.push(path);
+  }
+  return written;
 }

@@ -193,6 +193,14 @@ export interface EndpointConfig {
   apiKey: string;
 }
 
+/** Review Intelligence settings. */
+export interface ReviewIntelSettings {
+  /** Run the review stage after each processed meeting. */
+  enabled: boolean;
+  /** The user's own project(s); cross-project analysis runs only when this is non-empty. */
+  myProjects: string[];
+}
+
 /** Plugin settings. */
 export interface R2PSettings {
   transcribe: EndpointConfig & { model: string };
@@ -229,6 +237,8 @@ export interface R2PSettings {
   glossaryAutoFix: boolean;
   /** Extra vocabulary of THIS device only (data.json is not synced); the vault glossary note is shared. */
   glossary: string[];
+  /** Review Intelligence: review signals after each processed meeting, applied to the user's own projects. */
+  reviewIntel: ReviewIntelSettings;
   /** Set after the vault folder structure was created once (scaffoldVault is create-only, so rerunning is harmless). */
   scaffolded: boolean;
   /** Schema version of the saved settings (see settingsMigration). */
@@ -269,5 +279,6 @@ export const DEFAULT_SETTINGS: R2PSettings = {
   voiceSpeakers: 'auto',
   voiceDownloadOk: false,
   glossary: [],
+  reviewIntel: { enabled: true, myProjects: [] },
   scaffolded: false,
 };

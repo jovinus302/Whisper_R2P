@@ -55,7 +55,7 @@ export function statusText(s: RunSnapshot): string {
     case 'summarize':
       return '내용 정리 중 (보통 1~2분)';
     case 'save':
-      return '노트 저장 중';
+      return s.stage === 'review' ? '리뷰 신호 분석 중' : '노트 저장 중';
   }
 }
 

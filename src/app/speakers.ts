@@ -11,6 +11,7 @@ import {
   renameMeetingAttendees,
   setSummaryStale,
 } from '../vault';
+import { renameSpeakersInReview, syncSignalSpeakers } from '../review/store';
 import { notesConfig, type AppDeps } from './deps';
 import { loadMeeting } from './meeting';
 import { reRuleMeetingKind } from './meetingKind';
@@ -141,6 +142,14 @@ export async function renameWholeNow(
     if (!(e instanceof NotesError)) throw e;
     warnings.push(`참석자 목록의 화자 이름을 갱신하지 못했습니다: ${e.message}`);
   }
+  // review signal notes keep speaker names too: they follow, and the reviewer notes are rebuilt from them
+  try {
+    const r = await renameSpeakersInReview(deps.vault, notesConfig(deps.settings).rootFolder, doc.name, map, deps.now());
+    for (const w of r.written) if (!written.includes(w)) written.push(w);
+    warnings.push(...r.warnings);
+  } catch (e) {
+    warnings.push(`리뷰 신호 노트의 화자 이름을 갱신하지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
+  }
   // Titles often show up only once the labels have names: re-decide an absent/automatic meeting kind (rules only).
   const kind = await reRuleMeetingKind(deps, meetingPath, transcript ? renameSpeakers(transcript, map) : null);
   for (const w of kind.written) if (!written.includes(w)) written.push(w);
@@ -210,6 +219,25 @@ export async function markSummaryStale(deps: Pick<AppDeps, 'vault'>, meetingPath
   }
 }
 
+/**
+ * Review signal notes follow a per-utterance speaker change of the transcript `t` (to `after`): each signal keeps the
+ * speaker of the utterance it was said in, reviewer notes are rebuilt. No model call. Never throws.
+ */
+export async function syncReviewSpeakers(
+  deps: Pick<AppDeps, 'vault' | 'settings' | 'now'>,
+  meetingName: string,
+  t: Transcript,
+  after: (string | null)[],
+): Promise<{ written: string[]; warnings: string[] }> {
+  try {
+    const rows = t.utterances.map((u, i) => ({ startSec: u.startSec, before: u.speaker, after: after[i] ?? null }));
+    const r = await syncSignalSpeakers(deps.vault, notesConfig(deps.settings).rootFolder, meetingName, rows, deps.now());
+    return { written: r.written, warnings: r.warnings };
+  } catch (e) {
+    return { written: [], warnings: [`리뷰 신호 노트의 화자 이름을 갱신하지 못했습니다: ${e instanceof Error ? e.message : String(e)}`] };
+  }
+}
+
 /** Utterance indices a scope covers, starting from the tapped row (same original speaker only). */
 export function scopeIndices(t: Transcript, fromIndex: number, scope: SpeakerScope, toIndex?: number): number[] {
   const label = t.utterances[fromIndex]?.speaker;
@@ -267,12 +295,14 @@ export async function reassignSpeaker(
   const stubs = await ensurePeopleStubs(deps.vault, root, [name], deps.now());
   // the summary was written for the old speakers: remember that it is out of date (the user decides about a redo)
   const stale = await markSummaryStale(deps, meetingPath);
+  // review signals said in the changed rows follow now (a re-summary does not extract them again)
+  const rv = await syncReviewSpeakers(deps, doc.name, transcript, to);
   return {
     renamed: { [label]: name },
-    written: [doc.transcriptPath, ...stale.written],
+    written: [doc.transcriptPath, ...stale.written, ...rv.written],
     peopleCreated: stubs.created,
     peopleTrashed: [],
-    warnings: stale.warning ? [stale.warning] : [],
+    warnings: [...(stale.warning ? [stale.warning] : []), ...rv.warnings],
     scope: input.scope,
     changed: idx,
     undo: { indices: idx, from: label, to: name, ...(stale.written.length > 0 ? { clearStale: true } : {}) },
@@ -296,6 +326,8 @@ export async function undoSpeakerReassign(
   for (const i of undo.indices) to[i] = undo.from;
   await writeTranscriptSpeakers(deps, doc, transcript, to, '그 사이 전사가 바뀌어 되돌릴 수 없습니다.');
   const written = [doc.transcriptPath];
+  // the review signals the change moved go back with it (best effort, like the flag below)
+  for (const w of (await syncReviewSpeakers(deps, doc.name, transcript, to)).written) if (!written.includes(w)) written.push(w);
   // the flag this change set goes away with it (a flag that was already there stays)
   if (undo.clearStale) {
     try {

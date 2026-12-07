@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { InvalidInputError } from '../../src/vault/model';
 import {
   contextPackPath,
+  insightNotePath,
+  intelligencePaths,
+  preReviewNoteName,
+  preReviewNotePath,
+  reviewerNotePath,
+  signalNotePath,
   joinPath,
   meetingBaseName,
   meetingNotePath,
@@ -118,5 +124,17 @@ describe('wikilinks', () => {
 describe('vaultPaths glossary', () => {
   it('puts the glossary under 00 Context', () => {
     expect(vaultPaths('R2P').glossary).toBe('R2P/00 Context/Glossary.md');
+  });
+});
+
+describe('review intelligence paths', () => {
+  it('suffixes keep the basenames apart from meeting, People and project notes', () => {
+    const p = intelligencePaths('R2P');
+    expect(p.criteria).toBe('R2P/Intelligence/Criteria/리뷰 평가 기준.md');
+    expect(signalNotePath('R2P', '2026-11-30 1400 주간회의')).toBe('R2P/Intelligence/Review Signals/2026-11-30 1400 주간회의 (리뷰 신호).md');
+    expect(reviewerNotePath('R2P', '박리뷰')).toBe('R2P/Intelligence/Reviewers/박리뷰 (리뷰어).md');
+    expect(insightNotePath('R2P', '알파')).toBe('R2P/Intelligence/Project Insights/알파 - 리뷰 레이더.md');
+    expect(preReviewNotePath('', preReviewNoteName('알파/베타', '2026-12-01', 2))).toBe('Intelligence/Pre-Reviews/알파 베타 2026-12-01 사전 리뷰 (2).md');
+    expect(vaultPaths('R2P').intelligenceDir).toBe('R2P/Intelligence');
   });
 });

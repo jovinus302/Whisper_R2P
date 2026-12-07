@@ -13,10 +13,10 @@ import {
   normalizeRoot,
   readMeetingDoc,
   readTranscriptForMeeting,
-  setMeetingKind,
   type MeetingDoc,
 } from '../vault';
 import { serialMeetingOp } from './assignProject';
+import { setMeetingKindWithReview } from './meetingKind';
 import { notesConfig, type AppDeps } from './deps';
 import { recordingVault, type UndoRecord } from './undo';
 
@@ -214,7 +214,7 @@ export function applyKindBackfill(
           skipped += 1;
           continue;
         }
-        const r = await setMeetingKind(rec.vault, x.path, kind.name, { auto: true });
+        const r = await setMeetingKindWithReview(rec.vault, deps.settings, x.path, kind.name, { auto: true });
         written.push(...r.written);
       } catch {
         skipped += 1;

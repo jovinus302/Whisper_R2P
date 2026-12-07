@@ -1,4 +1,4 @@
-import type { R2PSettings } from './types';
+import { DEFAULT_SETTINGS, type R2PSettings, type ReviewIntelSettings } from './types';
 
 export const SETTINGS_VERSION = 2;
 
@@ -22,6 +22,26 @@ export function migrateSettings(saved: unknown): Partial<R2PSettings> | null {
   for (const k of ['autoTitle', 'autoCreateProject', 'autoResummarizeAfterSpeakers', 'quickStart', 'glossaryAutoFix']) if (typeof s[k] !== 'boolean') delete s[k];
   if (s.voiceSpeakers !== 'auto' && s.voiceSpeakers !== 'always' && s.voiceSpeakers !== 'off') delete s.voiceSpeakers;
   if (typeof s.voiceDownloadOk !== 'boolean') delete s.voiceDownloadOk;
+  if (s.reviewIntel !== undefined) s.reviewIntel = reviewIntelFrom(s.reviewIntel);
   s.settingsVersion = Math.max(v, SETTINGS_VERSION); // data written by a newer build keeps its version
   return s as Partial<R2PSettings>;
+}
+
+/**
+ * A complete, valid Review Intelligence setting from saved data (anything else -> the default): `enabled` must be a
+ * boolean, `myProjects` a list of non-empty names (trimmed, duplicates dropped).
+ */
+export function reviewIntelFrom(saved: unknown): ReviewIntelSettings {
+  const d = DEFAULT_SETTINGS.reviewIntel;
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return { enabled: d.enabled, myProjects: [...d.myProjects] };
+  const o = saved as Record<string, unknown>;
+  const myProjects: string[] = [];
+  if (Array.isArray(o.myProjects)) {
+    for (const p of o.myProjects) {
+      if (typeof p !== 'string') continue;
+      const t = p.trim();
+      if (t !== '' && !myProjects.includes(t)) myProjects.push(t);
+    }
+  }
+  return { enabled: typeof o.enabled === 'boolean' ? o.enabled : d.enabled, myProjects };
 }

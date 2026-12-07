@@ -452,6 +452,7 @@ export class HomeScreen implements Screen {
         }),
     );
     m.addItem((i) => i.setTitle('사람').setIcon('users').onClick(() => this.ctx.navigate({ screen: 'people' }, 'push')));
+    m.addItem((i) => i.setTitle('리뷰 레이더').setIcon('radar').onClick(() => this.ctx.navigate({ screen: 'radar' }, 'push')));
     m.addItem((i) => i.setTitle('설정').setIcon('settings').onClick(() => host.actions.openSettings()));
     m.addItem((i) => i.setTitle('볼트 폴더 만들기').setIcon('folder-plus').onClick(() => void host.actions.setup()));
     m.addItem((i) => i.setTitle('새로고침').setIcon('refresh-cw').onClick(() => host.index.invalidateAll()));

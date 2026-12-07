@@ -4,6 +4,7 @@ export type Route =
   | { screen: 'meeting'; path: string; tab: MeetingTab }
   | { screen: 'project'; name: string; kind?: string | null }
   | { screen: 'glossary' }
+  | { screen: 'radar' }
   | { screen: 'people' };
 
 export const HOME: Route = { screen: 'home', query: '', project: null, kind: null };
@@ -37,6 +38,7 @@ export function parseRoute(v: unknown): Route {
     return typeof v.kind === 'string' && v.kind !== '' ? { screen: 'project', name: v.name, kind: v.kind } : { screen: 'project', name: v.name };
   }
   if (v.screen === 'glossary') return { screen: 'glossary' };
+  if (v.screen === 'radar') return { screen: 'radar' };
   if (v.screen === 'people') return { screen: 'people' };
   return HOME;
 }
@@ -46,6 +48,7 @@ export function sameRoute(a: Route, b: Route): boolean {
   if (a.screen === 'meeting' && b.screen === 'meeting') return a.path === b.path && a.tab === b.tab;
   if (a.screen === 'project' && b.screen === 'project') return a.name === b.name && (a.kind ?? null) === (b.kind ?? null);
   if (a.screen === 'glossary' && b.screen === 'glossary') return true;
+  if (a.screen === 'radar' && b.screen === 'radar') return true;
   if (a.screen === 'people' && b.screen === 'people') return true;
   return false;
 }
@@ -60,6 +63,8 @@ export function routeKey(r: Route): string {
       return `project:${r.name}`;
     case 'glossary':
       return 'glossary';
+    case 'radar':
+      return 'radar';
     case 'people':
       return 'people';
   }

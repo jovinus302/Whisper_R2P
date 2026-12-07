@@ -23,11 +23,29 @@ jobs:
 
       - run: npm run build
 
+      # Voice speaker-matching files (src/voice/assets.ts pins the same URL, size and SHA-256):
+      # the model comes from the sherpa-onnx release, the runtime from the pinned npm package. Any mismatch fails the release.
+      - name: Collect voice assets
+        run: |
+          mkdir voice-assets
+          curl -fsSL -o voice-assets/campplus_zh_en_16k_advanced.onnx \
+            https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
+          cp node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm voice-assets/
+          cp THIRD_PARTY_NOTICES.md voice-assets/THIRD_PARTY_NOTICES.md
+          cd voice-assets
+          echo "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b  campplus_zh_en_16k_advanced.onnx" | sha256sum -c -
+          echo "4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d  ort-wasm-simd-threaded.wasm" | sha256sum -c -
+          test "$(stat -c %s campplus_zh_en_16k_advanced.onnx)" = 28281165
+          test "$(stat -c %s ort-wasm-simd-threaded.wasm)" = 14848852
+
       - name: Create GitHub release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
           gh release create "$TAG" main.js manifest.json styles.css \
+            voice-assets/campplus_zh_en_16k_advanced.onnx \
+            voice-assets/ort-wasm-simd-threaded.wasm \
+            voice-assets/THIRD_PARTY_NOTICES.md \
             --title "$TAG" \
             --generate-notes

@@ -702,3 +702,21 @@ span.r2p-spk-chip { cursor: default; }
 .r2p-facet-group-title { font-size: var(--font-ui-smaller); color: var(--text-muted); padding: 8px 8px 2px; }
 .r2p-proj-kind-chips { margin-top: 4px; }
 .r2p-run-kind { color: var(--text-muted); }
+
+/* review radar (리뷰 레이더) */
+.r2p-radar .r2p-radar-pre { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 12px; }
+.r2p-radar .r2p-radar-pre .r2p-hint, .r2p-radar .r2p-radar-pre .r2p-errorbox { flex-basis: 100%; }
+.r2p-radar .r2p-radar-group { margin: 12px 0 6px; }
+.r2p-radar .r2p-radar-card { margin-bottom: 8px; }
+.r2p-radar .r2p-radar-fields { display: grid; grid-template-columns: 9em minmax(0, 1fr); gap: 4px 10px; align-items: baseline; }
+.r2p-radar .r2p-radar-label { color: var(--text-muted); font-size: var(--font-ui-small); }
+.r2p-radar .r2p-radar-value { min-width: 0; overflow-wrap: anywhere; }
+/* narrow pane (phone, side panel): label above value */
+.r2p-w-narrow .r2p-radar .r2p-radar-fields { grid-template-columns: minmax(0, 1fr); gap: 0; }
+.r2p-w-narrow .r2p-radar .r2p-radar-value { margin-bottom: 6px; }
+.r2p-radar .r2p-radar-foot { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; font-size: var(--font-ui-small); }
+.r2p-radar .r2p-radar-sub { margin-top: 12px; }
+.r2p-radar ul.r2p-radar-questions { margin: 4px 0 8px; padding-left: 1.4em; }
+.r2p-radar .r2p-radar-criterion { padding: 6px 0; border-bottom: 1px solid var(--background-modifier-border); }
+.r2p-radar .r2p-radar-criterion-name { font-weight: 600; margin-right: 8px; }
+.r2p-setting-sub { padding-left: 24px; }

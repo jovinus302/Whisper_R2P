@@ -13,10 +13,12 @@ import {
   InvalidInputError,
   contextPackPath,
   normalizeRoot,
+  noteNameFromPath,
   parseFrontmatter,
   projectNotePath,
   type MeetingRef,
 } from '../vault';
+import { syncMeetingReviewProject } from '../review/store';
 import { notesConfig, type AppDeps } from './deps';
 import { ensureScaffold } from './finalize';
 
@@ -55,6 +57,7 @@ export async function moveMeetingToProject(deps: AppDeps, meetingPath: string, t
     ),
   );
   if (scaffold.error) r.warnings.unshift(`초기 설정(폴더/안내 파일) 생성 실패: ${scaffold.error}`);
+  await syncReviewAfterMove(deps, meetingPath, r.project, r);
   return r;
 }
 
@@ -73,7 +76,31 @@ export async function assignMeetingToProject(
     ),
   );
   if (scaffold.error) r.warnings.unshift(`초기 설정(폴더/안내 파일) 생성 실패: ${scaffold.error}`);
+  await syncReviewAfterMove(deps, meetingPath, r.project, r);
   return r;
+}
+
+/** The review signal note follows a filed or moved meeting; its own project's radar drops it (never fatal). */
+async function syncReviewAfterMove(
+  deps: AppDeps,
+  meetingPath: string,
+  project: string,
+  r: { written: string[]; warnings: string[] },
+): Promise<void> {
+  try {
+    const rv = await syncMeetingReviewProject(
+      deps.vault,
+      deps.settings.rootFolder,
+      noteNameFromPath(meetingPath),
+      project,
+      deps.settings.reviewIntel?.myProjects ?? [], // legacy fallback; the vault note decides when it exists
+      deps.now(),
+    );
+    for (const w of rv.written) if (!r.written.includes(w)) r.written.push(w);
+    r.warnings.push(...rv.warnings);
+  } catch (e) {
+    r.warnings.push(`리뷰 신호 노트를 새 프로젝트에 맞추지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
+  }
 }
 
 /** Meetings that are not filed into a project yet, newest first. */

@@ -16,6 +16,7 @@ import { PeopleScreen } from './PeopleScreen';
 import { HomeScreen } from './HomeScreen';
 import { MeetingScreen } from './MeetingScreen';
 import { ProjectScreen } from './ProjectScreen';
+import { RadarScreen } from './RadarScreen';
 import type { Screen, ScreenContext, ViewHost } from './types';
 
 const WIDTH_CLASSES: WidthClass[] = ['r2p-w-narrow', 'r2p-w-medium', 'r2p-w-wide'];
@@ -189,9 +190,11 @@ export class R2PView extends ItemView {
           ? new ProjectScreen(ctx, route)
           : route.screen === 'glossary'
             ? new GlossaryScreen(ctx)
-            : route.screen === 'people'
-              ? new PeopleScreen(ctx)
-              : new HomeScreen(ctx, route);
+            : route.screen === 'radar'
+              ? new RadarScreen(ctx)
+              : route.screen === 'people'
+                ? new PeopleScreen(ctx)
+                : new HomeScreen(ctx, route);
     this.screen = screen;
     this.renderedKey = routeKey(route);
     try {

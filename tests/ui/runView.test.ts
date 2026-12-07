@@ -36,6 +36,7 @@ describe('statusText', () => {
     expect(statusText(snap({}))).toBe('전사 중 · 구간 3/5');
     expect(statusText(snap({ step: 'summarize' }))).toContain('내용 정리 중');
     expect(statusText(snap({ step: 'save' }))).toBe('노트 저장 중');
+    expect(statusText(snap({ step: 'save', stage: 'review' }))).toBe('리뷰 신호 분석 중');
   });
   it('shows retry and split notes', () => {
     expect(statusText(snap({ note: 'retry' }))).toBe('전사 중 · 구간 3/5 · 다시 시도 중');

@@ -15,6 +15,8 @@ export interface VaultPaths {
   transcriptsDir: string;
   projectsDir: string;
   peopleDir: string;
+  /** Review Intelligence notes (signals, criteria, reviewers, insights, pre-reviews). */
+  intelligenceDir: string;
   gitignore: string;
 }
 
@@ -51,6 +53,7 @@ export function vaultPaths(root: string): VaultPaths {
     transcriptsDir: joinPath(r, 'Transcripts'),
     projectsDir: joinPath(r, 'Projects'),
     peopleDir: joinPath(r, 'People'),
+    intelligenceDir: joinPath(r, 'Intelligence'),
     gitignore: '.gitignore',
   };
 }
@@ -149,4 +152,71 @@ export function unwikilink(s: string): string {
   const hash = inner.indexOf('#');
   if (hash >= 0) inner = inner.slice(0, hash);
   return inner.trim();
+}
+
+// ---------------------------------------------------------------- review intelligence
+
+/** Suffixed names (like the other Intelligence notes) so a user's own `Criteria` note is never shadowed. */
+export const CRITERIA_NOTE_NAME = '리뷰 평가 기준';
+export const MY_PROJECTS_NOTE_NAME = '리뷰 레이더 - 내 프로젝트';
+
+export interface IntelligencePaths {
+  dir: string;
+  signalsDir: string;
+  criteriaDir: string;
+  criteria: string;
+  /** The user's own projects (shared by every device that syncs the vault). */
+  myProjects: string;
+  reviewersDir: string;
+  insightsDir: string;
+  preReviewsDir: string;
+}
+
+export function intelligencePaths(root: string): IntelligencePaths {
+  const dir = joinPath(normalizeRoot(root), 'Intelligence');
+  return {
+    dir,
+    signalsDir: joinPath(dir, 'Review Signals'),
+    criteriaDir: joinPath(dir, 'Criteria'),
+    criteria: joinPath(dir, 'Criteria', `${CRITERIA_NOTE_NAME}.md`),
+    myProjects: joinPath(dir, `${MY_PROJECTS_NOTE_NAME}.md`),
+    reviewersDir: joinPath(dir, 'Reviewers'),
+    insightsDir: joinPath(dir, 'Project Insights'),
+    preReviewsDir: joinPath(dir, 'Pre-Reviews'),
+  };
+}
+
+/** `<meeting> (리뷰 신호)`: a suffix like the transcript note's, so the basename never shadows the meeting note. */
+export function signalNoteName(meetingName: string): string {
+  return `${meetingName} (리뷰 신호)`;
+}
+
+export function signalNotePath(root: string, meetingName: string): string {
+  return joinPath(intelligencePaths(root).signalsDir, `${signalNoteName(meetingName)}.md`);
+}
+
+/** `<name> (리뷰어)`: a bare `<name>` would shadow the People note that meeting notes link as [[name]]. */
+export function reviewerNoteName(name: string): string {
+  return `${sanitizeFileName(name, 60, '리뷰어')} (리뷰어)`;
+}
+
+export function reviewerNotePath(root: string, name: string): string {
+  return joinPath(intelligencePaths(root).reviewersDir, `${reviewerNoteName(name)}.md`);
+}
+
+/** `<project> - 리뷰 레이더`: a bare `<project>` would shadow the project note (like `<project> - context pack`). */
+export function insightNoteName(project: string): string {
+  return `${sanitizeFileName(project, 60, '프로젝트')} - 리뷰 레이더`;
+}
+
+export function insightNotePath(root: string, project: string): string {
+  return joinPath(intelligencePaths(root).insightsDir, `${insightNoteName(project)}.md`);
+}
+
+export function preReviewNoteName(project: string, date: string, k = 1): string {
+  return withCollisionSuffix(`${sanitizeFileName(project, 60, '프로젝트')} ${date} 사전 리뷰`, k);
+}
+
+export function preReviewNotePath(root: string, noteName: string): string {
+  return joinPath(intelligencePaths(root).preReviewsDir, `${noteName}.md`);
 }
