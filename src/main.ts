@@ -1,5 +1,5 @@
 import { Platform, Plugin, TFile, type WorkspaceLeaf } from 'obsidian';
-import { listSpeakers, loadMeeting, type AppDeps } from './app';
+import { listSpeakers, loadMeeting, migrateMyProjects, type AppDeps } from './app';
 import { createLlmClient, listModels } from './gateway';
 import { OutageController } from './gateway/outage';
 import { documentVisibility } from './gateway/visibility';
@@ -11,7 +11,7 @@ import { adapterAudioIO, adapterJobIO } from './platform/jobio';
 import { getSecretStore, loadApiKeys, storeApiKeys } from './platform/secret';
 import { obsidianVaultAdapter } from './platform/vault';
 import { R2PSettingTab, TestConnection } from './settings';
-import { migrateSettings } from './settingsMigration';
+import { migrateSettings, reviewIntelFrom } from './settingsMigration';
 import { DEFAULT_SETTINGS, R2PSettings } from './types';
 import { SPEAKER_LABEL_RE } from './vault';
 import { R2PActions } from './ui/actions';
@@ -32,6 +32,7 @@ import { meetingPathFor } from './ui/logic/meetingPath';
 import { HOME, type Route } from './ui/logic/route';
 import { VIEW_TYPE_R2P } from './ui/view/constants';
 import { MeetingIndex } from './ui/view/MeetingIndex';
+import { pickPreReviewProject } from './ui/view/preReviewRun';
 import { R2PView } from './ui/view/R2PView';
 import type { ViewHost } from './ui/view/types';
 
@@ -113,6 +114,12 @@ export default class R2PPlugin extends Plugin implements ViewHost {
 
   /** Drops stale job files, then temporary audio copies that no unfinished job needs. Best effort. */
   private async housekeeping(): Promise<void> {
+    try {
+      // "my projects" used to be device-local; move it into the shared vault note once (no-op afterwards)
+      await migrateMyProjects(this.buildDeps());
+    } catch {
+      /* retried on the next start */
+    }
     try {
       const deps = this.buildDeps();
       await deps.jobs.cleanup();
@@ -294,6 +301,8 @@ export default class R2PPlugin extends Plugin implements ViewHost {
     this.addCommand({ id: 'r2p-ask-about-meeting', name: '회의에 대해 질문하기', callback: onMeeting((p) => a.ask(p)) });
     this.addCommand({ id: 'r2p-assign-speakers', name: '화자 이름 지정', callback: onMeeting((p) => a.nameSpeakers(p)) });
     this.addCommand({ id: 'r2p-setup', name: 'R2P 초기 설정', callback: () => void a.setup() });
+    this.addCommand({ id: 'r2p-open-review-radar', name: '리뷰 레이더 열기', callback: () => void this.openView({ screen: 'radar' }) });
+    this.addCommand({ id: 'r2p-make-pre-review', name: '사전 리뷰 만들기', callback: () => void pickPreReviewProject(this) });
   }
 
   async loadSettings(): Promise<void> {
@@ -306,6 +315,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
       transcribe: { ...DEFAULT_SETTINGS.transcribe, ...saved?.transcribe },
       llm: { ...DEFAULT_SETTINGS.llm, ...saved?.llm },
       glossary: Array.isArray(saved?.glossary) ? saved.glossary.map(String) : [],
+      reviewIntel: reviewIntelFrom(saved?.reviewIntel),
     };
     this.settings = loadApiKeys(getSecretStore(this.app), merged);
     if (migrated) await this.saveSettings();

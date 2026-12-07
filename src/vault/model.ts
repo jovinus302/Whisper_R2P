@@ -37,6 +37,8 @@ export interface NotesConfig {
   autoTitle?: boolean;
   /** Create a new project automatically under the strict rule (undefined = true). */
   autoCreateProject?: boolean;
+  /** Review Intelligence (undefined = the review stage is off; `notesConfigFromSettings` always sets it). */
+  reviewIntel?: { enabled: boolean; myProjects: string[] };
 }
 
 export const NOTES_DEFAULTS = {
@@ -58,6 +60,10 @@ export function notesConfigFromSettings(s: R2PSettings, overrides: Partial<Notes
     models: { summarize: s.llm.summarizeModel, light: s.llm.lightModel, advise: s.llm.adviseModel },
     autoTitle: s.autoTitle !== false,
     autoCreateProject: s.autoCreateProject !== false,
+    reviewIntel: {
+      enabled: s.reviewIntel?.enabled !== false,
+      myProjects: Array.isArray(s.reviewIntel?.myProjects) ? s.reviewIntel.myProjects.filter((p) => typeof p === 'string' && p.trim() !== '') : [],
+    },
     ...NOTES_DEFAULTS,
     ...overrides,
   };

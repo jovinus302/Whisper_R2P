@@ -15,7 +15,7 @@ export const STEPS: readonly { id: StepId; label: string }[] = [
 export const PASTED_STEPS: readonly { id: StepId; label: string }[] = STEPS.filter((s) => s.id === 'summarize' || s.id === 'save');
 
 /**
- * inspect/plan -> split; transcribe/stitch -> transcribe; summarize -> summarize; write/context -> save.
+ * inspect/plan -> split; transcribe/stitch -> transcribe; summarize -> summarize; write/context/review -> save.
  * 'done' is sent twice (after the transcription and after the notes): it keeps the previous step, except that a
  * 'done' after the summary or the writing means saving is finished.
  */
@@ -32,6 +32,7 @@ export function stepOf(stage: RecordingStage | 'start', prev: StepId | null): St
       return 'summarize';
     case 'write':
     case 'context':
+    case 'review':
       return 'save';
     case 'done':
       return prev === 'summarize' || prev === 'save' ? 'save' : (prev ?? 'transcribe');

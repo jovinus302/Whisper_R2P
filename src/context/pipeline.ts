@@ -21,7 +21,9 @@ import {
   listPeople,
   normalizeForCompare,
   normalizeRoot,
+  normalizeSummary,
   readTranscriptForMeeting,
+  renderCanonicalBody,
   sanitizeFileName,
   unwikilink,
   writeMeetingNotes,
@@ -40,6 +42,7 @@ import { decideAutoCreate } from './autoProject';
 import { selectContext } from './select';
 import { inferSpeakerMapping } from './speakerMap';
 import { buildMeetingContextUpdate } from './update';
+import { runReviewStage } from '../review/stage';
 
 export interface NotesDeps {
   vault: VaultAdapter;
@@ -65,7 +68,7 @@ export class FinalizeCancelledError extends Error {
   }
 }
 
-export type MeetingStage = 'summarize' | 'write' | 'context';
+export type MeetingStage = 'summarize' | 'write' | 'context' | 'review';
 
 /** Structurally equal to CancelFlag (src/pipeline); declared here to keep the layers apart. */
 interface AbortFlag {
@@ -306,7 +309,7 @@ export async function runIndexStage(deps: NotesDeps): Promise<{ written: string[
 
 /**
  * The one definition of the stage order: people, project choice, context selection, summary, notes (commit point),
- * project context, pack, index. The summary is handed to `onSummary` BEFORE any note is written.
+ * project context, pack, review intelligence, index. The summary is handed to `onSummary` BEFORE any note is written.
  */
 export async function runMeetingPipeline(deps: NotesDeps, input: RunMeetingInput): Promise<RunMeetingResult> {
   const { vault, llm, config } = deps;
@@ -468,6 +471,25 @@ export async function runMeetingPipeline(deps: NotesDeps, input: RunMeetingInput
     warnings.push(...ctx.warnings);
     contextResult = ctx.context;
     pushUnique(written, ctx.written);
+  }
+
+  // Review Intelligence: also for Unsorted meetings; never fails the meeting (errors become warnings).
+  const wantsReview = config.reviewIntel?.enabled === true && meeting.summary !== null;
+  if (wantsReview && cancelled()) {
+    warnings.push('취소 요청으로 리뷰 신호 분석을 건너뛰었습니다 (회의 노트는 저장됨).');
+  } else if (wantsReview && meeting.summary !== null) {
+    input.onStage?.('review');
+    const rv = await runReviewStage(deps, {
+      meetingNote: meeting.meetingNote,
+      meetingDate: meeting.meetingDate,
+      title: meeting.title,
+      project: choice.project,
+      summaryText: renderCanonicalBody(normalizeSummary(meeting.summary)),
+      transcript,
+      signal: input.signal,
+    });
+    warnings.push(...rv.warnings);
+    pushUnique(written, rv.written);
   }
 
   const idx = await runIndexStage(deps);

@@ -1,4 +1,5 @@
 import { importDeviceGlossary } from './app/glossary';
+import { listProjectNames, myProjectsOf, setMyProjects } from './app/review';
 import type { AppDeps } from './app';
 import type { Route } from './ui/logic/route';
 import { App, Notice, Plugin, PluginSettingTab, Setting } from 'obsidian';
@@ -558,6 +559,24 @@ export class R2PSettingTab extends PluginSettingTab {
           }),
       );
 
+    // ---- 리뷰 인텔리전스 ----
+    new Setting(containerEl).setName('리뷰 인텔리전스').setHeading();
+    new Setting(containerEl)
+      .setName('회의에서 리뷰 신호 분석')
+      .setDesc('회의를 처리할 때 리뷰어의 지적·질문·평가 기준을 뽑아 Intelligence 폴더에 모읍니다. 회의마다 모델 호출이 1회 늘고, 내 프로젝트가 아닌 회의에 일반적인 지적이 있으면 내 프로젝트마다 1회씩 더 부릅니다. 회의 노트는 바꾸지 않습니다.')
+      .addToggle((t) =>
+        t.setValue(s.reviewIntel.enabled).onChange(async (v) => {
+          s.reviewIntel = { ...s.reviewIntel, enabled: v };
+          await this.save();
+        }),
+      );
+    const mineEl = containerEl.createDiv();
+    void this.renderMyProjects(mineEl);
+    new Setting(containerEl)
+      .setName('리뷰 레이더 열기')
+      .setDesc('다른 프로젝트 리뷰에서 나온 지적이 내 프로젝트에 어떤 의미인지, 예상 질문과 사전 리뷰를 보는 화면입니다.')
+      .addButton((b) => b.setButtonText('리뷰 레이더 열기').onClick(() => void this.host.openView({ screen: 'radar' })));
+
     // ---- 노트 저장 위치 ----
     new Setting(containerEl).setName('노트 저장 위치').setHeading();
     this.addTextField(containerEl, '회의 폴더', '회의·전사·프로젝트·인물 노트를 만들 볼트 안 폴더. 바꿔도 기존 노트는 옮겨지지 않습니다.', () => s.rootFolder, (v) => (s.rootFolder = v), DEFAULT_SETTINGS.rootFolder);
@@ -616,6 +635,44 @@ export class R2PSettingTab extends PluginSettingTab {
       get: () => s.maxPromptChars,
       set: (v) => (s.maxPromptChars = v),
     });
+  }
+
+  /** "내 프로젝트" toggles; the project list is read from the vault, so this part fills in asynchronously. */
+  private async renderMyProjects(el: HTMLElement): Promise<void> {
+    const head = new Setting(el)
+      .setName('내 프로젝트')
+      .setDesc('내가 맡은 프로젝트입니다. 다른 프로젝트의 리뷰에서 나온 지적을 이 프로젝트 기준으로 정리해 리뷰 레이더에 보여 줍니다. 볼트(Intelligence 폴더)에 저장되어 동기화하는 모든 기기가 같은 목록을 씁니다.');
+    let projects: string[];
+    let mine: string[];
+    try {
+      const deps = this.host.buildDeps();
+      projects = await listProjectNames(deps);
+      mine = await myProjectsOf(deps); // the vault note: the same list on every device
+    } catch (e) {
+      head.setDesc(`프로젝트 목록을 읽지 못했습니다: ${friendlyError(e).message}`);
+      return;
+    }
+    // projects chosen earlier whose note is gone stay listed so they can be switched off
+    const names = [...projects, ...mine.filter((p) => !projects.includes(p))];
+    if (names.length === 0) {
+      head.setDesc('아직 프로젝트가 없습니다. 회의를 처리하면 프로젝트가 생깁니다.');
+      return;
+    }
+    for (const name of names) {
+      new Setting(el)
+        .setName(name)
+        .setClass('r2p-setting-sub')
+        .addToggle((t) =>
+          t.setValue(mine.includes(name)).onChange(async (v) => {
+            const cur = mine.filter((p) => p !== name);
+            try {
+              mine = await setMyProjects(this.host.buildDeps(), v ? [...cur, name] : cur);
+            } catch (e) {
+              new Notice(`내 프로젝트를 저장하지 못했습니다: ${friendlyError(e).message}`);
+            }
+          }),
+        );
+    }
   }
 
   private langSetting(el: HTMLElement, name: string, desc: string, get: () => string, set: (v: string) => void, def: string): void {

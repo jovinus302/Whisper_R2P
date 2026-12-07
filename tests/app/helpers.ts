@@ -123,7 +123,8 @@ export function makeDeps(
 ): { deps: AppDeps; vault: FakeVault; io: FakeIO; persisted: { n: number } } {
   const io = new FakeIO();
   const persisted = { n: 0 };
-  const settings: R2PSettings = { ...structuredClone(DEFAULT_SETTINGS), ...over };
+  // the review stage is off unless a test asks for it (it adds a model call to every processed meeting)
+  const settings: R2PSettings = { ...structuredClone(DEFAULT_SETTINGS), reviewIntel: { enabled: false, myProjects: [] }, ...over };
   const deps: AppDeps = {
     vault,
     llm,

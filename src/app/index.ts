@@ -12,3 +12,4 @@ export * from './glossary';
 export * from './undo';
 export * from './termFix';
 export * from './transcriptWrite';
+export * from './review';

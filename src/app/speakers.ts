@@ -8,6 +8,7 @@ import {
   normalizeRoot,
   renameMeetingAttendees,
 } from '../vault';
+import { renameSpeakersInReview } from '../review/store';
 import { notesConfig, type AppDeps } from './deps';
 import { loadMeeting } from './meeting';
 import { writeTranscriptNote } from './transcriptWrite';
@@ -103,6 +104,13 @@ export async function assignSpeakers(
   } catch (e) {
     if (!(e instanceof NotesError)) throw e;
     warnings.push(`참석자 목록의 화자 이름을 갱신하지 못했습니다: ${e.message}`);
+  }
+  try {
+    const r = await renameSpeakersInReview(deps.vault, root, doc.name, map, deps.now());
+    for (const w of r.written) if (!written.includes(w)) written.push(w);
+    warnings.push(...r.warnings);
+  } catch (e) {
+    warnings.push(`리뷰 신호 노트의 화자 이름을 갱신하지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
   }
   return { renamed: map, written, peopleCreated: stubs.created, warnings };
 }

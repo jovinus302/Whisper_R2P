@@ -105,7 +105,7 @@ switch ($Command) {
       try { [IO.File]::WriteAllText($tmp, $json); Send-File $tmp "cat > '$list'" } finally { Remove-Item $tmp }
     }
     & $adb shell am force-stop $app | Out-Null
-    Invoke-Adb shell monkey -p $app -c android.intent.category.LAUNCHER 1 | Out-Null
+    Invoke-Adb shell "monkey -p $app -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1" | Out-Null
     Write-Host "deployed $pluginId to $dest and restarted Obsidian"
   }
   'vault' {
@@ -146,7 +146,7 @@ switch ($Command) {
     Write-Host "wrote $Provider address, key and models into $data"
     # A key already in Obsidian's keychain wins over data.json, so have the running plugin adopt and save the values.
     & $adb shell am force-stop $app | Out-Null
-    Invoke-Adb shell monkey -p $app -c android.intent.category.LAUNCHER 1 | Out-Null
+    Invoke-Adb shell "monkey -p $app -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1" | Out-Null
     Start-Sleep -Seconds 10
     $appPid = "$(& $adb shell pidof $app)".Trim()
     & $adb forward tcp:9229 "localabstract:webview_devtools_remote_$appPid" | Out-Null
@@ -165,7 +165,7 @@ switch ($Command) {
   }
   'open' {
     & $adb shell am force-stop $app | Out-Null
-    Invoke-Adb shell monkey -p $app -c android.intent.category.LAUNCHER 1 | Out-Null
+    Invoke-Adb shell "monkey -p $app -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1" | Out-Null
   }
   'stop' { if (Test-Running) { & $adb emu kill | Out-Null; Write-Host 'emulator stopped' } }
 }

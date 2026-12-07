@@ -68,3 +68,12 @@ describe('glossary route', () => {
     expect(routeKey({ screen: 'glossary' })).toBe('glossary');
   });
 });
+
+describe('radar route', () => {
+  it('parses, compares and keys', () => {
+    expect(parseRoute({ screen: 'radar' })).toEqual({ screen: 'radar' });
+    expect(sameRoute({ screen: 'radar' }, { screen: 'radar' })).toBe(true);
+    expect(sameRoute({ screen: 'radar' }, { screen: 'glossary' })).toBe(false);
+    expect(routeKey({ screen: 'radar' })).toBe('radar');
+  });
+});

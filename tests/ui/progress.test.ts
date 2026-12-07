@@ -24,6 +24,7 @@ describe('stepOf', () => {
     expect(stepOf('summarize', 'transcribe')).toBe('summarize');
     expect(stepOf('write', 'summarize')).toBe('save');
     expect(stepOf('context', 'save')).toBe('save');
+    expect(stepOf('review', 'save')).toBe('save');
   });
   it('done keeps the transcribe step before the summary and means saved after it', () => {
     expect(stepOf('done', 'transcribe')).toBe('transcribe');

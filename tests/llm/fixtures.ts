@@ -32,8 +32,9 @@ export function makeMeta(over: Partial<MeetingMeta> = {}): MeetingMeta {
   };
 }
 
+/** The review stage is off here (it adds a model call); review tests switch it on explicitly. */
 export function makeCfg(over: Partial<NotesConfig> = {}): NotesConfig {
-  return notesConfigFromSettings({ ...DEFAULT_SETTINGS }, over);
+  return notesConfigFromSettings({ ...DEFAULT_SETTINGS }, { reviewIntel: { enabled: false, myProjects: [] }, ...over });
 }
 
 export function makeSelected(over: Partial<SelectedContext> = {}): SelectedContext {
