@@ -3,6 +3,9 @@
 // Usage:
 //   node scripts/e2e-transcribe.mjs <audio.m4a> <outDir> [--max-seconds 900] [--max-bytes 15000000] [--overlap 8] [--max-tokens n] [--timeout-ms n]
 //        [--model m] [--glossary a,b] [--attendees x,y] [--allow-gaps] [--fail-segment N] [--restart] [--redo i,j]
+//   --voice <auto|always|off> (default: the app default) runs the speaker-matching stage with the same modules, in Node: PCM from ffmpeg-static,
+//        onnxruntime-web WASM from bytes. Needs --voice-model <campplus.onnx> and --voice-wasm <ort-wasm-simd-threaded.wasm> (hash-checked against the pins).
+//        Also writes <outDir>/job_mapped.json (stored job with the voice labels applied) and voice.json (status, stats, step seconds; no embeddings).
 //   --roster-notes, --identity-rule <strict|preferNew>, --temperature <x>, --tail-count <n>   prompt/continuity experiment options (defaults = app defaults).
 // Reads ANTHROPIC_BASE_URL / ANTHROPIC_API_KEY from the repo's .env (which wins over the ambient environment; the key is never printed).
 // Resumable: job state lives in <outDir>/job, so rerunning with the same settings only requests pending/failed segments.
@@ -18,6 +21,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { fetchHttpClient, loadEnv } from './live-transcribe.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -35,10 +40,15 @@ async function loadModules() {
       `export * from '${src('pipeline/transcribeRecording.ts')}';`,
       `export { JobStore } from '${src('jobs/store.ts')}';`,
       `export { DEFAULT_SETTINGS } from '${src('types.ts')}';`,
+      `import * as ort from 'onnxruntime-web/wasm';`,
+      `export { ort };`,
+      `export { createEmbedCore } from '${src('voice/embedCore.ts')}';`,
+      `export { VOICE_ASSETS, VOICE_MODEL_ID } from '${src('voice/assets.ts')}';`,
+      `export { applyVoiceLabels } from '${src('voice/runVoice.ts')}';`,
     ].join('\n'),
   );
   const outfile = path.join(dir, 'bundle.mjs');
-  await esbuild.build({ entryPoints: [entry], outfile, bundle: true, format: 'esm', platform: 'node', logLevel: 'error' });
+  await esbuild.build({ entryPoints: [entry], outfile, bundle: true, format: 'esm', platform: 'node', nodePaths: [path.join(repo, 'node_modules')], logLevel: 'error' });
   const mods = await import(pathToFileURL(outfile).href);
   fs.rmSync(dir, { recursive: true, force: true });
   return mods;
@@ -122,6 +132,22 @@ function bodyBytesOf(req) {
   return n;
 }
 
+/** Whole recording as mono 16 kHz float PCM via ffmpeg-static (the Node stand-in for the WebView decoder). */
+async function decodeAll(audioPath) {
+  const ff = (await import('ffmpeg-static')).default;
+  return new Promise((resolve, reject) => {
+    const p = spawn(ff, ['-v', 'error', '-i', audioPath, '-f', 'f32le', '-ac', '1', '-ar', '16000', '-'], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const chunks = [];
+    p.stdout.on('data', (c) => chunks.push(c));
+    p.on('error', reject);
+    p.on('close', (code) => {
+      if (code !== 0) return reject(new Error('ffmpeg exit ' + code));
+      const b = Buffer.concat(chunks);
+      resolve(new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)));
+    });
+  });
+}
+
 function parseArgs(argv) {
   const pos = [];
   const o = {};
@@ -160,6 +186,7 @@ async function main() {
     maxSegmentBytes: o['max-bytes'] ? Number(o['max-bytes']) : mods.DEFAULT_SETTINGS.maxSegmentBytes,
     overlapSeconds: o.overlap !== undefined ? Number(o.overlap) : mods.DEFAULT_SETTINGS.overlapSeconds,
   };
+  if (o.voice) settings.voiceSpeakers = o.voice;
   const model = o.model ?? settings.transcribe.model;
   const list = (s) => (s ? String(s).split(',').map((x) => x.trim()).filter(Boolean) : undefined);
 
@@ -217,8 +244,39 @@ async function main() {
   const stat = fs.statSync(audioPath);
   const source = { blob: new FileBlob(audioPath), name: path.basename(audioPath), lastModified: stat.mtimeMs };
 
+  let voice;
+  const vt = { start: 0, sec: 0, loadSec: 0 };
+  if (settings.voiceSpeakers !== 'off' && o['voice-model'] && o['voice-wasm']) {
+    const modelBytes = fs.readFileSync(path.resolve(o['voice-model']));
+    const wasmBytes = fs.readFileSync(path.resolve(o['voice-wasm']));
+    for (const [spec, bytes] of [[mods.VOICE_ASSETS[0], modelBytes], [mods.VOICE_ASSETS[1], wasmBytes]]) {
+      const h = createHash('sha256').update(bytes).digest('hex');
+      if (bytes.length !== spec.bytes || h !== spec.sha256) throw new Error(`voice asset ${spec.name} does not match its pin`);
+    }
+    voice = {
+      modelId: mods.VOICE_MODEL_ID,
+      prepare: async () => ({ ok: true }),
+      load: async () => {
+        const t = Date.now();
+        const core = await mods.createEmbedCore(mods.ort, new Uint8Array(modelBytes), new Uint8Array(wasmBytes));
+        vt.loadSec = (Date.now() - t) / 1000;
+        return { embed: (pcm) => core.embed(pcm), dispose: () => void core.dispose() };
+      },
+      pcm: () => {
+        let all = null;
+        return {
+          async read(a, b) {
+            all ??= await decodeAll(audioPath);
+            return all.slice(Math.max(0, Math.round(a * 16000)), Math.min(all.length, Math.round(b * 16000)));
+          },
+        };
+      },
+    };
+  } else if (settings.voiceSpeakers !== 'off') console.log('voice stage: no --voice-model/--voice-wasm, the stage will be skipped as missing files');
+
   let tSeg = t0;
-  const result = await mods.transcribeRecording({ llm, jobs, settings }, source, {
+  const result = await mods.transcribeRecording({ llm, jobs, settings, voice }, source, {
+    onNotice: (t) => console.log('notice: ' + t),
     model,
     glossary: list(o.glossary),
     attendees: list(o.attendees),
@@ -235,7 +293,12 @@ async function main() {
         current = p.segmentIndex;
         tSeg = Date.now();
         console.log(`[${((Date.now() - t0) / 1000).toFixed(0)}s] segment ${p.segmentIndex + 1}/${p.segmentCount} ...`);
-      } else console.log(`[${((Date.now() - t0) / 1000).toFixed(0)}s] ${p.stage}`);
+      } else {
+        if (p.stage === 'speakers' && !vt.start) vt.start = Date.now();
+        if (p.stage !== 'speakers' && vt.start && !vt.sec) vt.sec = (Date.now() - vt.start) / 1000;
+        if (p.stage === 'speakers' && p.voice && p.voice.done === p.voice.total) console.log(`[${((Date.now() - t0) / 1000).toFixed(0)}s] speakers ${p.voice.done}/${p.voice.total}`);
+        else if (p.stage !== 'speakers') console.log(`[${((Date.now() - t0) / 1000).toFixed(0)}s] ${p.stage}`);
+      }
     },
   });
   const wall = (Date.now() - t0) / 1000;
@@ -255,6 +318,19 @@ async function main() {
     process.exit(1);
   }
 
+  if (job.voice) {
+    const { labels, ...rest } = job.voice;
+    fs.writeFileSync(path.join(outDir, 'voice.json'), JSON.stringify({ ...rest, stepSec: vt.sec, loadSec: vt.loadSec }, null, 1), 'utf8');
+    console.log(`voice: ${job.voice.status}${job.voice.reason ? ' (' + job.voice.reason + ')' : ''}; step ${vt.sec.toFixed(1)}s (model load ${vt.loadSec.toFixed(1)}s); stats ${JSON.stringify(job.voice.stats ?? {})}`);
+    // scoring copy: the stored job with the voice labels applied to every segment (the stored job keeps the model labels)
+    const mapped = JSON.parse(JSON.stringify(job));
+    if (job.voice.status === 'applied' && job.voice.labels) {
+      const segs = mapped.segments.map((s, i) => ({ part: { index: i, utterances: s.result?.utterances ?? [] }, pos: i }));
+      const out = mods.applyVoiceLabels(segs, job.voice.labels);
+      out.forEach((p, i) => { if (mapped.segments[i].result) mapped.segments[i].result.utterances = p.utterances; });
+    }
+    fs.writeFileSync(path.join(outDir, 'job_mapped.json'), JSON.stringify(mapped), 'utf8');
+  } else console.log('voice: stage not run');
   const t = result.transcript;
   fs.writeFileSync(path.join(outDir, 'transcript.json'), JSON.stringify(t, null, 1), 'utf8');
   fs.writeFileSync(
