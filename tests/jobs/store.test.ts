@@ -195,8 +195,11 @@ describe('JobStore.splitSegment', () => {
     await store.saveSegmentResult(job, tr(2));
     await store.setStitched(job, { utterances: [], durationSec: 1, model: 'm', source: 'gateway', gaps: [] });
     await store.completeJob(job);
+    await store.setVoice(job, { algo: 'a', model: 'm', status: 'applied', labels: [[], [], []] });
+    expect(job.voice?.v).toBe(1);
 
     await store.splitSegment(job, 1, halves(p, 1), 'size');
+    expect(job.voice).toBeUndefined();
     expect(job.plan.items.map((i) => i.index)).toEqual([0, 1, 2, 3]);
     expect(job.segments.map((s) => s.index)).toEqual([0, 1, 2, 3]);
     expect(job.segments.map((s) => s.status)).toEqual(['done', 'pending', 'pending', 'done']);

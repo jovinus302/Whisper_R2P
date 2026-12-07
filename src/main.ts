@@ -1,5 +1,6 @@
 import { Platform, Plugin, TFile, type WorkspaceLeaf } from 'obsidian';
 import { runVoiceBench, type BenchOptions } from './voice/devBench';
+import { VoiceHost } from './voice/host';
 import { listSpeakers, loadMeeting, type AppDeps } from './app';
 import { createLlmClient, listModels } from './gateway';
 import { OutageController } from './gateway/outage';
@@ -46,6 +47,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
   undo = new UndoStore();
   redo!: SummaryRedoScheduler;
   runner!: RunController;
+  voiceHost!: VoiceHost;
   private headerActions: MeetingHeaderActions | null = null;
   private readonly visibility = documentVisibility();
   /** Waits out an unavailable server during a run (shared by every client built for it). */
@@ -61,6 +63,19 @@ export default class R2PPlugin extends Plugin implements ViewHost {
   async onload(): Promise<void> {
     await this.loadSettings();
 
+    this.voiceHost = new VoiceHost(
+      this.app,
+      this.pluginDir,
+      () => this.settings,
+      () => this.saveSettings(),
+      (mb) =>
+        confirmModal(this.app, {
+          title: '목소리 모델을 내려받을까요?',
+          body: `녹음 속 목소리로 화자를 맞추려면 모델 파일(약 ${mb}MB)이 이 기기에 한 번 필요합니다. GitHub 릴리스에서 내려받아 플러그인 폴더에 저장하고, 이후에는 내려받지 않습니다. 목소리 분석은 이 기기 안에서만 하며 녹음이나 목소리 정보는 어디로도 보내거나 저장하지 않습니다. 내려받지 않으면 전사 결과의 화자 표시를 그대로 씁니다.`,
+          ok: '내려받기',
+          cancel: '이번엔 건너뛰기',
+        }),
+    );
     const testConnection: TestConnection = (cfg) => listModels(obsidianHttpClient(), cfg);
     this.addSettingTab(new R2PSettingTab(this.app, this, testConnection));
     this.actions = new R2PActions(this);
@@ -261,6 +276,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
       jobs: new JobStore(adapterJobIO(this.app.vault.adapter), pluginDir),
       audioCache: new AudioCache(adapterAudioIO(this.app.vault.adapter), pluginDir),
       settings: s,
+      voice: this.voiceHost.deps(),
       now: () => new Date(),
       persistSettings: () => this.saveSettings(),
     };

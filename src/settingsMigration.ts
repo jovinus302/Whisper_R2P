@@ -20,6 +20,8 @@ export function migrateSettings(saved: unknown): Partial<R2PSettings> | null {
   }
   if (typeof s.keepAudioCopy !== 'boolean') delete s.keepAudioCopy; // not a toggle value: the default applies
   for (const k of ['autoTitle', 'autoCreateProject', 'autoResummarizeAfterSpeakers', 'quickStart', 'glossaryAutoFix']) if (typeof s[k] !== 'boolean') delete s[k];
+  if (s.voiceSpeakers !== 'auto' && s.voiceSpeakers !== 'always' && s.voiceSpeakers !== 'off') delete s.voiceSpeakers;
+  if (typeof s.voiceDownloadOk !== 'boolean') delete s.voiceDownloadOk;
   s.settingsVersion = Math.max(v, SETTINGS_VERSION); // data written by a newer build keeps its version
   return s as Partial<R2PSettings>;
 }

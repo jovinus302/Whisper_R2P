@@ -42,6 +42,9 @@ export function statusText(s: RunSnapshot): string {
   if (s.phase === 'finished') return outcomeHeadline(s.outcome);
   if (s.outage) return outageText(s.outage);
   if (s.waitingBackground) return BACKGROUND_WAIT_TEXT;
+  if (s.stage === 'speakers' && s.phase === 'running') {
+    return s.voice && s.voice.total > 0 ? `화자 맞추는 중 (${Math.min(s.voice.done, s.voice.total)}/${s.voice.total})` : '화자 맞추는 중 (목소리 모델 준비)';
+  }
   switch (s.step) {
     case 'split':
       return '녹음 파일 확인·분할 중';

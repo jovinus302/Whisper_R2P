@@ -56,6 +56,7 @@ export class RunCard {
     outageLine: HTMLElement;
     outageSub: HTMLElement;
     cancel: HTMLButtonElement;
+    skip: HTMLButtonElement;
     pasted: boolean;
   } | null = null;
 
@@ -109,8 +110,9 @@ export class RunCard {
     textButton(outageBox, '지금 다시 시도', () => this.host.runner.retryNow(), { cta: true, cls: 'r2p-run-retrynow' });
     card.createDiv({ cls: 'r2p-hint r2p-run-hint', text: Platform.isMobile ? BACKGROUND_HINT_MOBILE : BACKGROUND_HINT_DESKTOP });
     const actions = card.createDiv({ cls: 'r2p-run-actions' });
+    const skip = textButton(actions, '건너뛰기', () => this.host.runner.skipVoice(), { cls: 'r2p-run-skipvoice r2p-hidden' });
     const cancel = textButton(actions, '중단', () => this.host.runner.cancel(), { cls: 'r2p-run-cancel' });
-    this.refs = { steps, status, bar, times, note, banner, outageBox, outageLine, outageSub, cancel, pasted: s.kind === 'pasted' };
+    this.refs = { steps, status, bar, times, note, banner, outageBox, outageLine, outageSub, cancel, skip, pasted: s.kind === 'pasted' };
   }
 
   private update(s: RunSnapshot): void {
@@ -123,7 +125,7 @@ export class RunCard {
       li.toggleClass('is-done', i < cur);
       li.toggleClass('is-active', i === cur);
       li.toggleClass('is-pending', i > cur);
-      setText(li, d.id === 'transcribe' && i === cur && s.segmentCount > 0 ? `전사 ${Math.min(s.segmentIndex + 1, s.segmentCount)}/${s.segmentCount}` : d.label);
+      setText(li, d.id === 'transcribe' && i === cur && s.stage === 'speakers' ? '화자 맞추기' : d.id === 'transcribe' && i === cur && s.segmentCount > 0 ? `전사 ${Math.min(s.segmentIndex + 1, s.segmentCount)}/${s.segmentCount}` : d.label);
     });
     setText(r.status, statusText(s));
     r.bar.value = s.fraction;
@@ -144,6 +146,7 @@ export class RunCard {
     }
     setText(r.cancel, o ? '취소' : '중단');
     r.cancel.disabled = s.phase === 'cancelling';
+    r.skip.toggleClass('r2p-hidden', !(s.stage === 'speakers' && s.phase === 'running'));
   }
 
   // ---------------------------------------------------------------- finished

@@ -19,6 +19,7 @@ const snap = (o: Partial<RunSnapshot>): RunSnapshot => ({
   hiddenSecLast: 0,
   waitingBackground: false,
   outage: null,
+  voice: null,
   outageGaveUpMin: null,
   resumed: false,
   targetPath: null,
@@ -27,6 +28,10 @@ const snap = (o: Partial<RunSnapshot>): RunSnapshot => ({
 });
 
 describe('statusText', () => {
+  it('shows the speaker-matching progress', () => {
+    expect(statusText(snap({ stage: 'speakers', voice: { done: 12, total: 80 } }))).toBe('화자 맞추는 중 (12/80)');
+    expect(statusText(snap({ stage: 'speakers', voice: { done: 0, total: 0 } }))).toBe('화자 맞추는 중 (목소리 모델 준비)');
+  });
   it('shows the stage and segment numbers', () => {
     expect(statusText(snap({}))).toBe('전사 중 · 구간 3/5');
     expect(statusText(snap({ step: 'summarize' }))).toContain('내용 정리 중');

@@ -26,6 +26,7 @@ export function stepOf(stage: RecordingStage | 'start', prev: StepId | null): St
     case 'plan':
       return 'split';
     case 'transcribe':
+    case 'speakers':
     case 'stitch':
       return 'transcribe';
     case 'summarize':

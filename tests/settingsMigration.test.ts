@@ -65,4 +65,13 @@ describe('autoResummarizeAfterSpeakers', () => {
     expect(({ ...DEFAULT_SETTINGS, ...bad }).autoResummarizeAfterSpeakers).toBe(true);
     expect((migrateSettings({ autoResummarizeAfterSpeakers: false }) as Record<string, unknown>).autoResummarizeAfterSpeakers).toBe(false);
   });
+
+  it('keeps a valid voiceSpeakers choice and drops an invalid value so the default applies', () => {
+    expect(migrateSettings({ settingsVersion: 2, voiceSpeakers: 'off' })?.voiceSpeakers).toBe('off');
+    expect(migrateSettings({ settingsVersion: 2, voiceSpeakers: 'always' })?.voiceSpeakers).toBe('always');
+    const bad = migrateSettings({ settingsVersion: 2, voiceSpeakers: 'sometimes', voiceDownloadOk: 'yes' });
+    expect(bad).not.toHaveProperty('voiceSpeakers');
+    expect(bad).not.toHaveProperty('voiceDownloadOk');
+    expect(migrateSettings({ settingsVersion: 2, voiceDownloadOk: true })?.voiceDownloadOk).toBe(true);
+  });
 });

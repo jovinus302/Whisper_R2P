@@ -39,6 +39,8 @@ export type RecordingStage = PipelineStage | FinalizeStage;
 
 export interface RecordingProgress {
   stage: RecordingStage;
+  /** Speaker-matching progress (stage 'speakers'). */
+  voice?: { done: number; total: number };
   /** Segment being transcribed (0-based), 0 otherwise. */
   segmentIndex: number;
   segmentCount: number;
@@ -65,6 +67,10 @@ export interface ProcessRecordingOptions {
   onJob?: (job: JobState) => void;
   /** Automatic retrying of an unavailable server was given up: stop walking the segments. */
   outageGaveUp?: () => boolean;
+  /** The user chose to skip the speaker-matching stage. */
+  voiceSkip?: () => boolean;
+  /** A message about the speaker-matching stage for the user. */
+  onNotice?: (text: string) => void;
 }
 
 export type ProcessRecordingResult =
@@ -175,7 +181,7 @@ export async function processRecording(
   const emit = (stage: RecordingStage, segmentIndex = 0): void => opts.onProgress?.({ stage, segmentIndex, segmentCount });
 
   const t = await transcribeRecording(
-    { llm: deps.transcribeLlm, jobs: deps.jobs, settings: deps.settings },
+    { llm: deps.transcribeLlm, jobs: deps.jobs, settings: deps.settings, voice: deps.voice },
     source,
     {
       glossary: vocab.terms,
@@ -187,6 +193,8 @@ export async function processRecording(
       onJob: opts.onJob,
       beforeTranscribe: (job) => keepAudioCopy(deps, source, job),
       outageGaveUp: opts.outageGaveUp,
+      voiceSkip: opts.voiceSkip,
+      onNotice: opts.onNotice,
       onProgress: (p: PipelineProgress) => {
         segmentCount = p.segmentCount || segmentCount;
         opts.onProgress?.(p);

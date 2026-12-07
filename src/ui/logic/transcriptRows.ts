@@ -39,12 +39,13 @@ export function formatClock(sec: number): string {
 export interface GapNote {
   startSec: number;
   endSec: number;
-  kind: 'truncated' | 'collapsed' | 'failed';
+  kind: 'truncated' | 'collapsed' | 'repeated' | 'failed';
   text: string;
 }
 
 const TRUNCATED_RE = /끊겼/;
 const COLLAPSED_RE = /깨져/;
+const REPEATED_RE = /반복/;
 
 /** Transcript gaps -> notes for the user. Quality warnings and failed ranges; everything is sorted by start. */
 export function gapNote(g: Pick<TranscriptGap, 'startSec' | 'endSec' | 'reason'>): GapNote {
@@ -53,6 +54,7 @@ export function gapNote(g: Pick<TranscriptGap, 'startSec' | 'endSec' | 'reason'>
   if (COLLAPSED_RE.test(g.reason)) {
     return { startSec: g.startSec, endSec: g.endSec, kind: 'collapsed', text: `${range} 구간의 일부가 빠졌을 수 있습니다` };
   }
+  if (REPEATED_RE.test(g.reason)) return { startSec: g.startSec, endSec: g.endSec, kind: 'repeated', text: `${range} 구간에 같은 말이 반복됐을 수 있습니다` };
   return { startSec: g.startSec, endSec: g.endSec, kind: 'failed', text: `${range} 구간은 전사하지 못했습니다` };
 }
 

@@ -19,7 +19,9 @@ import {
   onSegmentEvent,
   overallFraction,
   perSegmentSec,
+  SAVE_SEC,
   stepOf,
+  SUMMARIZE_SEC,
   type SegmentTimer,
   type StepId,
 } from './logic/progress';
@@ -94,6 +96,9 @@ type Request = { kind: 'recording'; req: RecordingRequest; opts: RerunOptions } 
 
 const nowSec = (): number => performance.now() / 1000;
 
+/** Voice-stage messages already shown in this session (each at most once). */
+const shownVoiceNotices = new Set<string>();
+
 /**
  * One processing run at a time, owned by the plugin: it keeps going when the modal that started it is closed or the user
  * navigates. Modals and the R2P view are only views over `snapshot()`.
@@ -117,6 +122,9 @@ export class RunController {
   private firstCount = 0;
   private grew = false;
   private note: 'retry' | 'split' | null = null;
+  private voice: { done: number; total: number } | null = null;
+  private voiceStartedAt = 0;
+  private voiceSkipped = false;
   private stepStartedAt = 0;
   private segTimer: SegmentTimer | null = null;
   private timerHiddenAtStart = 0;
@@ -225,6 +233,13 @@ export class RunController {
     this.emit();
   }
 
+  /** "건너뛰기": the speaker-matching stage of this run stops and the model's labels are kept (stored in the job). */
+  skipVoice(): void {
+    if (!this.running || this.stage !== 'speakers' || this.voiceSkipped) return;
+    this.voiceSkipped = true;
+    this.emit();
+  }
+
   /** "지금 다시 시도": ends the wait for an unavailable server at once. */
   retryNow(): void {
     this.outage?.retryNow();
@@ -274,6 +289,8 @@ export class RunController {
     this.firstCount = 0;
     this.grew = false;
     this.note = null;
+    this.voice = null;
+    this.voiceSkipped = false;
     this.segTimer = null;
     this.observed = [];
     this.fraction = 0;
@@ -343,6 +360,12 @@ export class RunController {
         onPlanMismatch: this.hooks.confirmPlanMismatch,
         onJob: (job) => (this.job = job),
         outageGaveUp: () => this.outage?.exhausted === true,
+        voiceSkip: () => this.voiceSkipped,
+        onNotice: (text) => {
+          if (shownVoiceNotices.has(text)) return;
+          shownVoiceNotices.add(text);
+          new Notice(text, 10000);
+        },
         onProgress: (p) => this.onProgress(p, req.segmentAudioSec),
       },
     );
@@ -415,6 +438,12 @@ export class RunController {
     this.step = stepOf(p.stage, prev);
     if (this.step !== prev) this.stepStartedAt = t;
     this.stage = p.stage;
+    if (p.stage === 'speakers') {
+      if (this.voice === null) this.voiceStartedAt = t;
+      this.voice = p.voice ?? this.voice ?? { done: 0, total: 0 };
+    } else {
+      this.voice = null;
+    }
     this.hiddenSecLast = 0;
     if (p.segmentCount > 0) {
       if (this.firstCount === 0) this.firstCount = p.segmentCount;
@@ -494,7 +523,7 @@ export class RunController {
     const sinceStep = Math.max(0, t - this.stepStartedAt);
     const sinceSeg = this.segTimer ? Math.max(0, t - this.segTimer.startedAtSec - (hidden - this.timerHiddenAtStart)) : 0;
     const per = perSegmentSec({ observedSegSec: this.observed, segmentAudioSec: this.segmentAudioSec });
-    const remaining =
+    let remaining =
       kind === 'pasted' && this.step === 'summarize'
         ? estimateRemainingSec({ step: 'summarize', segmentIndex: 0, segmentCount: 0, observedSegSec: [], segmentAudioSec: null, sinceStepStartSec: sinceStep, includeSummarize: true })
         : estimateRemainingSec({
@@ -506,6 +535,13 @@ export class RunController {
             sinceStepStartSec: this.step === 'transcribe' ? sinceSeg : sinceStep,
             includeSummarize: true,
           });
+    if (this.stage === 'speakers' && this.voice) {
+      const { done, total } = this.voice;
+      const perUnit = done > 0 ? Math.max(0, t - this.voiceStartedAt) / done : 0;
+      // The step is estimated from its own pace once it has one; until then only the later steps are counted.
+      const left = total > 0 && done > 0 ? perUnit * (total - done) : 0;
+      remaining = left + SUMMARIZE_SEC + SAVE_SEC;
+    }
     const within = this.step === 'transcribe' ? sinceSeg / per : this.step === 'summarize' ? sinceStep / 60 : this.step === 'save' ? sinceStep / 20 : 0;
     this.fraction = Math.max(this.fraction, overallFraction(this.step, this.segIndex, this.segCount, kind, within));
     const title = r?.kind === 'recording' ? r.req.form.title.trim() || r.req.file.name.replace(/\.[A-Za-z0-9]{1,5}$/, '') : r?.req.form.title.trim() || '붙여넣은 전사문';
@@ -518,6 +554,7 @@ export class RunController {
       stage: this.stage,
       segmentIndex: this.segIndex,
       segmentCount: this.segCount,
+      voice: this.stage === 'speakers' ? this.voice : null,
       note: this.note,
       grew: this.grew,
       elapsedSec: Math.max(0, t - this.startedAt),

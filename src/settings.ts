@@ -16,6 +16,8 @@ import {
   parseNumberField,
   setupSteps,
 } from './ui/logic/settingsLogic';
+import { VOICE_ASSETS, VOICE_TOTAL_MB, type AssetCheck } from './voice/assets';
+import type { VoiceHost } from './voice/host';
 import { getCachedModels, refreshModels } from './ui/modelCache';
 
 /** Lists available model ids for an endpoint (real implementation comes from the gateway module). */
@@ -27,6 +29,7 @@ export interface SettingsHost extends Plugin {
   saveSettings(): Promise<void>;
   buildDeps(): AppDeps;
   openView(route?: Route): Promise<void>;
+  voiceHost: VoiceHost;
 }
 
 interface ModelRow {
@@ -483,6 +486,7 @@ export class R2PSettingTab extends PluginSettingTab {
           await this.save();
         }),
       );
+    this.voiceSettings(containerEl);
     new Setting(containerEl).setName('자동 정리').setHeading();
     new Setting(containerEl)
       .setName('회의 제목 자동 생성')
@@ -625,6 +629,71 @@ export class R2PSettingTab extends PluginSettingTab {
       get: () => s.maxPromptChars,
       set: (v) => (s.maxPromptChars = v),
     });
+  }
+
+  /** 목소리로 화자 맞추기 (실험적): mode, model files status, download / delete, manual install. */
+  private voiceSettings(el: HTMLElement): void {
+    const s = this.s;
+    new Setting(el).setName('화자 맞추기 (실험적)').setHeading();
+    new Setting(el)
+      .setName('목소리로 화자 맞추기')
+      .setDesc('전사가 끝난 뒤, 녹음 속 목소리로 같은 사람을 다시 묶어 “화자N” 표시를 바로잡습니다. 이 기기 안에서만 처리하며 녹음이나 목소리 정보를 서버로 보내거나 저장하지 않습니다. 자동 = 구간이 2개 이상인 녹음, 항상 = 모든 녹음, 끔 = 전사 결과의 화자 표시를 그대로 씁니다. 긴 녹음은 몇 분 걸릴 수 있고, 진행 중에 “건너뛰기”를 누를 수 있습니다. 기본값: 자동')
+      .addDropdown((d) =>
+        d
+          .addOption('auto', '자동')
+          .addOption('always', '항상')
+          .addOption('off', '끔')
+          .setValue(s.voiceSpeakers)
+          .onChange(async (v) => {
+            s.voiceSpeakers = v === 'always' || v === 'off' ? v : 'auto';
+            await this.save();
+          }),
+      );
+    const row = new Setting(el).setName('목소리 모델 파일').setDesc('확인하는 중…');
+    const paint = (c: AssetCheck | null, busy = false): void => {
+      row.clear();
+      row.setName('목소리 모델 파일');
+      row.setDesc(
+        c === null
+          ? '확인하는 중…'
+          : c.ok
+            ? '설치됨 (크기·해시 확인 완료)'
+            : `설치되지 않음 · 처음 필요할 때 약 ${VOICE_TOTAL_MB}MB를 GitHub 릴리스에서 한 번 내려받습니다 (확인 후).${c.reason === 'missing' ? '' : ' 파일이 올바르지 않아 사용하지 않습니다.'}`,
+      );
+      if (c && !c.ok) {
+        row.addButton((b) =>
+          b
+            .setButtonText(busy ? '내려받는 중…' : '내려받기')
+            .setDisabled(busy)
+            .onClick(async () => {
+              paint(c, true);
+              try {
+                await this.host.voiceHost.download();
+                s.voiceDownloadOk = true;
+                await this.save();
+              } catch (e) {
+                new Notice(`내려받지 못했습니다: ${e instanceof Error ? e.message : String(e)}`, 8000);
+              }
+              paint(await this.host.voiceHost.status());
+            }),
+        );
+      }
+      if (c?.ok) {
+        row.addButton((b) =>
+          b.setButtonText('삭제').onClick(async () => {
+            await this.host.voiceHost.remove();
+            paint(await this.host.voiceHost.status());
+          }),
+        );
+      }
+    };
+    paint(null);
+    void this.host.voiceHost.status().then(paint, () => paint({ ok: false, reason: 'missing', file: '' }));
+    const dir = this.host.voiceHost.assets.dir;
+    const manual = new Setting(el).setName('직접 설치').setDesc(
+      `회사 네트워크 등으로 내려받을 수 없으면 릴리스(0.2.19)에서 아래 파일을 받아 이 폴더에 넣으세요: ${dir}/ — ${VOICE_ASSETS.map((a) => `${a.name} (${a.bytes} 바이트, SHA-256 ${a.sha256})`).join(' · ')}. 해시가 다르면 사용하지 않습니다. 모델: 3D-Speaker CAM++ (Apache-2.0), 실행 엔진: onnxruntime-web (MIT).`,
+    );
+    manual.descEl.addClass('r2p-voice-manual');
   }
 
   private langSetting(el: HTMLElement, name: string, desc: string, get: () => string, set: (v: string) => void, def: string): void {

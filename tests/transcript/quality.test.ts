@@ -15,8 +15,10 @@ const turns = (until: number, every = 20, chars = 60): Utterance[] =>
   Array.from({ length: Math.floor(until / every) + 1 }, (_, i) => ({
     startSec: i * every,
     speaker: `화자${(i % 2) + 1}`,
-    text: 'ㄱ'.repeat(chars),
+    text: uniq(i, chars),
   })).filter((u) => u.startSec <= until);
+/** Distinct text per index (a real transcript never repeats itself, which the `repeated` check relies on). */
+const uniq = (i: number, n: number): string => Array.from({ length: n }, (_, j) => String.fromCharCode(0xac00 + ((i * 131 + j * 17 + ((i * j) % 7)) % 2000))).join('');
 const noQuiet = { tailQuiet: false };
 
 describe('assessSegment', () => {
@@ -34,7 +36,7 @@ describe('assessSegment', () => {
 
   it('truncated at its tail-gap boundary (max(60 s, 10 % of the clip))', () => {
     // D = 900: the allowed gap is 90 s; padding keeps the other rules quiet
-    const at = (gap: number) => assessSegment({ utterances: [...turns(300, 20, 200), { startSec: 900 - gap, speaker: '화자1', text: 'ㄱ'.repeat(200) }] }, item(900), noQuiet);
+    const at = (gap: number) => assessSegment({ utterances: [...turns(300, 20, 200), { startSec: 900 - gap, speaker: '화자1', text: uniq(999, 200) }] }, item(900), noQuiet);
     expect(at(89).flags).toEqual([]);
     expect(at(91).flags).toEqual(['truncated']);
     // D = 300: the 60 s floor applies (10 % would be only 30 s)
@@ -97,5 +99,33 @@ describe('assessSegment', () => {
     expect(q.utterancesPerMin).toBe(0);
     expect(q.charsPerMin).toBe(0);
     expect(q.maxUtteranceShare).toBe(0);
+  });
+
+  describe('repeated', () => {
+    const loop = (n: number, every = 4): Utterance[] =>
+      Array.from({ length: n }, (_, i) => ({ startSec: i * every, speaker: '화자1', text: '네 알겠습니다 그렇게 하겠습니다 감사합니다' }));
+    it('fires on a looping reply (the same utterance again and again)', () => {
+      expect(assessSegment({ utterances: loop(100) }, item(420), noQuiet).flags).toContain('repeated');
+    });
+    it('fires when most 20-character shingles repeat inside long utterances', () => {
+      const chunk = uniq(5, 60);
+      const us: Utterance[] = Array.from({ length: 12 }, (_, i) => ({ startSec: i * 25, speaker: '화자1', text: `${uniq(100 + i, 8)}${chunk}${chunk}` }));
+      expect(assessSegment({ utterances: us }, item(300), noQuiet).flags).toContain('repeated');
+    });
+    it('fires on far too much text per minute', () => {
+      const us: Utterance[] = Array.from({ length: 30 }, (_, i) => ({ startSec: i * 5, speaker: '화자1', text: uniq(i, 100) }));
+      expect(assessSegment({ utterances: us }, item(150), noQuiet).flags).toContain('repeated');
+    });
+    it('does not fire on ordinary distinct speech, including a few repeated acknowledgements', () => {
+      const us = turns(880, 8, 60);
+      us[3].text = '네 알겠습니다 감사합니다';
+      us[9].text = '네 알겠습니다 감사합니다';
+      us[20].text = '네 알겠습니다 감사합니다';
+      const q = assessSegment({ utterances: us, finishReason: 'stop' }, item(900), noQuiet);
+      expect(q.flags).toEqual([]);
+    });
+    it('is not applied to clips under a minute', () => {
+      expect(assessSegment({ utterances: loop(10, 2) }, item(40), noQuiet).flags).not.toContain('repeated');
+    });
   });
 });

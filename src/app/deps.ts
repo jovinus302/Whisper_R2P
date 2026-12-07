@@ -1,5 +1,6 @@
 import type { AudioCache } from '../jobs/audioCache';
 import type { JobStore } from '../jobs/store';
+import type { VoiceDeps } from '../voice/runVoice';
 import type { LlmClient, R2PSettings, VaultAdapter } from '../types';
 import { notesConfigFromSettings, type NotesConfig } from '../vault';
 
@@ -14,6 +15,8 @@ export interface AppDeps {
   /** Temporary copy of the audio of unfinished jobs; absent = no copies are kept. */
   audioCache?: AudioCache;
   settings: R2PSettings;
+  /** Speaker matching by voice; absent = never runs. */
+  voice?: VoiceDeps;
   now: () => Date;
   /** Called after settings fields were changed by the controller (e.g. `scaffolded`), so the host can persist them. */
   persistSettings?: () => Promise<void>;

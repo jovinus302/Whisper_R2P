@@ -14,7 +14,8 @@ import { continuityFrom, stitchTranscript, transcribeSegment } from '../transcri
 import type { PreviousHints, TranscribedSegment } from '../transcript';
 import { assessSegment, clipSeconds } from '../transcript/quality';
 import { planMatches } from '../jobs/store';
-import type { JobState, JobStore, SplitReason } from '../jobs/store';
+import type { JobState, JobStore, JobVoice, SplitReason } from '../jobs/store';
+import { applyVoiceLabels, labelsUsed, runVoice, VOICE_ALGO, type VoiceDeps, type VoicePart } from '../voice/runVoice';
 import type {
   AudioInfo,
   AudioSource,
@@ -34,9 +35,11 @@ export interface PipelineDeps {
   llm: LlmClient;
   jobs: JobStore;
   settings: R2PSettings;
+  /** Speaker matching by voice (src/voice); absent = the stage never runs (tests, scripts without a model). */
+  voice?: VoiceDeps;
 }
 
-export type PipelineStage = 'inspect' | 'plan' | 'transcribe' | 'stitch' | 'done';
+export type PipelineStage = 'inspect' | 'plan' | 'transcribe' | 'speakers' | 'stitch' | 'done';
 
 export interface PipelineProgress {
   stage: PipelineStage;
@@ -46,6 +49,8 @@ export interface PipelineProgress {
   segmentCount: number;
   /** Why this segment is being requested again: 'retry' (same audio again) or 'split' (a smaller piece after a split). */
   note?: 'retry' | 'split';
+  /** Progress of the speaker-matching stage: embedded units / units. */
+  voice?: { done: number; total: number };
 }
 
 /** Cooperative cancellation flag; an `AbortSignal` satisfies this. */
@@ -69,6 +74,10 @@ export interface TranscribeRecordingOptions {
    * failed and the walk stops (the remaining segments would only wait and fail the same way).
    */
   outageGaveUp?: () => boolean;
+  /** True once the user chose to skip the speaker-matching stage: the model's labels are kept for this job. */
+  voiceSkip?: () => boolean;
+  /** A message for the user about the speaker-matching stage (at most one per step; the caller de-duplicates per session). */
+  onNotice?: (text: string) => void;
   /** Overrides settings.transcribe.model. */
   model?: string;
   glossary?: string[];
@@ -145,8 +154,8 @@ export async function transcribeRecording(
   opts: TranscribeRecordingOptions = {},
 ): Promise<TranscribeRecordingResult> {
   const { llm, jobs, settings } = deps;
-  const emit = (stage: PipelineStage, segmentIndex = 0, segmentCount = 0, note?: PipelineProgress['note']) =>
-    opts.onProgress?.({ stage, segmentIndex, segmentCount, ...(note ? { note } : {}) });
+  const emit = (stage: PipelineStage, segmentIndex = 0, segmentCount = 0, note?: PipelineProgress['note'], voice?: PipelineProgress['voice']) =>
+    opts.onProgress?.({ stage, segmentIndex, segmentCount, ...(note ? { note } : {}), ...(voice ? { voice } : {}) });
 
   emit('inspect');
   const info = await inspectAudio(source);
@@ -167,6 +176,21 @@ export async function transcribeRecording(
     if (!job) job = await jobs.createJob(info.fingerprint, source.name, plan);
     opts.onJob?.(job);
     await opts.beforeTranscribe?.(job);
+
+    // Speaker matching by voice: make sure the model files are usable BEFORE the long transcription (a download may ask).
+    const voiceMode = settings.voiceSpeakers ?? 'auto';
+    const voiceDeps = voiceMode === 'off' ? undefined : deps.voice;
+    let prep: ReturnType<VoiceDeps['prepare']> | null = null;
+    const getPrep = (): NonNullable<typeof prep> => (prep ??= voiceDeps!.prepare());
+    let prepNoticed = false;
+    const noticePrep = (r: Awaited<ReturnType<VoiceDeps['prepare']>>): void => {
+      if (r.ok || prepNoticed) return;
+      prepNoticed = true;
+      if (r.reason !== 'declined') opts.onNotice?.(r.message ?? NOTICE_NO_MODEL);
+    };
+    if (voiceDeps && (voiceMode === 'always' || job.plan.items.length >= 2) && !voiceReusable(job.voice, voiceDeps)) {
+      noticePrep(await getPrep());
+    }
 
     const model = opts.model ?? settings.transcribe.model;
     const tailCount = opts.tailCount ?? 6;
@@ -379,8 +403,34 @@ export async function transcribeRecording(
       .map((s) => ({ index: s.index, error: s.error ?? 'not transcribed' }));
     if (failed.length > 0 && !opts.allowGaps) return { status: 'partial', failed, info, job };
 
+    let voiceLabels: (string | null)[][] | undefined;
+    if (voiceDeps) {
+      const done: VoicePart[] = job.segments.flatMap((s, pos) =>
+        s.status === 'done' && s.result ? [{ pos, item: job.plan.items[pos], utterances: s.result.utterances }] : [],
+      );
+      if (labelsUsed(done) >= 2 && (voiceMode === 'always' || done.length >= 2)) {
+        const jv = job.voice;
+        if (!voiceReusable(jv, voiceDeps)) {
+          const prepared = await getPrep();
+          noticePrep(prepared);
+          const outcome = await voiceStage(voiceDeps, prepared, source, info, done, opts, (p) =>
+            emit('speakers', 0, job!.plan.items.length, undefined, p),
+          );
+          if (outcome === 'cancelled') return { status: 'cancelled', info, job };
+          await jobs.setVoice(job, outcome);
+          if (outcome.status === 'failed') opts.onNotice?.(NOTICE_FAILED);
+        }
+        if (job.voice?.status === 'applied') voiceLabels = job.voice.labels;
+      }
+    }
+
     emit('stitch', 0, job.plan.items.length);
-    const parts: SegmentTranscript[] = job.segments.flatMap((s) => (s.status === 'done' && s.result ? [s.result] : []));
+    const parts: SegmentTranscript[] = voiceLabels
+      ? applyVoiceLabels(
+          job.segments.flatMap((s, pos) => (s.status === 'done' && s.result ? [{ part: s.result, pos }] : [])),
+          voiceLabels,
+        )
+      : job.segments.flatMap((s) => (s.status === 'done' && s.result ? [s.result] : []));
     const transcript = stitchTranscript(parts, job.plan, info.durationSec);
     if (!transcript.model) transcript.model = model;
     const warnings = flaggedParts(job, transcript);
@@ -392,8 +442,60 @@ export async function transcribeRecording(
   }
 }
 
+export const NOTICE_NO_MODEL = '목소리 모델 파일이 없어 전사 결과의 화자 표시를 그대로 사용합니다.';
+export const NOTICE_FAILED = '목소리로 화자를 맞추지 못해 전사 결과의 화자 표시를 그대로 사용합니다.';
+
+/** Stored labels are valid for the same algorithm and model; a missing model or a failure is tried again. */
+function voiceReusable(v: JobVoice | undefined, deps: VoiceDeps): boolean {
+  if (!v || v.algo !== VOICE_ALGO || v.model !== deps.modelId) return false;
+  if (v.status === 'failed') return false;
+  if (v.status === 'skipped' && v.reason?.startsWith('assets:')) return false;
+  return true;
+}
+
+type VoiceStored = Omit<JobVoice, 'at' | 'v'>;
+
+/** Runs the stage; returns what to store in job.voice, or 'cancelled' (nothing is stored). */
+async function voiceStage(
+  voice: VoiceDeps,
+  prepared: Awaited<ReturnType<VoiceDeps['prepare']>>,
+  source: AudioSource,
+  info: AudioInfo,
+  parts: VoicePart[],
+  opts: TranscribeRecordingOptions,
+  progress: (p: { done: number; total: number }) => void,
+): Promise<VoiceStored | 'cancelled'> {
+  const base = { algo: VOICE_ALGO, model: voice.modelId };
+  if (!prepared.ok) return { ...base, status: 'skipped', reason: `assets:${prepared.reason}` };
+  if (opts.signal?.aborted) return 'cancelled';
+  if (opts.voiceSkip?.()) return { ...base, status: 'skipped', reason: 'user' };
+  progress({ done: 0, total: 0 });
+  let embedder;
+  try {
+    embedder = await voice.load();
+  } catch (e) {
+    return { ...base, status: 'failed', reason: errMessage(e) };
+  }
+  try {
+    const r = await runVoice(parts, {
+      embedder,
+      pcm: voice.pcm(source, info),
+      cancelled: () => opts.signal?.aborted === true,
+      skipped: opts.voiceSkip,
+      onProgress: (done, total) => progress({ done, total }),
+    });
+    if (r.status === 'cancelled') return 'cancelled';
+    return { ...base, status: r.status, ...(r.reason ? { reason: r.reason } : {}), ...(r.labels ? { labels: r.labels } : {}), ...(r.stats ? { stats: r.stats } : {}) };
+  } catch (e) {
+    return { ...base, status: 'failed', reason: errMessage(e) };
+  } finally {
+    embedder.dispose();
+  }
+}
+
 const GAP_TRUNCATED = '이 구간의 전사가 중간에 끊겼을 수 있습니다';
 const GAP_COLLAPSED = '이 구간의 전사 형식이 깨져 일부가 빠졌을 수 있습니다';
+const GAP_REPEATED = '이 구간의 전사에 같은 말이 반복됐을 수 있습니다';
 
 /** Adds a gap entry for every accepted-but-flagged segment and returns the matching warnings. */
 function flaggedParts(job: JobState, transcript: Transcript): SegmentWarning[] {
@@ -408,6 +510,10 @@ function flaggedParts(job: JobState, transcript: Transcript): SegmentWarning[] {
     if (flags.includes('collapsed')) {
       from = item.startSec;
       transcript.gaps.push({ startSec: item.startSec, endSec: item.endSec, reason: GAP_COLLAPSED });
+    }
+    if (flags.includes('repeated')) {
+      from = Math.min(from, item.startSec);
+      transcript.gaps.push({ startSec: item.startSec, endSec: item.endSec, reason: GAP_REPEATED });
     }
     if (flags.includes('truncated')) {
       const start = Math.min(Math.max(lastGlobal, item.startSec), item.endSec);

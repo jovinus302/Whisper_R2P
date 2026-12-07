@@ -59,7 +59,7 @@ export interface Utterance {
 }
 
 /** Quality problems detected in a transcribed segment (see transcript/quality). */
-export type QualityFlag = 'truncated' | 'collapsed';
+export type QualityFlag = 'truncated' | 'collapsed' | 'repeated';
 
 /** Metrics and flags of one transcribed segment. A clean result has `flags: []`. */
 export interface SegmentQuality {
@@ -216,6 +216,13 @@ export interface R2PSettings {
   autoCreateProject: boolean;
   /** Re-make the summary once, automatically, when every speaker of a meeting summarized under generic labels got a name. */
   autoResummarizeAfterSpeakers: boolean;
+  /**
+   * Experimental: re-assign speaker labels from the voices (local embedding model) after transcription.
+   * 'auto' = recordings of two or more segments, 'always' = also single-segment ones, 'off' = keep the model's labels.
+   */
+  voiceSpeakers: 'auto' | 'always' | 'off';
+  /** The one-time confirmation to download the voice model files (about 40 MB) was given on this device. */
+  voiceDownloadOk: boolean;
   /** Start processing as soon as a recording is picked (details stay under a collapsed section). */
   quickStart: boolean;
   /** Replace the glossary's wrong forms by the right ones in new transcripts (before summary, title and project choice). */
@@ -259,6 +266,8 @@ export const DEFAULT_SETTINGS: R2PSettings = {
   autoResummarizeAfterSpeakers: true,
   quickStart: true,
   glossaryAutoFix: true,
+  voiceSpeakers: 'auto',
+  voiceDownloadOk: false,
   glossary: [],
   scaffolded: false,
 };

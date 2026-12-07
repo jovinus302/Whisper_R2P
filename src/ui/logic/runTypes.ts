@@ -54,6 +54,8 @@ export interface RunSnapshot {
   stage: RecordingStage | 'start';
   segmentIndex: number;
   segmentCount: number;
+  /** Speaker matching by voice is running (stage 'speakers'): units embedded / units; total 0 while the model loads. */
+  voice: { done: number; total: number } | null;
   /** The segment in progress is being asked again ('retry') or was split into smaller pieces ('split'). */
   note: 'retry' | 'split' | null;
   /** The segment count grew while the run was in progress. */

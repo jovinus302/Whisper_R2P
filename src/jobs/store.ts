@@ -33,6 +33,24 @@ export interface SegmentState {
   history?: Array<{ outcome: string; flags?: string[]; at: number }>;
 }
 
+/**
+ * Result of the speaker-matching stage (src/voice). Labels only: voice embeddings are never stored. Cleared whenever a
+ * segment result changes (saveSegmentResult, splitSegment), because the labels depend on all of them.
+ */
+export interface JobVoice {
+  v: 1;
+  /** Algorithm + parameter hash; stored labels of another algorithm are recomputed. */
+  algo: string;
+  /** Hash prefix of the model file. */
+  model: string;
+  status: 'applied' | 'kept-model' | 'skipped' | 'failed';
+  reason?: string;
+  /** Per segment position, per utterance: the voice label or null (keep the model's label). Only when applied. */
+  labels?: (string | null)[][];
+  stats?: Record<string, number>;
+  at: number;
+}
+
 export interface JobState {
   version: 1;
   fingerprint: string;
@@ -44,6 +62,8 @@ export interface JobState {
   learnedMaxBytes?: number;
   segments: SegmentState[];
   stitched: Transcript | null;
+  /** Speaker matching by voice (see JobVoice); absent = not run for the current segment results. */
+  voice?: JobVoice;
   summary: unknown;
   notes: string[];
   createdAt: number;
@@ -151,6 +171,14 @@ export class JobStore {
     seg.result = result;
     delete seg.error;
     delete job.stopReason;
+    delete job.voice;
+    await this.persist(job);
+  }
+
+  /** Stores (or clears) the result of the speaker-matching stage. */
+  async setVoice(job: JobState, voice: Omit<JobVoice, 'at' | 'v'> | null): Promise<void> {
+    if (voice === null) delete job.voice;
+    else job.voice = { v: 1, ...voice, at: this.now() };
     await this.persist(job);
   }
 
@@ -237,6 +265,7 @@ export class JobStore {
     job.plan = { ...job.plan, items };
     job.segments = [...job.segments.slice(0, stateAt), ...subStates, ...after];
     job.stitched = null;
+    delete job.voice;
     delete job.completedAt;
     await this.persist(job);
   }
