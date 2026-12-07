@@ -16,9 +16,10 @@ export interface BenchOptions {
   parityRef?: string; // vault path of {clips:[{start,end,emb}]} computed on the PC from ffmpeg-decoded audio
   skipThroughput?: boolean;
   decode?: 'auto' | 'decode' | 'webcodecs';
+  preRoll?: number; // seconds decoded before a clip and dropped (AAC priming), default 0.25
 }
 
-const PRE_ROLL = 0.25;
+let PRE_ROLL = 0.25;
 const SR = 16000;
 const cos = (a: ArrayLike<number>, b: ArrayLike<number>): number => {
   let s = 0;
@@ -136,6 +137,7 @@ export async function runVoiceBench(app: App, o: BenchOptions): Promise<Record<s
   const info = await inspectAudio(source);
   res.audio = { durationSec: Math.round(info.durationSec), sampleRate: info.sampleRate, channels: info.channels, bytes: file.size };
 
+  PRE_ROLL = o.preRoll ?? 0.25;
   const dpath = o.decode ?? 'auto';
   let decoder: Decoder = (b) => viaDecodeAudioData(b);
   let decoderName = 'decodeAudioData';
@@ -164,12 +166,15 @@ export async function runVoiceBench(app: App, o: BenchOptions): Promise<Record<s
   if (o.parityRef) {
     const ref = JSON.parse(await ad.read(o.parityRef)) as { clips: { start: number; end: number; emb: number[] }[] };
     const cs: number[] = [];
+    const each: number[] = [];
     for (const c of ref.clips) {
       const pcm = await decodeRange(c.start, c.end, decoder);
       const e = await emb.embed(pcm);
       cs.push(cos(e, c.emb));
+      each.push(+cos(e, c.emb).toFixed(4));
     }
     cs.sort((a, b) => a - b);
+    res.parityEach = each;
     res.parity = { n: cs.length, cosMin: +cs[0].toFixed(5), cosMedian: +cs[cs.length >> 1].toFixed(5), cosMax: +cs[cs.length - 1].toFixed(5) };
   }
 
