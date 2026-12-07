@@ -178,7 +178,7 @@ export function applyClovaSpeakers(deps: AppDeps, preview: ClovaSpeakerPreview):
     if (plan.changed.length > 0 && !isWholeRename(transcript.utterances.map((u) => u.speaker), plan.finalSpeakers)) {
       const stale = await markSummaryStale(d, preview.meetingPath);
       if (stale.warning) warnings.push(stale.warning);
-      else summaryStale = true;
+      else summaryStale = stale.written.length > 0;
     }
 
     // Titles often show up only once the labels have names: re-decide an absent/automatic meeting kind (rules only).

@@ -503,6 +503,15 @@ export class R2PSettingTab extends PluginSettingTab {
         }),
       );
     new Setting(containerEl)
+      .setName('화자 지정 후 요약 다시 만들기')
+      .setDesc('전사 직후 만든 요약은 이름 없는 화자(화자1, 화자2…) 기준입니다. 켜 두면 모든 화자에 이름을 지정했을 때 요약을 한 번 자동으로 다시 만듭니다(모델 호출 1~2회). 직접 고친 요약과 검토 완료 회의는 자동으로 바꾸지 않습니다.')
+      .addToggle((t) =>
+        t.setValue(s.autoResummarizeAfterSpeakers).onChange(async (v) => {
+          s.autoResummarizeAfterSpeakers = v;
+          await this.save();
+        }),
+      );
+    new Setting(containerEl)
       .setName('녹음 파일을 고르면 바로 시작')
       .setDesc('파일을 고르면 제목·프로젝트·참석자를 자동으로 정해 바로 처리합니다. 직접 정하려면 ‘세부 지정’을 먼저 펼치세요.')
       .addToggle((t) =>

@@ -28,6 +28,11 @@ export async function runResummarize(host: ViewHost, path: string, onDone?: () =
     new Notice('이 회의의 분석이 진행 중입니다. 끝난 뒤에 다시 시도해 주세요.', 6000);
     return;
   }
+  if (host.redo.running(path)) {
+    new Notice('요약을 이미 다시 만드는 중입니다.', 6000);
+    return;
+  }
+  host.redo.markRunning(path);
   const progress = new Notice('요약을 다시 만드는 중입니다…', 0);
   try {
     let force = false;
@@ -43,6 +48,7 @@ export async function runResummarize(host: ViewHost, path: string, onDone?: () =
       } catch (e) {
         if (!force && e instanceof CanonicalLockedError) {
           progress.hide();
+          host.redo.markDone(path);
           const ok = await confirmModal(host.app, {
             title: '요약 다시 만들기',
             body: '이 회의는 ‘검토 완료’로 표시돼 있습니다. 요약을 새로 만들어 바꿀까요? 이전 요약은 정리 이력에 남습니다.',
@@ -51,6 +57,7 @@ export async function runResummarize(host: ViewHost, path: string, onDone?: () =
           });
           if (!ok || !guardWriting(host, path)) return;
           force = true;
+          host.redo.markRunning(path);
           continue;
         }
         throw e;
@@ -59,6 +66,8 @@ export async function runResummarize(host: ViewHost, path: string, onDone?: () =
   } catch (e) {
     progress.hide();
     noticeError('요약을 다시 만들지 못했습니다', e);
+  } finally {
+    host.redo.markDone(path);
   }
 }
 

@@ -16,6 +16,7 @@ import {
   outcomeHeadline,
   kindOutcomeText,
   projectOutcomeText,
+  speakersPendingText,
   statusText,
 } from '../logic/runView';
 import { groupWrittenPaths } from '../logic/written';
@@ -224,6 +225,8 @@ export class RunCard {
     if (f.project.method === 'llm' && f.project.reason) proj.createSpan({ cls: 'r2p-run-sub', text: ` · 자동 분류: ${f.project.reason}` });
     const kindLine = kindOutcomeText(f.kind);
     if (kindLine !== null) lines.createDiv({ cls: 'r2p-run-kind', text: kindLine });
+    const pending = f.speakersPending ?? [];
+    if (pending.length > 0) lines.createDiv({ cls: 'r2p-hint', text: speakersPendingText(pending.length, host.settings.autoResummarizeAfterSpeakers !== false) });
     if (o.segmentCount !== null) lines.createDiv({ text: `구간 ${o.segmentCount}개${o.resumed ? ' · 이어서 처리함' : ''} · 걸린 시간 ${formatDuration(s.elapsedSec)}` });
 
     if (f.summaryError) {
@@ -259,6 +262,7 @@ export class RunCard {
     }
 
     textButton(bar, '회의 열기', () => this.handlers.openMeeting(o.notePath, 'summary'), { cta: true, icon: 'file-text' });
+    if (pending.length > 0) textButton(bar, '화자 이름 지정', () => host.actions.nameSpeakers(o.notePath), { icon: 'users' });
     textButton(bar, 'GPT에 보내기', () => this.handlers.openMeeting(o.notePath, 'gpt'), { icon: 'send' });
     textButton(bar, '제목 바꾸기', () => void promptRenameMeeting(host, o.notePath, o.title), { icon: 'pencil' });
     textButton(

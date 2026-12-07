@@ -5,6 +5,7 @@ import { friendlyError } from '../logic/errors';
 import { CLOVA_FLOW_MSG, CLOVA_RUNNING_MSG, clovaPreviewView, clovaResultNotice } from '../logic/clovaSpeakers';
 import { noticeError, noticeWithAction, offerUndo, readClipboard } from '../util';
 import { runResummarize } from './meetingOps';
+import { REDO_BUSY_SPEAKERS } from '../SummaryRedoScheduler';
 import type { ViewHost } from './types';
 
 export interface ClovaSpeakersOptions {
@@ -102,6 +103,7 @@ class ClovaSpeakersModal extends Modal {
     const r = this.host.runner;
     if (r.writesVault() || r.targets(this.o.meetingPath)) return CLOVA_RUNNING_MSG;
     if (this.host.flows.busy(this.o.meetingPath)) return CLOVA_FLOW_MSG;
+    if (this.host.redo.running(this.o.meetingPath)) return REDO_BUSY_SPEAKERS;
     return null;
   }
 
@@ -177,7 +179,8 @@ class ClovaSpeakersModal extends Modal {
       this.close();
       offerUndo(this.host, r.undo, clovaResultNotice(r));
       for (const w of r.warnings) new Notice(w, 8000);
-      if (r.summaryStale) {
+      const scheduled = r.changed > 0 ? await this.host.redo.notify(this.o.meetingPath, 'batch') : false;
+      if (r.summaryStale && !scheduled) {
         noticeWithAction(
           '요약은 이전 화자 기준으로 만들어졌습니다.',
           '요약 다시 만들기',

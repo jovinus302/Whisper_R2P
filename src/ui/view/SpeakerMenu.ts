@@ -5,6 +5,7 @@ import { chooseOption, confirmModal, promptText } from '../ConfirmModal';
 import { isUnnamedLabel, peopleTrashedText, reassignNoticeText, renameConfirmBody, scopeChoiceBody, scopeOptions, speakerCandidates } from '../logic/speakers';
 import { formatClock } from '../logic/transcriptRows';
 import { runResummarize } from './meetingOps';
+import { REDO_BUSY_SPEAKERS } from '../SummaryRedoScheduler';
 import { noticeError, noticeWithAction } from '../util';
 import type { ScreenContext } from './types';
 
@@ -22,6 +23,10 @@ export function openSpeakerMenu(
 ): void {
   const { label, detail } = o;
   const app = ctx.host.app;
+  if (ctx.host.redo.running(o.meetingPath)) {
+    new Notice(REDO_BUSY_SPEAKERS, 6000);
+    return;
+  }
   const current = detail.speakers.map((s) => s.label);
   const candidates = speakerCandidates(detail.doc.frontmatter.attendees, detail.people, { exclude: [label], max: 40 });
   const info = detail.speakers.find((s) => s.label === label);
@@ -33,6 +38,10 @@ export function openSpeakerMenu(
       new Notice('이 회의를 처리하는 중이라 지금은 화자를 바꿀 수 없습니다. 처리가 끝난 뒤 다시 시도해 주세요.');
       return true;
     }
+    if (ctx.host.redo.running(o.meetingPath)) {
+      new Notice(REDO_BUSY_SPEAKERS, 6000);
+      return true;
+    }
     return false;
   };
 
@@ -42,6 +51,7 @@ export function openSpeakerMenu(
     try {
       await undoSpeakerReassign(ctx.host.buildDeps(), o.meetingPath, u);
       new Notice('되돌렸습니다.');
+      await ctx.host.redo.notify(o.meetingPath, 'row');
     } catch (e) {
       noticeError('되돌리지 못했습니다', e);
     }
@@ -84,7 +94,8 @@ export function openSpeakerMenu(
       const u = r.undo;
       if (u) noticeWithAction(text, '되돌리기', () => void undo(u), 10000);
       else new Notice(text, r.warnings.length > 0 || promoted ? 10000 : undefined);
-      if (r.summaryStale) {
+      const scheduled = r.changed.length > 0 ? await ctx.host.redo.notify(o.meetingPath, 'row') : false;
+      if (r.summaryStale && !scheduled) {
         noticeWithAction('요약은 이전 화자 기준으로 만들어졌습니다.', '요약 다시 만들기', () => void runResummarize(ctx.host, o.meetingPath, o.onDone), 10000);
       }
     } catch (e) {
@@ -112,6 +123,7 @@ export function openSpeakerMenu(
         (Object.keys(r.renamed).length === 0 ? '바꿀 이름이 없습니다.' : `화자 이름을 바꿨습니다. ‘${label}’ → ‘${n}’`) +
         peopleTrashedText(r.peopleTrashed);
       new Notice(r.warnings.length > 0 ? `${base} ${r.warnings.join(' ')}` : base, r.warnings.length > 0 || r.peopleTrashed.length > 0 ? 10000 : undefined);
+      if (Object.keys(r.renamed).length > 0) await ctx.host.redo.notify(o.meetingPath, 'row');
     } catch (e) {
       noticeError('이름을 바꾸지 못했습니다', e);
     }

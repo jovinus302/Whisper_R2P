@@ -144,6 +144,8 @@ export class MeetingList {
     else pill(badges, r.project as string, 'accent');
     if (r.kind !== null) pill(badges, r.kind, 'muted');
     if (r.reviewed) pill(badges, '검토 완료');
+    if (host.redo.running(r.path)) pill(badges, '요약 갱신 중', 'accent');
+    else if (r.speakersGeneric) pill(badges, '화자 미지정', 'muted');
     if (!r.hasTranscript) pill(badges, '전사 없음', 'muted');
     if (digest?.canonical === 'placeholder') pill(badges, '요약 실패', 'error');
     if (digest && digest.openActions > 0) pill(badges, `할 일 ${digest.openActions}`, 'warn');

@@ -120,3 +120,8 @@ export function projectOutcomeText(c: ProjectChoice): string {
   if (c.method === 'llm') return `프로젝트: ${c.project} (자동)`;
   return `프로젝트: ${c.project}`;
 }
+
+/** Done card: the summary was made under unnamed speakers. */
+export function speakersPendingText(n: number, autoRedo: boolean): string {
+  return `화자 ${n}명이 아직 이름 없이 요약됐습니다. ${autoRedo ? '화자 이름을 지정하면 요약을 한 번 다시 만듭니다.' : '화자 이름을 지정한 뒤 요약 탭에서 다시 만들 수 있습니다.'}`;
+}

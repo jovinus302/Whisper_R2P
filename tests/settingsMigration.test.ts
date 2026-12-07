@@ -56,3 +56,13 @@ describe('migrateSettings', () => {
     expect(ok).toMatchObject({ quickStart: false, autoTitle: false, autoCreateProject: true });
   });
 });
+
+describe('autoResummarizeAfterSpeakers', () => {
+  it('defaults to true; a non-boolean value is dropped, a boolean kept', () => {
+    expect(DEFAULT_SETTINGS.autoResummarizeAfterSpeakers).toBe(true);
+    const bad = migrateSettings({ autoResummarizeAfterSpeakers: 'no' }) as Record<string, unknown>;
+    expect('autoResummarizeAfterSpeakers' in bad).toBe(false);
+    expect(({ ...DEFAULT_SETTINGS, ...bad }).autoResummarizeAfterSpeakers).toBe(true);
+    expect((migrateSettings({ autoResummarizeAfterSpeakers: false }) as Record<string, unknown>).autoResummarizeAfterSpeakers).toBe(false);
+  });
+});

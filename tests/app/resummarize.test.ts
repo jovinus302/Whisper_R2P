@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   RESUMMARIZE_MOVING,
+  FinalizeCancelledError,
+  checkSummaryRedo,
+  summaryHandEdited,
+  undoSpeakerReassign,
   applyClovaSpeakers,
   assignSpeakers,
   changeMeetingKind,
@@ -11,7 +15,7 @@ import {
   reassignSpeaker,
   resummarizeMeeting,
 } from '../../src/app';
-import { CanonicalLockedError, InvalidInputError, patchFrontmatter } from '../../src/vault';
+import { CanonicalLockedError, InvalidInputError, correctCanonicalSummary, patchFrontmatter } from '../../src/vault';
 import { rawSummaryJson } from '../llm/fixtures';
 import { makeDeps, promptText, routingLlm } from './helpers';
 
@@ -156,5 +160,168 @@ describe('resummarizeMeeting', () => {
     s.vault.files.set(s.meetingPath, patchFrontmatter(s.vault.get(s.meetingPath)!, [['moving_from', '[[베타]]']]));
     await expect(resummarizeMeeting(s.deps, s.meetingPath, { force: true })).rejects.toThrow(RESUMMARIZE_MOVING);
     await expect(resummarizeMeeting(s.deps, s.meetingPath, { force: true })).rejects.toBeInstanceOf(InvalidInputError);
+  });
+});
+
+describe('summary_speakers: automatic re-summary after speakers are named', () => {
+  const names = { '화자 1': '김하나', '화자 2': '이두리' };
+
+  it('a pasted two-speaker transcript is flagged generic; naming everybody makes the check automatic', async () => {
+    const s = await seed();
+    const l0 = await loadMeeting(s.deps, s.meetingPath);
+    expect(l0.doc.frontmatter.summarySpeakers).toBe('generic');
+    expect(checkSummaryRedo(l0.doc, l0.transcript, true)).toMatchObject({ auto: false, block: 'names-missing', missing: ['화자 1', '화자 2'] });
+
+    await assignSpeakers(s.deps, s.meetingPath, { '화자 1': '김하나' });
+    const l1 = await loadMeeting(s.deps, s.meetingPath);
+    expect(checkSummaryRedo(l1.doc, l1.transcript, true)).toMatchObject({ auto: false, block: 'names-missing', missing: ['화자 2'] });
+
+    await assignSpeakers(s.deps, s.meetingPath, { '화자 2': '이두리' });
+    const l2 = await loadMeeting(s.deps, s.meetingPath);
+    expect(checkSummaryRedo(l2.doc, l2.transcript, true)).toEqual({ auto: true, block: null, missing: [] });
+    expect(checkSummaryRedo(l2.doc, l2.transcript, false).block).toBe('setting-off');
+    expect(checkSummaryRedo(l2.doc, null, true).block).toBe('no-transcript');
+  });
+
+  it('check order: moving, reviewed, hand-edited', async () => {
+    const s = await seed();
+    await assignSpeakers(s.deps, s.meetingPath, names);
+    const text = s.vault.get(s.meetingPath)!;
+    const check = async () => {
+      const l = await loadMeeting(s.deps, s.meetingPath);
+      return checkSummaryRedo(l.doc, l.transcript, true).block;
+    };
+    s.vault.files.set(s.meetingPath, patchFrontmatter(text, [['status', 'reviewed']]));
+    expect(await check()).toBe('reviewed');
+    s.vault.files.set(s.meetingPath, patchFrontmatter(text, [['moving_from', '[[베타]]']]));
+    expect(await check()).toBe('moving');
+    s.vault.files.set(s.meetingPath, patchFrontmatter(text, [], ['summary_speakers']));
+    expect(await check()).toBe('not-generic');
+    s.vault.files.set(s.meetingPath, text.replace('## 요약', '## 내가 바꾼 제목'));
+    expect(await check()).toBe('edited');
+  });
+
+  it('summaryHandEdited: false after the pipeline and after a whole rename, true after a direct edit or a correction', async () => {
+    const s = await seed();
+    const edited = async () => summaryHandEdited((await loadMeeting(s.deps, s.meetingPath)).doc);
+    expect(await edited()).toBe(false);
+    await assignSpeakers(s.deps, s.meetingPath, names);
+    expect(await edited()).toBe(false);
+    const text = s.vault.get(s.meetingPath)!;
+
+    // an edit that breaks the structure is detected (an in-grammar text edit is not: the summary is parsed from the text)
+    s.vault.files.set(s.meetingPath, text.replace('## 요약', '## 내가 바꾼 제목'));
+    expect(await edited()).toBe(true);
+
+    s.vault.files.set(s.meetingPath, text);
+    await correctCanonicalSummary(s.deps.vault, s.meetingPath, [{ find: '첫 요약입니다.', replace: '교정된 요약입니다.' }], new Date(2030, 0, 1));
+    expect(await edited()).toBe(true);
+  });
+
+  it('re-summarizes with the names: flags cleared, one more history entry, title/manual kind/project kept, no carry-over warning', async () => {
+    const s = await seed();
+    await changeMeetingKind(s.deps, s.meetingPath, '내부회의');
+    await assignSpeakers(s.deps, s.meetingPath, names);
+    const before = await fmOf(s);
+    expect(before.summarySpeakers).toBe('generic');
+
+    const callsBefore = s.calls.length;
+    const r = await resummarizeMeeting(s.deps, s.meetingPath);
+    expect(r.warnings.filter((w) => w.includes('이어받'))).toEqual([]);
+    expect(r.speakersUsed).toEqual(['김하나', '이두리', '김하나', '이두리', '김하나']);
+    const req = s.calls.slice(callsBefore).find((c) => c.jsonSchema?.name === 'meeting_summary')!;
+    expect(promptText(req)).toContain('이두리');
+
+    const { doc } = await loadMeeting(s.deps, s.meetingPath);
+    expect(doc.frontmatter.summarySpeakers).toBeUndefined();
+    expect(doc.frontmatter.summaryStale).toBeUndefined();
+    expect(doc.frontmatter.title).toBe(before.title);
+    expect(doc.frontmatter.project).toBe(before.project);
+    expect(doc.frontmatter.meetingKind).toBe('내부회의');
+    expect(doc.history).toHaveLength(1);
+    expect(doc.canonical?.markdown).toContain('새 요약입니다.');
+  });
+
+  it('re-summarizing a meeting whose speakers have names gives no carry-over warning, also after a partial change', async () => {
+    const s = await seed();
+    await assignSpeakers(s.deps, s.meetingPath, names);
+    const t = (await loadMeeting(s.deps, s.meetingPath)).transcript!;
+    await reassignSpeaker(s.deps, s.meetingPath, { fromIndex: 2, label: t.utterances[2].speaker as string, startSec: t.utterances[2].startSec, scope: 'one', name: '박구름' });
+    const r = await resummarizeMeeting(s.deps, s.meetingPath);
+    expect(r.warnings.filter((w) => w.includes('이어받'))).toEqual([]);
+  });
+
+  it('a cancel before the write leaves the note unchanged', async () => {
+    const s = await seed();
+    await assignSpeakers(s.deps, s.meetingPath, names);
+    const before = s.vault.get(s.meetingPath);
+    const flag = { aborted: false };
+    const p = resummarizeMeeting(s.deps, s.meetingPath, {
+      signal: flag,
+      onStage: (st) => {
+        if (st === 'summarize') flag.aborted = true;
+      },
+    });
+    await expect(p).rejects.toBeInstanceOf(FinalizeCancelledError);
+    expect(s.vault.get(s.meetingPath)).toBe(before);
+  });
+
+  it('undoing a partial reassign that set summary_stale clears it again; a flag that was already set stays', async () => {
+    const s = await seed();
+    const r = await reassignSpeaker(s.deps, s.meetingPath, one(s, 2, '박구름'));
+    expect((await fmOf(s)).summaryStale).toBe('speakers');
+    await undoSpeakerReassign(s.deps, s.meetingPath, r.undo!);
+    expect((await fmOf(s)).summaryStale).toBeUndefined();
+
+    const r1 = await reassignSpeaker(s.deps, s.meetingPath, one(s, 2, '박구름'));
+    const r2 = await reassignSpeaker(s.deps, s.meetingPath, one(s, 3, '최바다'));
+    expect(r2.summaryStale).toBe(false); // the flag was already there: nothing newly written
+    await undoSpeakerReassign(s.deps, s.meetingPath, r2.undo!);
+    expect((await fmOf(s)).summaryStale).toBe('speakers');
+    await undoSpeakerReassign(s.deps, s.meetingPath, r1.undo!);
+    expect((await fmOf(s)).summaryStale).toBeUndefined();
+  });
+
+  it('a placeholder summary is never marked stale', async () => {
+    const failing = makeDeps(
+      routingLlm({
+        summary: () => {
+          throw new Error('fail');
+        },
+      }).llm,
+    );
+    const res = await processPastedTranscript(failing.deps, {
+      text: PLUGIN_TEXT.join('\n\n'),
+      title: '실패회의',
+      project: '알파',
+      attendees: [],
+      startedAt: new Date(2026, 10, 30, 15, 0, 0),
+    });
+    const { doc, transcript } = await loadMeeting(failing.deps, res.notePath);
+    expect(doc.canonical?.origin.kind).toBe('placeholder');
+    const t = transcript!;
+    const r = await reassignSpeaker(failing.deps, res.notePath, {
+      fromIndex: 2,
+      label: t.utterances[2].speaker as string,
+      startSec: t.utterances[2].startSec,
+      scope: 'one',
+      name: '박구름',
+    });
+    expect(r.summaryStale).toBe(false);
+    expect((await loadMeeting(failing.deps, res.notePath)).doc.frontmatter.summaryStale).toBeUndefined();
+  });
+});
+
+describe('FinalizeResult.speakersPending', () => {
+  it('lists the generic labels of a summary made under unnamed speakers, and nothing for named ones', async () => {
+    const mk = () => makeDeps(routingLlm({ summary: () => rawSummaryJson({ summary: ['요약입니다.'] }) }).llm);
+    const a = mk();
+    const unnamed = await processPastedTranscript(a.deps, { text: PLUGIN_TEXT.join('\n\n'), title: '무명회의', project: '알파', attendees: [], startedAt: new Date(2026, 10, 30, 14, 0, 0) });
+    expect(unnamed.final.speakersPending).toEqual(['화자 1', '화자 2']);
+
+    const b = mk();
+    const named = await processPastedTranscript(b.deps, { text: clovaOf(['김하나', '이두리', '김하나', '이두리', '김하나']), title: '유명회의', project: '알파', attendees: [], startedAt: new Date(2026, 10, 30, 15, 0, 0) });
+    expect(named.final.speakersPending).toEqual([]);
+    expect((await loadMeeting(b.deps, named.notePath)).doc.frontmatter.summarySpeakers).toBeUndefined();
   });
 });

@@ -231,6 +231,8 @@ export interface MeetingFrontmatter {
   suggestedProject?: string;
   /** `summary_stale: speakers`: speakers were changed in parts of the transcript after the summary was made. */
   summaryStale?: 'speakers';
+  /** `summary_speakers: generic`: the current summary is based on unnamed speaker labels (a speaker assignment that names them all re-makes it once, automatically). */
+  summarySpeakers?: 'generic';
   /** Plain names (brackets stripped). */
   attendees: string[];
   attendeesInferred: boolean;

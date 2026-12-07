@@ -41,6 +41,7 @@ export interface NewMeetingNoteInput {
   transcriptName: string | null;
   transcription: string;
   summaryModel: string;
+  summarySpeakers?: 'generic';
   canonical: CanonicalRecord;
 }
 
@@ -184,6 +185,7 @@ export function renderNewMeetingNote(input: NewMeetingNoteInput): string {
     ['fingerprint', meta.fingerprint],
     ['transcription', input.transcription],
     ['summary_model', input.summaryModel],
+    ['summary_speakers', input.summarySpeakers],
     ['status', 'auto'],
     ['pipeline_version', PIPELINE_VERSION],
   ]);
@@ -239,6 +241,7 @@ export function parseMeetingNote(path: string, text: string): MeetingDoc {
     meetingKindAuto: d.meeting_kind_auto === true,
     ...(str(d.suggested_project)?.trim() ? { suggestedProject: (str(d.suggested_project) as string).trim() } : {}),
     ...(d.summary_stale === 'speakers' ? { summaryStale: 'speakers' as const } : {}),
+    ...(d.summary_speakers === 'generic' ? { summarySpeakers: 'generic' as const } : {}),
     attendees: strList(d.attendees).map((a) => unwikilink(a)),
     attendeesInferred: d.attendees_inferred === true,
     termFixes: Array.isArray(d.term_fixes) ? d.term_fixes.map((x) => String(x)) : [],

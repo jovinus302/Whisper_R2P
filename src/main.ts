@@ -27,6 +27,7 @@ import { applyAssistantActions, proposeAssistantActions } from './assistant';
 import { AssistantStore } from './ui/logic/assistantStore';
 import { FlowStore, realFlowOps } from './ui/logic/flowStore';
 import { UndoStore } from './ui/logic/undoStore';
+import { SummaryRedoScheduler } from './ui/SummaryRedoScheduler';
 import { keysReady, type HubContext } from './ui/logic/hubActions';
 import { meetingPathFor } from './ui/logic/meetingPath';
 import { HOME, type Route } from './ui/logic/route';
@@ -42,6 +43,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
   flows!: FlowStore;
   assistant!: AssistantStore;
   undo = new UndoStore();
+  redo!: SummaryRedoScheduler;
   runner!: RunController;
   private headerActions: MeetingHeaderActions | null = null;
   private readonly visibility = documentVisibility();
@@ -78,6 +80,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
       viewIsOpen: () => this.app.workspace.getLeavesOfType(VIEW_TYPE_R2P).length > 0,
     }, this.outage);
     this.flows = new FlowStore(realFlowOps(() => this.buildDeps()));
+    this.redo = new SummaryRedoScheduler(this);
     this.assistant = new AssistantStore({
       propose: (o) => proposeAssistantActions(this.buildDeps(), o),
       apply: (p, ids) => applyAssistantActions(this.buildDeps(), p, ids),
@@ -125,6 +128,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
 
   onunload(): void {
     this.runner?.dispose();
+    this.redo?.dispose();
     this.headerActions?.removeAll();
     // R2P view leaves are deliberately not detached: Obsidian restores them with the layout.
   }

@@ -153,6 +153,8 @@ export interface SpeakerUndo {
   indices: number[];
   from: string;
   to: string;
+  /** The reassign itself set `summary_stale`: undoing it clears the flag again. */
+  clearStale?: boolean;
 }
 export interface ReassignSpeakerInput {
   fromIndex: number;
@@ -262,9 +264,9 @@ export async function reassignSpeaker(
     warnings: stale.warning ? [stale.warning] : [],
     scope: input.scope,
     changed: idx,
-    undo: { indices: idx, from: label, to: name },
+    undo: { indices: idx, from: label, to: name, ...(stale.written.length > 0 ? { clearStale: true } : {}) },
     notesUntouched: true,
-    summaryStale: stale.warning === null,
+    summaryStale: stale.written.length > 0,
   };
 }
 
@@ -282,5 +284,14 @@ export async function undoSpeakerReassign(
   const to = transcript.utterances.map((x) => x.speaker);
   for (const i of undo.indices) to[i] = undo.from;
   await writeTranscriptSpeakers(deps, doc, transcript, to, '그 사이 전사가 바뀌어 되돌릴 수 없습니다.');
-  return { written: [doc.transcriptPath] };
+  const written = [doc.transcriptPath];
+  // the flag this change set goes away with it (a flag that was already there stays)
+  if (undo.clearStale) {
+    try {
+      written.push(...(await setSummaryStale(deps.vault, meetingPath, null)).written);
+    } catch {
+      /* the transcript is reverted; a leftover flag only shows the banner */
+    }
+  }
+  return { written };
 }

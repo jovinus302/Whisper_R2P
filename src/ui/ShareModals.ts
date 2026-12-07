@@ -359,6 +359,7 @@ export class SpeakersModal extends Modal {
     private readonly getDeps: () => AppDeps,
     private readonly meetingPath: string,
     private readonly onOpenSettings?: () => void,
+    private readonly onSaved?: (path: string) => void,
   ) {
     super(app);
   }
@@ -404,6 +405,7 @@ export class SpeakersModal extends Modal {
           const base = n === 0 ? '변경할 이름이 없습니다.' : `화자 ${n}명의 이름을 바꿨습니다.${r.peopleCreated.length ? ` 인물 노트 ${r.peopleCreated.length}개 생성` : ''}${peopleTrashedText(r.peopleTrashed)}`;
           new Notice(r.warnings.length > 0 ? `${base} ${r.warnings.join(' ')}` : base, r.warnings.length > 0 ? 10000 : undefined);
           this.close();
+          if (n > 0) this.onSaved?.(this.meetingPath);
         },
         (e) => {
           noticeError('저장 실패', e);

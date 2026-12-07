@@ -48,6 +48,7 @@ import {
   renderNewMeetingNote,
 } from './meetingNote';
 import { normalizeForCompare, normalizeText } from './markdown';
+import { summaryNeedsNames } from './speakerLabels';
 import { ensurePeopleStubs } from './people';
 import {
   joinPath,
@@ -393,6 +394,7 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
     }
   }
 
+  const speakersFlag = summary !== null && summaryNeedsNames(transcript) ? ('generic' as const) : undefined;
   let meetingText: string;
   const transcription = `${transcript.source}:${transcript.model}`;
   if (existingText === null || existingDoc === null) {
@@ -409,6 +411,7 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
       transcriptName,
       transcription,
       summaryModel: input.summaryModel,
+      summarySpeakers: speakersFlag,
       canonical,
     });
   } else {
@@ -437,6 +440,9 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
     if (wantSuggestion !== undefined) updates.push(['suggested_project', wantSuggestion]);
     // a fresh summary is current with the transcript's speakers again
     const removeKeys = wantSuggestion === undefined ? ['suggested_project', 'summary_stale'] : ['summary_stale'];
+    // generic labels in the transcript this summary was made from: remember it (a placeholder leaves the key alone)
+    if (speakersFlag) updates.push(['summary_speakers', speakersFlag]);
+    else if (summary !== null) removeKeys.push('summary_speakers');
     if (input.meetingKind) {
       updates.push(['meeting_kind', input.meetingKind.name]);
       if (input.meetingKind.auto) updates.push(['meeting_kind_auto', true]);
@@ -687,7 +693,9 @@ export async function setSummaryStale(
   stale: 'speakers' | null,
 ): Promise<{ written: string[] }> {
   const text = await readText(vault, meetingPath);
-  parseMeetingNote(meetingPath, text); // validates type and markers
+  const doc = parseMeetingNote(meetingPath, text); // validates type and markers
+  // a missing or placeholder summary cannot be out of date
+  if (stale !== null && (doc.canonical === null || doc.canonical.origin.kind === 'placeholder')) return { written: [] };
   const next = stale === null ? patchFrontmatter(text, [], ['summary_stale']) : patchFrontmatter(text, [['summary_stale', stale]]);
   if (next === text) return { written: [] };
   findBlocks(next, meetingPath); // self-check

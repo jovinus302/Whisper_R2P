@@ -73,6 +73,8 @@ class AssistantModal extends Modal {
     const slot = this.host.assistant.get(this.key);
     if (slot.phase === 'done' && !this.notified) {
       this.notified = true;
+      const renamed = slot.proposal.result.actions.some((va) => va.action.type === 'speaker_rename' && slot.result.outcomes.some((o) => o.id === va.action.id && o.status === 'applied'));
+      if (renamed && slot.result.meetingPath) void this.host.redo.notify(slot.result.meetingPath, 'batch');
       this.o.onChanged?.(slot.result.meetingPath);
     }
     this.paint();

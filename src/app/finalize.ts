@@ -49,6 +49,8 @@ export interface FinalizeInput {
   reprocessPath?: string | null;
   /** Allow replacing the canonical of a 'reviewed' note (reprocess only). */
   force?: boolean;
+  /** The transcript is the note's own current one (a re-summary): speaker names are not carried over. */
+  currentTranscript?: boolean;
   /** Called with the fresh summary before notes are written. */
   onSummary?: (s: StoredSummary) => Promise<void>;
   onStage?: (stage: FinalizeStage) => void;
@@ -70,6 +72,8 @@ export interface FinalizeResult {
   titleAuto: boolean;
   /** How the meeting kind was decided (null = the kind feature is off). */
   kind: KindDecision | null;
+  /** Generic speaker labels the written summary is based on (the summary is made again once they are named). */
+  speakersPending: string[];
 }
 
 export function isStoredSummary(v: unknown, requestedProject: string): v is StoredSummary {
@@ -129,6 +133,7 @@ export async function summarizeAndWrite(deps: AppDeps, input: FinalizeInput): Pr
       transcript: input.transcript,
       reprocessPath: input.reprocessPath ?? null,
       force: !!input.force,
+      currentTranscript: !!input.currentTranscript,
       glossary: input.glossary ?? deps.settings.glossary,
       kinds,
       userNames,
@@ -149,5 +154,6 @@ export async function summarizeAndWrite(deps: AppDeps, input: FinalizeInput): Pr
     title: r.title,
     titleAuto: r.titleAuto,
     kind: r.kind,
+    speakersPending: r.speakersPending,
   };
 }

@@ -59,6 +59,8 @@ export class MeetingScreen implements Screen {
   private list: MeetingList | null = null;
   private listEl: HTMLElement | null = null;
   private unsubscribe: (() => void) | null = null;
+  private redoUnsub: (() => void) | null = null;
+  private redoSig = '';
   private runBar: RunBar | null = null;
   private headObserver: ResizeObserver | null = null;
   private titleObserver: IntersectionObserver | null = null;
@@ -121,6 +123,12 @@ export class MeetingScreen implements Screen {
     this.tabsEl = null;
     this.bodyEl = host.createDiv({ cls: 'r2p-body r2p-detail' });
     this.bannerEl = null;
+    this.redoUnsub = ctx.host.redo.subscribe(() => {
+      // re-render only when the state of THIS meeting changed
+      if (this.disposed || this.redoSignature() === this.redoSig) return;
+      this.redoSig = this.redoSignature();
+      void this.load(true);
+    });
 
     this.headObserver = new ResizeObserver(() => this.updateHeadVars());
     this.headObserver.observe(header);
@@ -148,6 +156,8 @@ export class MeetingScreen implements Screen {
     this.titleObserver = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.redoUnsub?.();
+    this.redoUnsub = null;
     this.list?.dispose();
     this.list = null;
     this.listEl = null;
@@ -491,10 +501,19 @@ export class MeetingScreen implements Screen {
     if (!d || !pane || this.mounted.has(tab)) return;
     this.mounted.add(tab);
     if (tab === 'summary') {
+      const redo = this.ctx.host.redo;
+      this.redoSig = this.redoSignature();
       this.summary = new SummaryTab(this.ctx, d, {
         gotoTimestamp: d.transcript ? (sec) => void this.gotoTimestamp(sec) : null,
         onWrite: () => this.noteWrite(),
         onResummarize: d.transcript && !d.doc.frontmatter.movingFrom ? () => this.resummarize() : null,
+        redo: {
+          state: redo.state(this.route.path),
+          manualRunning: redo.running(this.route.path) && redo.state(this.route.path).kind !== 'running',
+          runNow: () => redo.runNow(this.route.path),
+          decline: () => redo.decline(this.route.path),
+          cancel: () => redo.cancel(this.route.path),
+        },
       });
       await this.summary.render(pane);
     } else if (tab === 'transcript') {
@@ -565,6 +584,12 @@ export class MeetingScreen implements Screen {
         void this.load(true);
       },
     });
+  }
+
+  private redoSignature(): string {
+    const r = this.ctx.host.redo;
+    const s = r.state(this.route.path);
+    return `${s.kind}:${s.kind === 'scheduled' ? s.dueAt : s.kind === 'running' ? s.abortable : ''}:${r.running(this.route.path)}`;
   }
 
   private resummarize(): void {
@@ -686,6 +711,8 @@ export class MeetingScreen implements Screen {
 
   dispose(): void {
     this.disposed = true;
+    // leaving the meeting starts a waiting automatic re-summary at once
+    this.ctx.host.redo.leave(this.route.path);
     this.teardownFrame();
     this.ctx.root.removeClass('r2p-has-split');
   }

@@ -8,6 +8,7 @@ import type { Route } from './logic/route';
 import { PasteTranscriptModal, ProcessRecordingModal, type RecordingModalOptions } from './ProcessModals';
 import { HOME } from './logic/route';
 import type { ViewHost } from './view/types';
+import { REDO_BUSY_SPEAKERS } from './SummaryRedoScheduler';
 import { AskModal, CopyPartModal, PasteAnswerModal, SpeakersModal } from './ShareModals';
 import { noticeError, noticeWithAction, openNote, writeClipboard } from './util';
 
@@ -109,7 +110,11 @@ export class R2PActions {
   }
 
   nameSpeakers(meetingPath: string): void {
-    new SpeakersModal(this.host.app, this.getDeps, meetingPath, this.onOpenSettings).open();
+    if (this.host.redo.running(meetingPath)) {
+      new Notice(REDO_BUSY_SPEAKERS, 6000);
+      return;
+    }
+    new SpeakersModal(this.host.app, this.getDeps, meetingPath, this.onOpenSettings, (p) => void this.host.redo.notify(p, 'batch')).open();
   }
 
   async setup(): Promise<void> {

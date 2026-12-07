@@ -24,6 +24,8 @@ export interface MeetingRow {
   kind: string | null;
   /** `meeting_kind_auto: true`. */
   kindAuto: boolean;
+  /** `summary_speakers: generic`: the summary is based on unnamed speakers (home pill "화자 미지정"). */
+  speakersGeneric?: boolean;
   mtime: number;
 }
 
@@ -73,6 +75,7 @@ export function buildMeetingRow(
     suggestedProject: typeof fm.suggested_project === 'string' && fm.suggested_project.trim() !== '' ? unwikilink(fm.suggested_project).trim() : null,
     kind,
     kindAuto: kind !== null && fm.meeting_kind_auto === true,
+    ...(fm.summary_speakers === 'generic' ? { speakersGeneric: true } : {}),
     mtime: f.mtime,
   };
 }
