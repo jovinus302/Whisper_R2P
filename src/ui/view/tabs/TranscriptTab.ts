@@ -165,12 +165,12 @@ export class TranscriptTab {
     this.fixing = false;
     this.fixBar.createSpan({ text: '고칠 단어가 있는 발언을 누르세요.' });
     textButton(this.fixBar, '취소', () => this.setFixing(false));
-    this.rangeBar = el.createDiv({ cls: 'r2p-fixbar r2p-hidden' });
+    this.listEl = el.createDiv({ cls: 'r2p-ulist' });
+    this.listEl.addEventListener('click', (e) => this.onListClick(e));
+    this.rangeBar = el.createDiv({ cls: 'r2p-fixbar r2p-rangebar r2p-hidden' });
     this.ranging = null;
     this.rangeBar.createSpan({ text: '끝 구간을 누르세요.' });
     textButton(this.rangeBar, '취소', () => this.cancelRangePick());
-    this.listEl = el.createDiv({ cls: 'r2p-ulist' });
-    this.listEl.addEventListener('click', (e) => this.onListClick(e));
     this.selbar = el.createDiv({ cls: 'r2p-selbar r2p-hidden' });
     this.buildSelbar();
 

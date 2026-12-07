@@ -666,6 +666,8 @@ span.r2p-spk-chip { cursor: default; }
 .r2p-fixbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; margin: 0 0 8px; border-radius: var(--radius-m); background: rgba(var(--interactive-accent-rgb), .12); }
 .r2p-fixbar > span { flex: 1 1 auto; }
 .is-fixing .r2p-utt { cursor: pointer; }
+.r2p-rangebar { position: sticky; bottom: 8px; z-index: 3; margin: 8px 0 0; background: var(--background-secondary); border: 1px solid var(--interactive-accent); }
+.r2p-rangebar.r2p-hidden { display: none; }
 .is-ranging .r2p-utt { cursor: pointer; }
 .is-ranging .r2p-utt:hover { outline: 1px dashed var(--interactive-accent); }
 .r2p-utt.is-range-start { outline: 2px solid var(--interactive-accent); }
