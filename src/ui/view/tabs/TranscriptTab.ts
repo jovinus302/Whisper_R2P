@@ -64,6 +64,11 @@ export class TranscriptTab {
   private fixBar: HTMLElement | null = null;
   private selCache: { row: number; text: string; at: number } | null = null;
   private selListening = false;
+  private ranging: ((row: UtteranceRow, evt: MouseEvent) => void) | null = null;
+  private rangeBar: HTMLElement | null = null;
+  private readonly onRangeKey = (e: KeyboardEvent): void => {
+    if (e.key === 'Escape') this.cancelRangePick();
+  };
 
   constructor(
     private readonly ctx: ScreenContext,
@@ -79,7 +84,33 @@ export class TranscriptTab {
 
   /** True while the user has selected utterances (a reload would lose that). */
   hasSelection(): boolean {
-    return this.selected.size > 0;
+    return this.selected.size > 0 || this.ranging !== null;
+  }
+
+  /**
+   * Range reassign, step 2: the row at utterance index `startIndex` is the start; the next row tapped is the end
+   * (`onPick` gets it with the click event). Escape, 취소 or leaving the tab cancels without calling `onPick`.
+   */
+  pickRangeEnd(startIndex: number, onPick: (row: UtteranceRow, evt: MouseEvent) => void): void {
+    if (!this.listEl) return;
+    this.setSelecting(false);
+    this.setFixing(false);
+    this.cancelRangePick();
+    this.ranging = onPick;
+    this.rangeBar?.removeClass('r2p-hidden');
+    this.rootEl.addClass('is-ranging');
+    const k = this.items.findIndex((x) => x.kind === 'utt' && x.row.index === startIndex);
+    if (k >= 0) this.rowEls[k]?.addClass('is-range-start');
+    document.addEventListener('keydown', this.onRangeKey);
+  }
+
+  cancelRangePick(): void {
+    if (this.ranging === null) return;
+    this.ranging = null;
+    this.rangeBar?.addClass('r2p-hidden');
+    this.rootEl?.removeClass('is-ranging');
+    this.listEl?.querySelectorAll('.r2p-utt.is-range-start').forEach((e) => e.removeClass('is-range-start'));
+    document.removeEventListener('keydown', this.onRangeKey);
   }
 
   getQuery(): string {
@@ -134,6 +165,10 @@ export class TranscriptTab {
     this.fixing = false;
     this.fixBar.createSpan({ text: '고칠 단어가 있는 발언을 누르세요.' });
     textButton(this.fixBar, '취소', () => this.setFixing(false));
+    this.rangeBar = el.createDiv({ cls: 'r2p-fixbar r2p-hidden' });
+    this.ranging = null;
+    this.rangeBar.createSpan({ text: '끝 구간을 누르세요.' });
+    textButton(this.rangeBar, '취소', () => this.cancelRangePick());
     this.listEl = el.createDiv({ cls: 'r2p-ulist' });
     this.listEl.addEventListener('click', (e) => this.onListClick(e));
     this.selbar = el.createDiv({ cls: 'r2p-selbar r2p-hidden' });
@@ -281,6 +316,12 @@ export class TranscriptTab {
     const i = Number(rowEl.dataset.i);
     const it = this.items[i];
     if (!it || it.kind !== 'utt') return;
+    if (this.ranging) {
+      const pick = this.ranging;
+      this.cancelRangePick();
+      pick(it.row, e);
+      return;
+    }
     if (this.fixing) {
       this.setFixing(false);
       this.hooks.onFixTerm?.(it.row.index, null);
@@ -351,7 +392,10 @@ export class TranscriptTab {
   // ---------------------------------------------------------------- selection and copy
 
   private setSelecting(on: boolean): void {
-    if (on) this.setFixing(false);
+    if (on) {
+      this.setFixing(false);
+      this.cancelRangePick();
+    }
     this.selecting = on;
     this.rootEl.toggleClass('is-selecting', on);
     this.selectBtn.toggleClass('is-active', on);
@@ -387,6 +431,7 @@ export class TranscriptTab {
       this.hooks.onFixTerm?.(c.row, c.text);
       return;
     }
+    this.cancelRangePick();
     this.setFixing(true);
   }
 
@@ -445,6 +490,7 @@ export class TranscriptTab {
 
   dispose(): void {
     this.disposed = true;
+    this.cancelRangePick();
     if (this.raf !== null) window.cancelAnimationFrame(this.raf);
     if (this.searchTimer !== null) window.clearTimeout(this.searchTimer);
     if (this.flashTimer !== null) window.clearTimeout(this.flashTimer);

@@ -53,6 +53,77 @@ describe('scopeIndices', () => {
   });
 });
 
+describe('scopeIndices range', () => {
+  it('keeps only the start label inside the range, either direction', async () => {
+    const s = await seed();
+    expect(scopeIndices(s.t, 0, 'range', 3)).toEqual([0, 2]);
+    expect(scopeIndices(s.t, 2, 'range', 0)).toEqual([0, 2]);
+    expect(scopeIndices(s.t, 2, 'range', 2)).toEqual([2]);
+    expect(scopeIndices(s.t, 1, 'range', 4)).toEqual([1, 3]);
+  });
+});
+
+describe('range reassign', () => {
+  const range = (s: Seed, from: number, to: number, name: string) => ({
+    fromIndex: from,
+    toIndex: to,
+    label: s.t.utterances[from].speaker!,
+    startSec: s.t.utterances[from].startSec,
+    scope: 'range' as const,
+    name,
+  });
+
+  it('changes only same-label rows inside the range, forward and reversed', async () => {
+    const s = await seed();
+    const r = await reassignSpeaker(s.deps, s.meetingPath, range(s, 0, 3, '김하늘'));
+    expect(r.scope).toBe('range');
+    expect(r.changed).toEqual([0, 2]);
+    expect(await speakersOf(s)).toEqual(['김하늘', '화자 2', '김하늘', '화자 2', '화자 1']);
+    const s2 = await seed();
+    const r2 = await reassignSpeaker(s2.deps, s2.meetingPath, range(s2, 2, 0, '김하늘'));
+    expect(r2.changed).toEqual([0, 2]);
+    expect(await speakersOf(s2)).toEqual(['김하늘', '화자 2', '김하늘', '화자 2', '화자 1']);
+  });
+
+  it('a single-row range equals 이 구간만', async () => {
+    const a = await seed();
+    const b = await seed();
+    await reassignSpeaker(a.deps, a.meetingPath, range(a, 2, 2, '김하늘'));
+    await reassignSpeaker(b.deps, b.meetingPath, at(b, 2, '화자 1', 'one', '김하늘'));
+    expect(a.vault.get(TP)).toBe(b.vault.get(TP));
+    expect(a.vault.get(a.meetingPath)).toBe(b.vault.get(b.meetingPath));
+  });
+
+  it('rewrites headers in place, flags the summary and undo restores bytes and flag', async () => {
+    const s = await seed();
+    const beforeTp = s.vault.get(TP)!;
+    const beforeMeeting = s.vault.get(s.meetingPath)!;
+    expect(beforeMeeting).not.toContain('summary_stale');
+    const r = await reassignSpeaker(s.deps, s.meetingPath, range(s, 0, 2, '김하늘'));
+    expect(r.summaryStale).toBe(true);
+    expect(r.notesUntouched).toBe(true);
+    const after = s.vault.get(TP)!;
+    expect(after.split(String.fromCharCode(10)).length).toBe(beforeTp.split(String.fromCharCode(10)).length);
+    expect(after.split(String.fromCharCode(10))[0]).toBe(beforeTp.split(String.fromCharCode(10))[0]);
+    expect(after).toContain('김하늘');
+    expect(s.vault.get(s.meetingPath)).toContain('summary_stale: speakers');
+    await undoSpeakerReassign(s.deps, s.meetingPath, r.undo!);
+    expect(s.vault.get(TP)).toBe(beforeTp);
+    expect(s.vault.get(s.meetingPath)).toBe(beforeMeeting);
+  });
+
+  it('keeps a stale flag that was already there on undo, and rejects a bad end row', async () => {
+    const s = await seed();
+    s.vault.files.set(s.meetingPath, patchFrontmatter(s.vault.get(s.meetingPath)!, [['summary_stale', 'speakers']]));
+    const before = s.vault.get(s.meetingPath)!;
+    const r = await reassignSpeaker(s.deps, s.meetingPath, range(s, 0, 3, '김하늘'));
+    expect(r.undo!.clearStale).toBeUndefined();
+    await undoSpeakerReassign(s.deps, s.meetingPath, r.undo!);
+    expect(s.vault.get(s.meetingPath)).toBe(before);
+    await expect(reassignSpeaker(s.deps, s.meetingPath, range(s, 0, 99, '김하늘'))).rejects.toThrow('전사 노트가 바뀌었습니다');
+  });
+});
+
 describe('normalizeSpeakerName', () => {
   it('cleans separators and structural characters', () => {
     expect(normalizeSpeakerName(' 김 — 팀장 ')).toBe('김 - 팀장');

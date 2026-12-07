@@ -148,7 +148,7 @@ export async function renameWholeNow(
   return { written, warnings };
 }
 
-export type SpeakerScope = 'one' | 'fromHere' | 'all';
+export type SpeakerScope = 'one' | 'fromHere' | 'all' | 'range';
 export interface SpeakerUndo {
   indices: number[];
   from: string;
@@ -162,6 +162,8 @@ export interface ReassignSpeakerInput {
   startSec: number;
   scope: SpeakerScope;
   name: string;
+  /** Scope 'range': the other end of the range (either side of `fromIndex`); defaults to `fromIndex`. */
+  toIndex?: number;
 }
 export interface ReassignSpeakerResult extends AssignSpeakersResult {
   /** Effective scope ('all' when promoted). */
@@ -209,10 +211,18 @@ export async function markSummaryStale(deps: Pick<AppDeps, 'vault'>, meetingPath
 }
 
 /** Utterance indices a scope covers, starting from the tapped row (same original speaker only). */
-export function scopeIndices(t: Transcript, fromIndex: number, scope: SpeakerScope): number[] {
+export function scopeIndices(t: Transcript, fromIndex: number, scope: SpeakerScope, toIndex?: number): number[] {
   const label = t.utterances[fromIndex]?.speaker;
   if (!label) return [];
   if (scope === 'one') return [fromIndex];
+  if (scope === 'range') {
+    const end = toIndex ?? fromIndex;
+    const out: number[] = [];
+    for (let i = Math.max(0, Math.min(fromIndex, end)); i <= Math.min(t.utterances.length - 1, Math.max(fromIndex, end)); i++) {
+      if (t.utterances[i].speaker === label) out.push(i);
+    }
+    return out;
+  }
   const out: number[] = [];
   for (let i = scope === 'all' ? 0 : fromIndex; i < t.utterances.length; i++) {
     if (t.utterances[i].speaker === label) out.push(i);
@@ -221,7 +231,7 @@ export function scopeIndices(t: Transcript, fromIndex: number, scope: SpeakerSco
 }
 
 /**
- * Reassigns the speaker of one transcript row, from that row on, or everywhere. Partial scopes touch only the
+ * Reassigns the speaker of one transcript row, from that row on, between two rows, or everywhere. Partial scopes touch only the
  * transcript (the other notes cannot be relabelled safely); a partial change that leaves no utterance with the old
  * label is promoted to a full rename.
  */
@@ -242,7 +252,8 @@ export async function reassignSpeaker(
     return { renamed: {}, written: [], peopleCreated: [], peopleTrashed: [], warnings: [], scope: input.scope, changed: [], undo: null, notesUntouched: true, summaryStale: false };
   }
 
-  const idx = scopeIndices(transcript, input.fromIndex, input.scope);
+  if (input.scope === 'range' && input.toIndex !== undefined && !transcript.utterances[input.toIndex]) throw new InvalidInputError(STALE);
+  const idx = scopeIndices(transcript, input.fromIndex, input.scope, input.toIndex);
   const all = scopeIndices(transcript, input.fromIndex, 'all');
   if (input.scope === 'all' || idx.length === all.length) {
     const r = await assignSpeakers(deps, meetingPath, { [label]: name });

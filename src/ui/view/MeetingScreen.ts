@@ -552,6 +552,7 @@ export class MeetingScreen implements Screen {
       b.tabIndex = on ? 0 : -1;
     });
     await this.mountTab(tab);
+    this.transcript?.cancelRangePick();
     if (tab === 'gpt') this.gpt?.refreshSelection();
     if (tab === 'ask') this.ask?.onShow();
     this.scroller().scrollTop = this.scrollPos.get(tab) ?? 0;
@@ -632,6 +633,7 @@ export class MeetingScreen implements Screen {
       label,
       row: row ? { index: row.index, startSec: row.startSec } : undefined,
       detail: d,
+      pickRangeEnd: this.transcript ? (start, cb) => this.transcript?.pickRangeEnd(start, cb) : undefined,
       onStart: () => {
         this.editing++;
         this.noteWrite();
