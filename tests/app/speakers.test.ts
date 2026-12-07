@@ -63,14 +63,17 @@ describe('normalizeSpeakerName', () => {
 describe('reassignSpeaker', () => {
   it('changes exactly one row and leaves the other notes alone', async () => {
     const s = await seed();
-    const notesBefore = [...s.vault.files.entries()].filter(([k]) => k !== TP && !k.includes('People'));
+    const notesBefore = [...s.vault.files.entries()].filter(([k]) => k !== TP && k !== s.meetingPath && !k.includes('People'));
+    const noteBefore = s.vault.get(s.meetingPath)!;
     const r = await reassignSpeaker(s.deps, s.meetingPath, at(s, 2, '화자 1', 'one', '박구름'));
     expect(r.changed).toEqual([2]);
     expect(r.undo).not.toBeNull();
     expect(r.notesUntouched).toBe(true);
-    expect(r.written).toEqual([TP]);
+    expect(r.written).toEqual([TP, s.meetingPath]);
     expect(await speakersOf(s)).toEqual(['화자 1', '화자 2', '박구름', '화자 2', '화자 1']);
     expect(r.peopleCreated).toEqual(['박구름']);
+    // the meeting note only gains the out-of-date flag
+    expect(s.vault.get(s.meetingPath)).toBe(patchFrontmatter(noteBefore, [['summary_stale', 'speakers']]));
     for (const [k, v] of notesBefore) expect(s.vault.files.get(k)).toBe(v);
   });
 
@@ -196,10 +199,10 @@ describe('attendees follow a whole-meeting rename', () => {
 
   it('leaves attendees alone for partial scopes', async () => {
     const s = await withAttendees(['[[화자 1]]', '[[이바다]]']);
-    const before = s.vault.get(s.meetingPath);
+    const before = s.vault.get(s.meetingPath)!;
     await reassignSpeaker(s.deps, s.meetingPath, at(s, 2, '화자 1', 'one', '김하늘'));
     await reassignSpeaker(s.deps, s.meetingPath, at(s, 4, '화자 1', 'fromHere', '박구름'));
-    expect(s.vault.get(s.meetingPath)).toBe(before);
+    expect(s.vault.get(s.meetingPath)).toBe(patchFrontmatter(before, [['summary_stale', 'speakers']]));
   });
 
   it('updates attendees for scope all and for a promoted partial change', async () => {

@@ -15,6 +15,7 @@ import { serialMeetingOp } from './assignProject';
 import { notesConfig, type AppDeps } from './deps';
 import { loadMeeting } from './meeting';
 import { trashOrphanStubs } from './people';
+import { isWholeRename, markSummaryStale } from './speakers';
 import { writeTranscriptSpeakers } from './transcriptWrite';
 import { recordingVault, type UndoRecord } from './undo';
 import { reRuleMeetingKind } from './meetingKind';
@@ -60,6 +61,8 @@ export interface ClovaSpeakerApplyResult {
   peopleTrashed: string[];
   warnings: string[];
   undo: UndoRecord;
+  /** The note was flagged `summary_stale: speakers` (per-block changes the summary does not know about). */
+  summaryStale: boolean;
 }
 
 function oneLine(text: string): string {
@@ -170,6 +173,14 @@ export function applyClovaSpeakers(deps: AppDeps, preview: ClovaSpeakerPreview):
       }
     }
 
+    // A per-block result (not a pure whole-label rename) leaves the summary describing the old speakers.
+    let summaryStale = false;
+    if (plan.changed.length > 0 && !isWholeRename(transcript.utterances.map((u) => u.speaker), plan.finalSpeakers)) {
+      const stale = await markSummaryStale(d, preview.meetingPath);
+      if (stale.warning) warnings.push(stale.warning);
+      else summaryStale = true;
+    }
+
     // Titles often show up only once the labels have names: re-decide an absent/automatic meeting kind (rules only).
     const kind = await reRuleMeetingKind(
       d,
@@ -194,6 +205,7 @@ export function applyClovaSpeakers(deps: AppDeps, preview: ClovaSpeakerPreview):
       peopleTrashed: orphans.trashed,
       warnings,
       undo,
+      summaryStale,
     };
   });
 }

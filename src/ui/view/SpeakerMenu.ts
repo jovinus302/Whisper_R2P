@@ -4,6 +4,7 @@ import type { MeetingDetail } from '../../app/meetingReadModel';
 import { chooseOption, confirmModal, promptText } from '../ConfirmModal';
 import { isUnnamedLabel, peopleTrashedText, reassignNoticeText, renameConfirmBody, scopeChoiceBody, scopeOptions, speakerCandidates } from '../logic/speakers';
 import { formatClock } from '../logic/transcriptRows';
+import { runResummarize } from './meetingOps';
 import { noticeError, noticeWithAction } from '../util';
 import type { ScreenContext } from './types';
 
@@ -83,6 +84,9 @@ export function openSpeakerMenu(
       const u = r.undo;
       if (u) noticeWithAction(text, '되돌리기', () => void undo(u), 10000);
       else new Notice(text, r.warnings.length > 0 || promoted ? 10000 : undefined);
+      if (r.summaryStale) {
+        noticeWithAction('요약은 이전 화자 기준으로 만들어졌습니다.', '요약 다시 만들기', () => void runResummarize(ctx.host, o.meetingPath, o.onDone), 10000);
+      }
     } catch (e) {
       noticeError('이름을 바꾸지 못했습니다', e);
     }

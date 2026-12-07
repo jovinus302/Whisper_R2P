@@ -229,6 +229,8 @@ export interface MeetingFrontmatter {
   meetingKindAuto: boolean;
   /** Project the classifier proposed for an Unsorted meeting (`suggested_project`); absent on older notes. */
   suggestedProject?: string;
+  /** `summary_stale: speakers`: speakers were changed in parts of the transcript after the summary was made. */
+  summaryStale?: 'speakers';
   /** Plain names (brackets stripped). */
   attendees: string[];
   attendeesInferred: boolean;

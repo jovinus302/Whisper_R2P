@@ -8,11 +8,15 @@ import { noticeError, renderError } from '../../util';
 import { emptyState, textButton } from '../dom';
 import type { ScreenContext } from '../types';
 
+const STALE_SPEAKERS_TEXT = '화자를 바꾼 뒤 요약을 다시 만들지 않았습니다.';
+
 export interface SummaryTabHooks {
   /** A timestamp chip was pressed; null when there is no transcript to jump to. */
   gotoTimestamp: ((sec: number) => void) | null;
   /** The view is about to write (suppress the file-change reload). */
   onWrite: () => void;
+  /** "요약 다시 만들기" from the out-of-date banner; null when it cannot be offered (no transcript, move unfinished). */
+  onResummarize: (() => void) | null;
 }
 
 /** 요약 tab: cards for key points, decisions, action items, open questions and the rest of the structured summary. */
@@ -26,6 +30,12 @@ export class SummaryTab {
   async render(el: HTMLElement): Promise<void> {
     const { detail, ctx } = this;
     el.empty();
+    if (detail.doc.frontmatter.summaryStale === 'speakers') {
+      const banner = el.createDiv({ cls: 'r2p-banner r2p-summary-stale', attr: { role: 'status' } });
+      banner.createSpan({ text: STALE_SPEAKERS_TEXT });
+      const redo = this.hooks.onResummarize;
+      if (redo) textButton(banner, '요약 다시 만들기', redo, { icon: 'refresh-cw' });
+    }
     const c = detail.doc.canonical;
     if (c === null) {
       emptyState(el, '정리본이 없습니다.', '노트를 열어 상태를 확인해 주세요.');

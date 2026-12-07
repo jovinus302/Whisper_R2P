@@ -238,6 +238,7 @@ export function parseMeetingNote(path: string, text: string): MeetingDoc {
     meetingKind: str(d.meeting_kind)?.trim() || null,
     meetingKindAuto: d.meeting_kind_auto === true,
     ...(str(d.suggested_project)?.trim() ? { suggestedProject: (str(d.suggested_project) as string).trim() } : {}),
+    ...(d.summary_stale === 'speakers' ? { summaryStale: 'speakers' as const } : {}),
     attendees: strList(d.attendees).map((a) => unwikilink(a)),
     attendeesInferred: d.attendees_inferred === true,
     termFixes: Array.isArray(d.term_fixes) ? d.term_fixes.map((x) => String(x)) : [],

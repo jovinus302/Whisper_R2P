@@ -435,7 +435,8 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
     }
     const wantSuggestion = input.project === UNSORTED_PROJECT && input.suggestedProject ? input.suggestedProject : undefined;
     if (wantSuggestion !== undefined) updates.push(['suggested_project', wantSuggestion]);
-    const removeKeys = wantSuggestion === undefined ? ['suggested_project'] : [];
+    // a fresh summary is current with the transcript's speakers again
+    const removeKeys = wantSuggestion === undefined ? ['suggested_project', 'summary_stale'] : ['summary_stale'];
     if (input.meetingKind) {
       updates.push(['meeting_kind', input.meetingKind.name]);
       if (input.meetingKind.auto) updates.push(['meeting_kind_auto', true]);
@@ -666,6 +667,28 @@ export async function setMeetingKind(
   const next = opts.auto
     ? patchFrontmatter(text, [['meeting_kind', name], ['meeting_kind_auto', true]])
     : patchFrontmatter(text, [['meeting_kind', name]], ['meeting_kind_auto']);
+  if (next === text) return { written: [] };
+  findBlocks(next, meetingPath); // self-check
+  try {
+    await vault.write(meetingPath, next);
+  } catch (e) {
+    throw new VaultWriteError(meetingPath, [], e);
+  }
+  return { written: [meetingPath] };
+}
+
+/**
+ * Sets (`'speakers'`) or clears (`null`) the `summary_stale` frontmatter flag. Only the frontmatter changes, in one
+ * write (none when nothing changes).
+ */
+export async function setSummaryStale(
+  vault: VaultAdapter,
+  meetingPath: string,
+  stale: 'speakers' | null,
+): Promise<{ written: string[] }> {
+  const text = await readText(vault, meetingPath);
+  parseMeetingNote(meetingPath, text); // validates type and markers
+  const next = stale === null ? patchFrontmatter(text, [], ['summary_stale']) : patchFrontmatter(text, [['summary_stale', stale]]);
   if (next === text) return { written: [] };
   findBlocks(next, meetingPath); // self-check
   try {

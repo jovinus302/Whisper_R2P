@@ -17,7 +17,7 @@ import { openFixTerm } from './FixTermModal';
 import { openClovaSpeakers } from './ClovaSpeakersModal';
 import { CLOVA_FLOW_MSG, CLOVA_RUNNING_MSG } from '../logic/clovaSpeakers';
 import { RunBar } from './RunPanel';
-import { guardWriting, promptDeleteMeeting, promptRenameMeeting } from './meetingOps';
+import { guardWriting, promptDeleteMeeting, promptRenameMeeting, runResummarize } from './meetingOps';
 import { moveMeetingToProject } from '../../app/assignProject';
 import { openAssistant } from './AssistantModal';
 import { AskTab } from './tabs/AskTab';
@@ -182,6 +182,7 @@ export class MeetingScreen implements Screen {
     if (d) m.addItem((i) => i.setTitle('말로 고치기').setIcon('wand-2').onClick(() => this.openAssistant()));
     if (d) m.addItem((i) => i.setTitle('용어 고치기').setIcon('spell-check').onClick(() => this.openFix(null, null)));
     if (d?.transcript && !d.doc.frontmatter.movingFrom) m.addItem((i) => i.setTitle('클로바 화자 가져오기').setIcon('users').onClick(() => this.openClovaSpeakers()));
+    if (d?.transcript && !d.doc.frontmatter.movingFrom) m.addItem((i) => i.setTitle('요약 다시 만들기').setIcon('rotate-cw').onClick(() => this.resummarize()));
     m.addItem((i) => i.setTitle('새로고침').setIcon('refresh-cw').onClick(() => void this.load(true)));
     if (d) {
       m.addSeparator();
@@ -493,6 +494,7 @@ export class MeetingScreen implements Screen {
       this.summary = new SummaryTab(this.ctx, d, {
         gotoTimestamp: d.transcript ? (sec) => void this.gotoTimestamp(sec) : null,
         onWrite: () => this.noteWrite(),
+        onResummarize: d.transcript && !d.doc.frontmatter.movingFrom ? () => this.resummarize() : null,
       });
       await this.summary.render(pane);
     } else if (tab === 'transcript') {
@@ -562,6 +564,15 @@ export class MeetingScreen implements Screen {
         this.noteWrite();
         void this.load(true);
       },
+    });
+  }
+
+  private resummarize(): void {
+    if (!this.detail || this.editing > 0) return;
+    this.noteWrite();
+    void runResummarize(this.ctx.host, this.route.path, () => {
+      this.noteWrite();
+      void this.load(true);
     });
   }
 

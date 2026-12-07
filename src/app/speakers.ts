@@ -9,6 +9,7 @@ import {
   normalizeRoot,
   normalizeSpeakerName,
   renameMeetingAttendees,
+  setSummaryStale,
 } from '../vault';
 import { notesConfig, type AppDeps } from './deps';
 import { loadMeeting } from './meeting';
@@ -169,6 +170,40 @@ export interface ReassignSpeakerResult extends AssignSpeakersResult {
   undo: SpeakerUndo | null;
   /** True when summary/project/actions/decisions were not relabelled. */
   notesUntouched: boolean;
+  /** The note was flagged `summary_stale: speakers`: its summary no longer matches the speakers. */
+  summaryStale: boolean;
+}
+
+/**
+ * True when every label of `before` became exactly one name in `after` (a pure whole-label rename or merge, which the
+ * summary notes follow by themselves). A label that only partly changed, was split, or an unknown speaker that got a
+ * name makes it false.
+ */
+export function isWholeRename(before: (string | null)[], after: (string | null)[]): boolean {
+  const to = new Map<string, string>();
+  for (let i = 0; i < before.length; i++) {
+    const b = before[i];
+    const a = after[i] ?? null;
+    if (b === null) {
+      if (a !== null) return false;
+      continue;
+    }
+    if (a === null) return false;
+    const seen = to.get(b);
+    if (seen === undefined) to.set(b, a);
+    else if (seen !== a) return false;
+  }
+  return true;
+}
+
+/** Flags the meeting note as having a summary that is out of date with its speakers. Never throws; returns a warning. */
+export async function markSummaryStale(deps: Pick<AppDeps, 'vault'>, meetingPath: string): Promise<{ written: string[]; warning: string | null }> {
+  try {
+    const r = await setSummaryStale(deps.vault, meetingPath, 'speakers');
+    return { written: r.written, warning: null };
+  } catch (e) {
+    return { written: [], warning: `요약이 오래됐다는 표시를 남기지 못했습니다: ${e instanceof Error ? e.message : String(e)}` };
+  }
 }
 
 /** Utterance indices a scope covers, starting from the tapped row (same original speaker only). */
@@ -202,14 +237,14 @@ export async function reassignSpeaker(
   if (u.speaker !== input.label || u.startSec !== input.startSec) throw new InvalidInputError(STALE);
   const label = u.speaker;
   if (name === '' || name === label) {
-    return { renamed: {}, written: [], peopleCreated: [], peopleTrashed: [], warnings: [], scope: input.scope, changed: [], undo: null, notesUntouched: true };
+    return { renamed: {}, written: [], peopleCreated: [], peopleTrashed: [], warnings: [], scope: input.scope, changed: [], undo: null, notesUntouched: true, summaryStale: false };
   }
 
   const idx = scopeIndices(transcript, input.fromIndex, input.scope);
   const all = scopeIndices(transcript, input.fromIndex, 'all');
   if (input.scope === 'all' || idx.length === all.length) {
     const r = await assignSpeakers(deps, meetingPath, { [label]: name });
-    return { ...r, scope: 'all', changed: all, undo: null, notesUntouched: false };
+    return { ...r, scope: 'all', changed: all, undo: null, notesUntouched: false, summaryStale: false };
   }
 
   const to = transcript.utterances.map((x) => x.speaker);
@@ -217,16 +252,19 @@ export async function reassignSpeaker(
   await writeTranscriptSpeakers(deps, doc, transcript, to, STALE);
   const root = normalizeRoot(notesConfig(deps.settings).rootFolder);
   const stubs = await ensurePeopleStubs(deps.vault, root, [name], deps.now());
+  // the summary was written for the old speakers: remember that it is out of date (the user decides about a redo)
+  const stale = await markSummaryStale(deps, meetingPath);
   return {
     renamed: { [label]: name },
-    written: [doc.transcriptPath],
+    written: [doc.transcriptPath, ...stale.written],
     peopleCreated: stubs.created,
     peopleTrashed: [],
-    warnings: [],
+    warnings: stale.warning ? [stale.warning] : [],
     scope: input.scope,
     changed: idx,
     undo: { indices: idx, from: label, to: name },
     notesUntouched: true,
+    summaryStale: stale.warning === null,
   };
 }
 

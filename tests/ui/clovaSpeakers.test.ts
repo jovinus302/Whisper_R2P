@@ -193,6 +193,7 @@ describe('clovaResultNotice', () => {
     peopleTrashed: [],
     warnings: [],
     undo: { label: 'x', files: [], trashed: [], tooLarge: false, createdAt: 0 },
+    summaryStale: false,
     ...over,
   });
 

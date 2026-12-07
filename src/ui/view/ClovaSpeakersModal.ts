@@ -3,7 +3,8 @@ import { CLOVA_STALE, applyClovaSpeakers, previewClovaSpeakers, type ClovaSpeake
 import { MAX_CLOVA_CHARS } from '../../share';
 import { friendlyError } from '../logic/errors';
 import { CLOVA_FLOW_MSG, CLOVA_RUNNING_MSG, clovaPreviewView, clovaResultNotice } from '../logic/clovaSpeakers';
-import { noticeError, offerUndo, readClipboard } from '../util';
+import { noticeError, noticeWithAction, offerUndo, readClipboard } from '../util';
+import { runResummarize } from './meetingOps';
 import type { ViewHost } from './types';
 
 export interface ClovaSpeakersOptions {
@@ -176,6 +177,14 @@ class ClovaSpeakersModal extends Modal {
       this.close();
       offerUndo(this.host, r.undo, clovaResultNotice(r));
       for (const w of r.warnings) new Notice(w, 8000);
+      if (r.summaryStale) {
+        noticeWithAction(
+          '요약은 이전 화자 기준으로 만들어졌습니다.',
+          '요약 다시 만들기',
+          () => void runResummarize(this.host, this.o.meetingPath, this.o.onDone),
+          10000,
+        );
+      }
       this.o.onDone?.();
     } catch (e) {
       this.busy = false;
