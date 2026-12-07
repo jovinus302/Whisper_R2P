@@ -1,5 +1,6 @@
 import type { ActionItem, Clarification, CorrectionApplied, Decision, DiscussionTopic, MeetingSummary, SelectedContext, SummarizeResult } from '../vault';
 import type { LlmClient, MeetingMeta, Transcript } from '../types';
+import { kindByModelName, type MeetingKindDef } from '../kinds/model';
 import { LlmCallError, SPEAKER_LABEL_RE, cleanPersonName, guardDueAgainstTask, isIsoDate, normalizeForCompare, normalizeSummary, parseHms } from '../vault';
 import { buildSummarizeSystem, buildSummarizeUser, SUMMARY_SCHEMA, SUMMARY_VALIDATION_SCHEMA } from './prompts/summarize';
 import { callStructured } from './structured';
@@ -13,6 +14,10 @@ export interface SummarizeInput {
   outputLanguage: string;
   /** User-supplied terms (settings.glossary): the only terms besides attendees/people/project glossary that may normalise a heard term. */
   glossary?: string[];
+  /** Meeting kinds the model may choose from (priority order); empty/absent = do not ask. */
+  kinds?: readonly MeetingKindDef[];
+  /** The vault owner's name (their own title never decides the kind). */
+  userName?: string | null;
 }
 
 interface RawSummary {
@@ -28,6 +33,8 @@ interface RawSummary {
   new_people: string[];
   new_project: string | null;
   meeting_title?: string;
+  meeting_kind?: string | null;
+  meeting_kind_confidence?: string | null;
 }
 
 const MAX_SUMMARY_LINES = 10;
@@ -62,14 +69,36 @@ export async function summarizeMeeting(llm: LlmClient, input: SummarizeInput): P
     timeoutMs: 240000,
   });
   const mapped = mapSummaryJson(res.value, input);
+  const kindWarnings: string[] = [];
+  const kindGuess = mapKindGuess(res.value as RawSummary, input.kinds ?? [], kindWarnings);
   return {
+    kindGuess,
     summary: mapped.summary,
     meetingTitle: cleanMeetingTitle((res.value as RawSummary).meeting_title),
     model: input.model,
-    warnings: mapped.warnings,
+    warnings: [...mapped.warnings, ...kindWarnings],
     repaired: res.repaired,
     usage: res.usage,
   };
+}
+
+/** The model's kind answer: the list spelling and a clamped confidence, or null (none / not in the list / no list). */
+export function mapKindGuess(
+  raw: Pick<RawSummary, 'meeting_kind' | 'meeting_kind_confidence'>,
+  kinds: readonly MeetingKindDef[],
+  warnings: string[],
+): SummarizeResult['kindGuess'] {
+  if (kinds.length === 0) return null;
+  const name = typeof raw.meeting_kind === 'string' ? raw.meeting_kind.trim() : '';
+  if (name === '') return null;
+  const c = raw.meeting_kind_confidence;
+  const confidence = c === 'high' || c === 'medium' || c === 'low' ? c : 'low';
+  const found = kindByModelName(kinds, name);
+  if (!found) {
+    warnings.push(`유형 제안 무시: 목록에 없는 이름 "${name}"`);
+    return null;
+  }
+  return { kind: found.name, confidence };
 }
 
 function canonicalName(name: string | null, people: string[]): string | null {

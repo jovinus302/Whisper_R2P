@@ -13,6 +13,7 @@ import {
 import {
   aggregateCriteria,
   effectiveMyProjects,
+  isBlankNote,
   liveSignalNotes,
   listPreReviews,
   makePreReview,
@@ -27,6 +28,10 @@ import {
   type ParsedPreReview,
   type PreReviewResult,
 } from '../review';
+import { readKinds, readUserNames } from '../kinds/store';
+import { kindEvidence, kindEvidenceFromNames } from '../kinds/rules';
+import type { MeetingKindDef } from '../kinds/model';
+import { reviewKindContext } from '../review/kindHints';
 import { notesConfig, type AppDeps } from './deps';
 import { recordingVault, type UndoRecord } from './undo';
 
@@ -188,7 +193,9 @@ export async function previewReviewBackfill(
     }
     onProgress?.(i + 1, refs.length);
     const ref = refs[i];
-    const hasSignals = await deps.vault.exists(signalNotePath(root, ref.name));
+    // a blank (0-byte) signal note counts as missing: running the backfill writes it again
+    const sigText = await deps.vault.read(signalNotePath(root, ref.name)).catch(() => null);
+    const hasSignals = sigText !== null && !isBlankNote(sigText);
     try {
       const doc = await readMeetingDoc(deps.vault, ref.path);
       const c = doc.canonical;
@@ -238,6 +245,16 @@ export async function runReviewBackfill(
   const ordered = [...paths].sort();
   const res: ReviewBackfillResult = { done: [], failed: [], signals: 0, insights: 0, calls: 0, warnings: [], undo: null };
   const abort = { get aborted(): boolean { return signal?.cancelled === true; } };
+  // the kinds list (role hints for the extraction), read once; a missing or unreadable note = the built-in list
+  let kindDefs: readonly MeetingKindDef[] = [];
+  let me: string[] = [];
+  try {
+    const k = await readKinds(rec.vault, root);
+    kindDefs = k.kinds;
+    me = await readUserNames(rec.vault, root, k); // Profile name + the note's `me`
+  } catch {
+    /* no hints */
+  }
   for (let i = 0; i < ordered.length; i++) {
     if (signal?.cancelled) break;
     onProgress?.(i + 1, ordered.length);
@@ -258,6 +275,12 @@ export async function runReviewBackfill(
         summaryText: c.markdown,
         transcript,
         signal: abort,
+        kindContext: reviewKindContext(
+          kindDefs,
+          transcript ? kindEvidence(transcript, doc.frontmatter.attendees) : kindEvidenceFromNames([], doc.frontmatter.attendees),
+          me,
+          doc.frontmatter.meetingKind,
+        ),
       });
       res.calls += r.calls;
       res.signals += r.signals;

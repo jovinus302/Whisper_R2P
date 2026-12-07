@@ -6,3 +6,4 @@ export * from './validate';
 export * from './store';
 export * from './stage';
 export * from './preReview';
+export * from './kindHints';

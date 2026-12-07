@@ -23,8 +23,10 @@ import {
   type InsightEntry,
   type ParsedPreReview,
   type ReviewSignal,
+  type SignalNoteData,
 } from './model';
-import { renderOutcomeBlockContent, setOutcomeBlock } from './notes';
+import type { ReviewKindContext } from './kindHints';
+import { REVIEW_BLOCK, renderOutcomeBlockContent, setOutcomeBlock } from './notes';
 import {
   EXTRACT_SCHEMA,
   INSIGHTS_SCHEMA,
@@ -49,6 +51,7 @@ import {
   serialReviewOp,
   setInsightEntry,
   signalNoteAsParsed,
+  writeFile,
   writeSignalNote,
 } from './store';
 import {
@@ -78,6 +81,11 @@ export interface ReviewStageInput {
   summaryText: string;
   transcript: Transcript | null;
   signal?: { readonly aborted: boolean };
+  /**
+   * The meeting kind and the role hints of the kinds rules (see `reviewKindContext`): a hint in the extraction prompt;
+   * the kind is stored on the signal note. Absent = not known (the stored kind is left as it is).
+   */
+  kindContext?: ReviewKindContext;
 }
 
 export interface ReviewStageResult {
@@ -239,6 +247,7 @@ async function runReviewStageNow(deps: ReviewDeps, input: ReviewStageInput, res:
               summaryText: input.summaryText,
               transcriptText: trimmed.text,
               knownCriteria: known,
+              ...(input.kindContext ? { kindContext: input.kindContext } : {}),
             }),
           },
         ],
@@ -280,7 +289,7 @@ async function runReviewStageNow(deps: ReviewDeps, input: ReviewStageInput, res:
   }
 
   const signalNote = signalNoteName(input.meetingNote);
-  const data = {
+  const data: SignalNoteData = {
     meeting: input.meetingNote,
     project: input.project,
     date: input.meetingDate,
@@ -289,6 +298,7 @@ async function runReviewStageNow(deps: ReviewDeps, input: ReviewStageInput, res:
     updated: localDateTime(now),
     criteria: v.criteria,
     signals: v.signals,
+    ...(input.kindContext ? { meetingKind: input.kindContext.meetingKind } : {}),
   };
   pushAll(res.written, await writeSignalNote(vault, root, data, res.warnings));
   // the scan made above, with this meeting's new note in place of its old one (no second read of every note)
@@ -456,8 +466,5 @@ async function compareWithPreReview(
     res.warnings.push(`사전 리뷰 노트의 관리 블록이 깨져 비교 결과를 붙이지 못했습니다 (${pre.path}): ${e.message}`);
     return;
   }
-  if (next !== text) {
-    await vault.write(pre.path, next);
-    pushAll(res.written, [pre.path]);
-  }
+  if (next !== text) await writeFile(vault, pre.path, next, res.written, REVIEW_BLOCK.preReview);
 }

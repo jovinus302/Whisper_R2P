@@ -8,3 +8,4 @@ export * from './apply';
 export * from './promptParts';
 export * from './prompts/advise';
 export * from './prompts/ask';
+export * from './clovaSpeakers';

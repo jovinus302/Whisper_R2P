@@ -4,14 +4,23 @@ import type { Transcript } from '../types';
 import {
   InvalidInputError,
   NotesError,
+  SPEAKER_LABEL_RE,
   ensurePeopleStubs,
   normalizeRoot,
+  normalizeSpeakerName,
   renameMeetingAttendees,
+  setSummaryStale,
 } from '../vault';
-import { renameSpeakersInReview } from '../review/store';
+import { renameSpeakersInReview, syncSignalSpeakers } from '../review/store';
 import { notesConfig, type AppDeps } from './deps';
 import { loadMeeting } from './meeting';
-import { writeTranscriptNote } from './transcriptWrite';
+import { reRuleMeetingKind } from './meetingKind';
+import { trashOrphanStubs } from './people';
+import { writeTranscriptSpeakers, type LoadedDoc } from './transcriptWrite';
+
+export { normalizeSpeakerName } from '../vault';
+
+const STALE = '전사 노트가 바뀌었습니다. 화면을 새로고침한 뒤 다시 시도해 주세요.';
 
 export interface SpeakerInfo {
   label: string;
@@ -48,15 +57,12 @@ export async function loadSpeakers(deps: AppDeps, meetingPath: string): Promise<
   return listSpeakers(transcript);
 }
 
-/** Speaker name as stored: single spaces, no ` — ` (managed blocks use ` - `), no characters that break wikilinks/headers. */
-export function normalizeSpeakerName(raw: string): string {
-  return raw.replace(/\s+/g, ' ').trim().split(' — ').join(' - ').replace(/[[\]|*]/g, '').trim();
-}
-
 export interface AssignSpeakersResult {
   renamed: Record<string, string>;
   written: string[];
   peopleCreated: string[];
+  /** Untouched People stubs of the old names that no meeting uses any more (moved to the trash). */
+  peopleTrashed: string[];
   /** Non-fatal problems (e.g. the summary/project notes could not be updated). */
   warnings: string[];
 }
@@ -76,7 +82,7 @@ export async function assignSpeakers(
     const name = normalizeSpeakerName(raw);
     if (name !== '' && name !== label) map[label] = name;
   }
-  if (Object.keys(map).length === 0) return { renamed: {}, written: [], peopleCreated: [], warnings: [] };
+  if (Object.keys(map).length === 0) return { renamed: {}, written: [], peopleCreated: [], peopleTrashed: [], warnings: [] };
 
   const { doc, transcript } = await loadMeeting(deps, meetingPath);
   if (!transcript || !doc.transcriptPath) throw new InvalidInputError('전사 노트를 찾을 수 없습니다.');
@@ -85,12 +91,43 @@ export async function assignSpeakers(
     if (!known.has(label)) throw new InvalidInputError(`전사에 없는 화자입니다: ${label}`);
   }
 
-  const renamed = renameSpeakers(transcript, map);
-  await writeTranscriptNote(deps, doc, renamed);
-  const root = normalizeRoot(notesConfig(deps.settings).rootFolder);
-  const stubs = await ensurePeopleStubs(deps.vault, root, Object.values(map), deps.now());
-  const written = [doc.transcriptPath];
+  // transcript first (stale check), then the notes; People stubs are created after the transcript write succeeded
+  const w = await renameWholeNow(deps, meetingPath, doc, transcript, map);
+  const stubs = await ensurePeopleStubs(deps.vault, normalizeRoot(notesConfig(deps.settings).rootFolder), Object.values(map), deps.now());
+  const written = w.written;
+  const warnings = w.warnings;
+  let peopleTrashed: string[] = [];
+  try {
+    const old = Object.keys(map).filter((l) => !SPEAKER_LABEL_RE.test(l.trim()));
+    const c = await trashOrphanStubs(deps, old, Object.values(map));
+    peopleTrashed = c.trashed;
+    warnings.push(...c.warnings);
+  } catch {
+    warnings.push('쓰지 않는 인물 노트를 정리하지 못했습니다.');
+  }
+  return { renamed: map, written, peopleCreated: stubs.created, peopleTrashed, warnings };
+}
+
+/**
+ * The shared core of a whole-meeting rename: transcript headers in place (only when some utterance speaker is in
+ * `map`), then the summary/project notes, then the attendees. Names in `map` must be normalised. Calls no serial op.
+ */
+export async function renameWholeNow(
+  deps: AppDeps,
+  meetingPath: string,
+  doc: LoadedDoc,
+  transcript: Transcript | null,
+  map: Record<string, string>,
+): Promise<{ written: string[]; warnings: string[] }> {
+  const written: string[] = [];
   const warnings: string[] = [];
+  if (transcript && doc.transcriptPath) {
+    const renamed = renameSpeakers(transcript, map);
+    if (transcript.utterances.some((u) => u.speaker !== null && Object.prototype.hasOwnProperty.call(map, u.speaker))) {
+      await writeTranscriptSpeakers(deps, doc, transcript, renamed.utterances.map((u) => u.speaker), STALE);
+      written.push(doc.transcriptPath);
+    }
+  }
   try {
     const r = await renameSpeakersInMeetingNotes(deps.vault, notesConfig(deps.settings), meetingPath, map, deps.now());
     for (const w of r.written) if (!written.includes(w)) written.push(w);
@@ -105,21 +142,28 @@ export async function assignSpeakers(
     if (!(e instanceof NotesError)) throw e;
     warnings.push(`참석자 목록의 화자 이름을 갱신하지 못했습니다: ${e.message}`);
   }
+  // review signal notes keep speaker names too: they follow, and the reviewer notes are rebuilt from them
   try {
-    const r = await renameSpeakersInReview(deps.vault, root, doc.name, map, deps.now());
+    const r = await renameSpeakersInReview(deps.vault, notesConfig(deps.settings).rootFolder, doc.name, map, deps.now());
     for (const w of r.written) if (!written.includes(w)) written.push(w);
     warnings.push(...r.warnings);
   } catch (e) {
     warnings.push(`리뷰 신호 노트의 화자 이름을 갱신하지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
   }
-  return { renamed: map, written, peopleCreated: stubs.created, warnings };
+  // Titles often show up only once the labels have names: re-decide an absent/automatic meeting kind (rules only).
+  const kind = await reRuleMeetingKind(deps, meetingPath, transcript ? renameSpeakers(transcript, map) : null);
+  for (const w of kind.written) if (!written.includes(w)) written.push(w);
+  if (kind.warning) warnings.push(kind.warning);
+  return { written, warnings };
 }
 
-export type SpeakerScope = 'one' | 'fromHere' | 'all';
+export type SpeakerScope = 'one' | 'fromHere' | 'all' | 'range';
 export interface SpeakerUndo {
   indices: number[];
   from: string;
   to: string;
+  /** The reassign itself set `summary_stale`: undoing it clears the flag again. */
+  clearStale?: boolean;
 }
 export interface ReassignSpeakerInput {
   fromIndex: number;
@@ -127,6 +171,8 @@ export interface ReassignSpeakerInput {
   startSec: number;
   scope: SpeakerScope;
   name: string;
+  /** Scope 'range': the other end of the range (either side of `fromIndex`); defaults to `fromIndex`. */
+  toIndex?: number;
 }
 export interface ReassignSpeakerResult extends AssignSpeakersResult {
   /** Effective scope ('all' when promoted). */
@@ -137,13 +183,74 @@ export interface ReassignSpeakerResult extends AssignSpeakersResult {
   undo: SpeakerUndo | null;
   /** True when summary/project/actions/decisions were not relabelled. */
   notesUntouched: boolean;
+  /** The note was flagged `summary_stale: speakers`: its summary no longer matches the speakers. */
+  summaryStale: boolean;
+}
+
+/**
+ * True when every label of `before` became exactly one name in `after` (a pure whole-label rename or merge, which the
+ * summary notes follow by themselves). A label that only partly changed, was split, or an unknown speaker that got a
+ * name makes it false.
+ */
+export function isWholeRename(before: (string | null)[], after: (string | null)[]): boolean {
+  const to = new Map<string, string>();
+  for (let i = 0; i < before.length; i++) {
+    const b = before[i];
+    const a = after[i] ?? null;
+    if (b === null) {
+      if (a !== null) return false;
+      continue;
+    }
+    if (a === null) return false;
+    const seen = to.get(b);
+    if (seen === undefined) to.set(b, a);
+    else if (seen !== a) return false;
+  }
+  return true;
+}
+
+/** Flags the meeting note as having a summary that is out of date with its speakers. Never throws; returns a warning. */
+export async function markSummaryStale(deps: Pick<AppDeps, 'vault'>, meetingPath: string): Promise<{ written: string[]; warning: string | null }> {
+  try {
+    const r = await setSummaryStale(deps.vault, meetingPath, 'speakers');
+    return { written: r.written, warning: null };
+  } catch (e) {
+    return { written: [], warning: `요약이 오래됐다는 표시를 남기지 못했습니다: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
+/**
+ * Review signal notes follow a per-utterance speaker change of the transcript `t` (to `after`): each signal keeps the
+ * speaker of the utterance it was said in, reviewer notes are rebuilt. No model call. Never throws.
+ */
+export async function syncReviewSpeakers(
+  deps: Pick<AppDeps, 'vault' | 'settings' | 'now'>,
+  meetingName: string,
+  t: Transcript,
+  after: (string | null)[],
+): Promise<{ written: string[]; warnings: string[] }> {
+  try {
+    const rows = t.utterances.map((u, i) => ({ startSec: u.startSec, before: u.speaker, after: after[i] ?? null }));
+    const r = await syncSignalSpeakers(deps.vault, notesConfig(deps.settings).rootFolder, meetingName, rows, deps.now());
+    return { written: r.written, warnings: r.warnings };
+  } catch (e) {
+    return { written: [], warnings: [`리뷰 신호 노트의 화자 이름을 갱신하지 못했습니다: ${e instanceof Error ? e.message : String(e)}`] };
+  }
 }
 
 /** Utterance indices a scope covers, starting from the tapped row (same original speaker only). */
-export function scopeIndices(t: Transcript, fromIndex: number, scope: SpeakerScope): number[] {
+export function scopeIndices(t: Transcript, fromIndex: number, scope: SpeakerScope, toIndex?: number): number[] {
   const label = t.utterances[fromIndex]?.speaker;
   if (!label) return [];
   if (scope === 'one') return [fromIndex];
+  if (scope === 'range') {
+    const end = toIndex ?? fromIndex;
+    const out: number[] = [];
+    for (let i = Math.max(0, Math.min(fromIndex, end)); i <= Math.min(t.utterances.length - 1, Math.max(fromIndex, end)); i++) {
+      if (t.utterances[i].speaker === label) out.push(i);
+    }
+    return out;
+  }
   const out: number[] = [];
   for (let i = scope === 'all' ? 0 : fromIndex; i < t.utterances.length; i++) {
     if (t.utterances[i].speaker === label) out.push(i);
@@ -152,7 +259,7 @@ export function scopeIndices(t: Transcript, fromIndex: number, scope: SpeakerSco
 }
 
 /**
- * Reassigns the speaker of one transcript row, from that row on, or everywhere. Partial scopes touch only the
+ * Reassigns the speaker of one transcript row, from that row on, between two rows, or everywhere. Partial scopes touch only the
  * transcript (the other notes cannot be relabelled safely); a partial change that leaves no utterance with the old
  * label is promoted to a full rename.
  */
@@ -165,40 +272,42 @@ export async function reassignSpeaker(
   const { doc, transcript } = await loadMeeting(deps, meetingPath);
   if (!transcript || !doc.transcriptPath) throw new InvalidInputError('전사 노트를 찾을 수 없습니다.');
   const u = transcript.utterances[input.fromIndex];
-  const stale = '전사 노트가 바뀌었습니다. 화면을 새로고침한 뒤 다시 시도해 주세요.';
-  if (!u) throw new InvalidInputError(stale);
+  if (!u) throw new InvalidInputError(STALE);
   if (!u.speaker) throw new InvalidInputError('화자 미상 발언은 이름을 바꿀 수 없습니다.');
-  if (u.speaker !== input.label || u.startSec !== input.startSec) throw new InvalidInputError(stale);
+  if (u.speaker !== input.label || u.startSec !== input.startSec) throw new InvalidInputError(STALE);
   const label = u.speaker;
   if (name === '' || name === label) {
-    return { renamed: {}, written: [], peopleCreated: [], warnings: [], scope: input.scope, changed: [], undo: null, notesUntouched: true };
+    return { renamed: {}, written: [], peopleCreated: [], peopleTrashed: [], warnings: [], scope: input.scope, changed: [], undo: null, notesUntouched: true, summaryStale: false };
   }
 
-  const idx = scopeIndices(transcript, input.fromIndex, input.scope);
+  if (input.scope === 'range' && input.toIndex !== undefined && !transcript.utterances[input.toIndex]) throw new InvalidInputError(STALE);
+  const idx = scopeIndices(transcript, input.fromIndex, input.scope, input.toIndex);
   const all = scopeIndices(transcript, input.fromIndex, 'all');
   if (input.scope === 'all' || idx.length === all.length) {
     const r = await assignSpeakers(deps, meetingPath, { [label]: name });
-    return { ...r, scope: 'all', changed: all, undo: null, notesUntouched: false };
+    return { ...r, scope: 'all', changed: all, undo: null, notesUntouched: false, summaryStale: false };
   }
 
-  const next: Transcript = {
-    ...transcript,
-    utterances: transcript.utterances.map((x) => ({ ...x })),
-    gaps: transcript.gaps.map((g) => ({ ...g })),
-  };
-  for (const i of idx) next.utterances[i].speaker = name;
-  await writeTranscriptNote(deps, doc, next);
+  const to = transcript.utterances.map((x) => x.speaker);
+  for (const i of idx) to[i] = name;
+  await writeTranscriptSpeakers(deps, doc, transcript, to, STALE);
   const root = normalizeRoot(notesConfig(deps.settings).rootFolder);
   const stubs = await ensurePeopleStubs(deps.vault, root, [name], deps.now());
+  // the summary was written for the old speakers: remember that it is out of date (the user decides about a redo)
+  const stale = await markSummaryStale(deps, meetingPath);
+  // review signals said in the changed rows follow now (a re-summary does not extract them again)
+  const rv = await syncReviewSpeakers(deps, doc.name, transcript, to);
   return {
     renamed: { [label]: name },
-    written: [doc.transcriptPath],
+    written: [doc.transcriptPath, ...stale.written, ...rv.written],
     peopleCreated: stubs.created,
-    warnings: [],
+    peopleTrashed: [],
+    warnings: [...(stale.warning ? [stale.warning] : []), ...rv.warnings],
     scope: input.scope,
     changed: idx,
-    undo: { indices: idx, from: label, to: name },
+    undo: { indices: idx, from: label, to: name, ...(stale.written.length > 0 ? { clearStale: true } : {}) },
     notesUntouched: true,
+    summaryStale: stale.written.length > 0,
   };
 }
 
@@ -213,12 +322,19 @@ export async function undoSpeakerReassign(
   if (undo.indices.some((i) => transcript.utterances[i]?.speaker !== undo.to)) {
     throw new InvalidInputError('그 사이 전사가 바뀌어 되돌릴 수 없습니다.');
   }
-  const next: Transcript = {
-    ...transcript,
-    utterances: transcript.utterances.map((x) => ({ ...x })),
-    gaps: transcript.gaps.map((g) => ({ ...g })),
-  };
-  for (const i of undo.indices) next.utterances[i].speaker = undo.from;
-  await writeTranscriptNote(deps, doc, next);
-  return { written: [doc.transcriptPath] };
+  const to = transcript.utterances.map((x) => x.speaker);
+  for (const i of undo.indices) to[i] = undo.from;
+  await writeTranscriptSpeakers(deps, doc, transcript, to, '그 사이 전사가 바뀌어 되돌릴 수 없습니다.');
+  const written = [doc.transcriptPath];
+  // the review signals the change moved go back with it (best effort, like the flag below)
+  for (const w of (await syncReviewSpeakers(deps, doc.name, transcript, to)).written) if (!written.includes(w)) written.push(w);
+  // the flag this change set goes away with it (a flag that was already there stays)
+  if (undo.clearStale) {
+    try {
+      written.push(...(await setSummaryStale(deps.vault, meetingPath, null)).written);
+    } catch {
+      /* the transcript is reverted; a leftover flag only shows the banner */
+    }
+  }
+  return { written };
 }

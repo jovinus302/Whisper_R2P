@@ -53,6 +53,77 @@ describe('scopeIndices', () => {
   });
 });
 
+describe('scopeIndices range', () => {
+  it('keeps only the start label inside the range, either direction', async () => {
+    const s = await seed();
+    expect(scopeIndices(s.t, 0, 'range', 3)).toEqual([0, 2]);
+    expect(scopeIndices(s.t, 2, 'range', 0)).toEqual([0, 2]);
+    expect(scopeIndices(s.t, 2, 'range', 2)).toEqual([2]);
+    expect(scopeIndices(s.t, 1, 'range', 4)).toEqual([1, 3]);
+  });
+});
+
+describe('range reassign', () => {
+  const range = (s: Seed, from: number, to: number, name: string) => ({
+    fromIndex: from,
+    toIndex: to,
+    label: s.t.utterances[from].speaker!,
+    startSec: s.t.utterances[from].startSec,
+    scope: 'range' as const,
+    name,
+  });
+
+  it('changes only same-label rows inside the range, forward and reversed', async () => {
+    const s = await seed();
+    const r = await reassignSpeaker(s.deps, s.meetingPath, range(s, 0, 3, '김하늘'));
+    expect(r.scope).toBe('range');
+    expect(r.changed).toEqual([0, 2]);
+    expect(await speakersOf(s)).toEqual(['김하늘', '화자 2', '김하늘', '화자 2', '화자 1']);
+    const s2 = await seed();
+    const r2 = await reassignSpeaker(s2.deps, s2.meetingPath, range(s2, 2, 0, '김하늘'));
+    expect(r2.changed).toEqual([0, 2]);
+    expect(await speakersOf(s2)).toEqual(['김하늘', '화자 2', '김하늘', '화자 2', '화자 1']);
+  });
+
+  it('a single-row range equals 이 구간만', async () => {
+    const a = await seed();
+    const b = await seed();
+    await reassignSpeaker(a.deps, a.meetingPath, range(a, 2, 2, '김하늘'));
+    await reassignSpeaker(b.deps, b.meetingPath, at(b, 2, '화자 1', 'one', '김하늘'));
+    expect(a.vault.get(TP)).toBe(b.vault.get(TP));
+    expect(a.vault.get(a.meetingPath)).toBe(b.vault.get(b.meetingPath));
+  });
+
+  it('rewrites headers in place, flags the summary and undo restores bytes and flag', async () => {
+    const s = await seed();
+    const beforeTp = s.vault.get(TP)!;
+    const beforeMeeting = s.vault.get(s.meetingPath)!;
+    expect(beforeMeeting).not.toContain('summary_stale');
+    const r = await reassignSpeaker(s.deps, s.meetingPath, range(s, 0, 2, '김하늘'));
+    expect(r.summaryStale).toBe(true);
+    expect(r.notesUntouched).toBe(true);
+    const after = s.vault.get(TP)!;
+    expect(after.split(String.fromCharCode(10)).length).toBe(beforeTp.split(String.fromCharCode(10)).length);
+    expect(after.split(String.fromCharCode(10))[0]).toBe(beforeTp.split(String.fromCharCode(10))[0]);
+    expect(after).toContain('김하늘');
+    expect(s.vault.get(s.meetingPath)).toContain('summary_stale: speakers');
+    await undoSpeakerReassign(s.deps, s.meetingPath, r.undo!);
+    expect(s.vault.get(TP)).toBe(beforeTp);
+    expect(s.vault.get(s.meetingPath)).toBe(beforeMeeting);
+  });
+
+  it('keeps a stale flag that was already there on undo, and rejects a bad end row', async () => {
+    const s = await seed();
+    s.vault.files.set(s.meetingPath, patchFrontmatter(s.vault.get(s.meetingPath)!, [['summary_stale', 'speakers']]));
+    const before = s.vault.get(s.meetingPath)!;
+    const r = await reassignSpeaker(s.deps, s.meetingPath, range(s, 0, 3, '김하늘'));
+    expect(r.undo!.clearStale).toBeUndefined();
+    await undoSpeakerReassign(s.deps, s.meetingPath, r.undo!);
+    expect(s.vault.get(s.meetingPath)).toBe(before);
+    await expect(reassignSpeaker(s.deps, s.meetingPath, range(s, 0, 99, '김하늘'))).rejects.toThrow('전사 노트가 바뀌었습니다');
+  });
+});
+
 describe('normalizeSpeakerName', () => {
   it('cleans separators and structural characters', () => {
     expect(normalizeSpeakerName(' 김 — 팀장 ')).toBe('김 - 팀장');
@@ -63,14 +134,17 @@ describe('normalizeSpeakerName', () => {
 describe('reassignSpeaker', () => {
   it('changes exactly one row and leaves the other notes alone', async () => {
     const s = await seed();
-    const notesBefore = [...s.vault.files.entries()].filter(([k]) => k !== TP && !k.includes('People'));
+    const notesBefore = [...s.vault.files.entries()].filter(([k]) => k !== TP && k !== s.meetingPath && !k.includes('People'));
+    const noteBefore = s.vault.get(s.meetingPath)!;
     const r = await reassignSpeaker(s.deps, s.meetingPath, at(s, 2, '화자 1', 'one', '박구름'));
     expect(r.changed).toEqual([2]);
     expect(r.undo).not.toBeNull();
     expect(r.notesUntouched).toBe(true);
-    expect(r.written).toEqual([TP]);
+    expect(r.written).toEqual([TP, s.meetingPath]);
     expect(await speakersOf(s)).toEqual(['화자 1', '화자 2', '박구름', '화자 2', '화자 1']);
     expect(r.peopleCreated).toEqual(['박구름']);
+    // the meeting note only gains the out-of-date flag
+    expect(s.vault.get(s.meetingPath)).toBe(patchFrontmatter(noteBefore, [['summary_stale', 'speakers']]));
     for (const [k, v] of notesBefore) expect(s.vault.files.get(k)).toBe(v);
   });
 
@@ -196,10 +270,10 @@ describe('attendees follow a whole-meeting rename', () => {
 
   it('leaves attendees alone for partial scopes', async () => {
     const s = await withAttendees(['[[화자 1]]', '[[이바다]]']);
-    const before = s.vault.get(s.meetingPath);
+    const before = s.vault.get(s.meetingPath)!;
     await reassignSpeaker(s.deps, s.meetingPath, at(s, 2, '화자 1', 'one', '김하늘'));
     await reassignSpeaker(s.deps, s.meetingPath, at(s, 4, '화자 1', 'fromHere', '박구름'));
-    expect(s.vault.get(s.meetingPath)).toBe(before);
+    expect(s.vault.get(s.meetingPath)).toBe(patchFrontmatter(before, [['summary_stale', 'speakers']]));
   });
 
   it('updates attendees for scope all and for a promoted partial change', async () => {
@@ -233,5 +307,64 @@ describe('attendees follow a whole-meeting rename', () => {
     const r = await assignSpeakers(s.deps, s.meetingPath, { '화자 1': '김하늘' });
     expect(await speakersOf(s)).toContain('김하늘');
     expect(r.warnings.join(' ')).toContain('참석자');
+  });
+});
+
+describe('orphan People stub cleanup after a whole rename', () => {
+  const stubOf = (n: string): string => `---\ntype: person\nstatus: stub\ncreated: 2026-11-30\n---\n# ${n}\n\n## 메모\n\n`;
+  const second = (s: Seed) =>
+    processPastedTranscript(s.deps, {
+      text: '화자 1 00:05\n다른 회의의 첫 발언입니다 충분히 길게.\n\n화자 2 01:10\n다른 회의의 두번째 발언입니다 충분히 길게.',
+      title: '다른회의',
+      project: '알파',
+      attendees: [],
+      startedAt: new Date(2026, 10, 30, 9, 0, 0),
+    });
+
+  it('trashes the unused stub of the replaced name and reports it', async () => {
+    const s = await seed();
+    await assignSpeakers(s.deps, s.meetingPath, { '화자 1': '이바다' });
+    expect(s.vault.files.has('R2P/People/이바다.md')).toBe(true);
+    const r = await assignSpeakers(s.deps, s.meetingPath, { 이바다: '김하늘' });
+    expect(r.peopleTrashed).toEqual(['이바다']);
+    expect(s.vault.files.has('R2P/People/이바다.md')).toBe(false);
+    expect(s.vault.files.has('R2P/People/김하늘.md')).toBe(true);
+  });
+
+  it('keeps the stub while another meeting still uses the name, or when the note has a memo', async () => {
+    const s = await seed();
+    const other = await second(s);
+    await assignSpeakers(s.deps, other.notePath, { '화자 1': '이바다' });
+    await assignSpeakers(s.deps, s.meetingPath, { '화자 1': '이바다' });
+    const r = await assignSpeakers(s.deps, s.meetingPath, { 이바다: '김하늘' });
+    expect(r.peopleTrashed).toEqual([]);
+    expect(s.vault.files.has('R2P/People/이바다.md')).toBe(true);
+
+    const t = await seed();
+    await assignSpeakers(t.deps, t.meetingPath, { '화자 1': '이바다' });
+    t.vault.files.set('R2P/People/이바다.md', `${stubOf('이바다')}직접 쓴 메모\n`);
+    expect((await assignSpeakers(t.deps, t.meetingPath, { 이바다: '김하늘' })).peopleTrashed).toEqual([]);
+  });
+
+  it('keeps stubs on a swap, for numbered labels, and after a partial reassign', async () => {
+    const s = await seed();
+    await assignSpeakers(s.deps, s.meetingPath, { '화자 1': '이바다', '화자 2': '박구름' });
+    const swap = await assignSpeakers(s.deps, s.meetingPath, { 이바다: '박구름', 박구름: '이바다' });
+    expect(swap.peopleTrashed).toEqual([]);
+    const t = await seed();
+    const r2 = await assignSpeakers(t.deps, t.meetingPath, { '화자 1': '화자 3' });
+    expect(r2.peopleTrashed).toEqual([]);
+    const u = await seed();
+    await assignSpeakers(u.deps, u.meetingPath, { '화자 1': '이바다' });
+    const utt = (await loadMeeting(u.deps, u.meetingPath)).transcript!.utterances;
+    const part = await reassignSpeaker(u.deps, u.meetingPath, {
+      fromIndex: 2,
+      label: '이바다',
+      startSec: utt[2].startSec,
+      scope: 'one',
+      name: '김하늘',
+    });
+    expect(part.peopleTrashed).toEqual([]);
+    expect(u.vault.files.has('R2P/People/이바다.md')).toBe(true);
   });
 });

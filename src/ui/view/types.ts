@@ -3,6 +3,7 @@ import type { AppDeps } from '../../app';
 import type { R2PSettings } from '../../types';
 import type { R2PActions } from '../actions';
 import type { RunController } from '../RunController';
+import type { SummaryRedoScheduler } from '../SummaryRedoScheduler';
 import type { AssistantStore } from '../logic/assistantStore';
 import type { FlowStore } from '../logic/flowStore';
 import type { UndoStore } from '../logic/undoStore';
@@ -25,6 +26,8 @@ export interface ViewHost {
   assistant: AssistantStore;
   /** The last undoable edit (term fix, glossary edit, backfill). */
   undo: UndoStore;
+  /** Automatic re-summary after speakers were named (state shows in the summary-tab banner). */
+  redo: SummaryRedoScheduler;
   readonly pluginDir: string;
   buildDeps(): AppDeps;
   openView(route?: Route): Promise<void>;

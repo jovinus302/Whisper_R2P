@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Transcript } from '../../src/types';
-import { parseTranscriptNote, renderTranscriptLines, renderTranscriptNote } from '../../src/vault/transcriptNote';
+import { BLOCK_SPLIT_SEC, parseTranscriptNote, renderTranscriptLines, renderTranscriptNote, sameTranscript } from '../../src/vault/transcriptNote';
 
 const transcript: Transcript = {
   utterances: [
@@ -184,5 +184,95 @@ describe('renderTranscriptNote keepTurns', () => {
     const base = renderTranscriptNote(input);
     const again = renderTranscriptNote({ ...input, transcript: parseTranscriptNote(base), keepTurns: true });
     expect(again).toBe(base);
+  });
+});
+
+describe('same-speaker block split', () => {
+  const mk = (utterances: Transcript['utterances'], gaps: Transcript['gaps'] = []): Transcript => ({
+    utterances,
+    durationSec: 300,
+    model: 'm',
+    source: 'gateway',
+    gaps,
+  });
+  const render = (t: Transcript): string => renderTranscriptNote({ ...input, transcript: t });
+  const headers = (text: string): string[] => text.split('\n').filter((l) => l.startsWith('**['));
+
+  it('keeps one block for a same-speaker run shorter than the split', () => {
+    expect(BLOCK_SPLIT_SEC).toBe(30);
+    const t = mk([
+      { startSec: 0, speaker: '가', text: 'a' },
+      { startSec: 10, speaker: '가', text: 'b' },
+      { startSec: 20, speaker: '가', text: 'c' },
+    ]);
+    expect(headers(render(t))).toEqual(['**[00:00:00] 가**']);
+  });
+
+  it('starts a new block with the header repeated every 30 s', () => {
+    const t = mk([
+      { startSec: 0, speaker: '가', text: 'a' },
+      { startSec: 20, speaker: '가', text: 'b' },
+      { startSec: 40, speaker: '가', text: 'c' },
+      { startSec: 70, speaker: '가', text: 'd' },
+    ]);
+    expect(headers(render(t))).toEqual(['**[00:00:00] 가**', '**[00:00:40] 가**', '**[00:01:10] 가**']);
+  });
+
+  it('keeps all text and order through render and parse', () => {
+    const t = mk([
+      { startSec: 0, speaker: '가', text: 'a' },
+      { startSec: 20, speaker: '가', text: 'b' },
+      { startSec: 40, speaker: '가', text: 'c' },
+      { startSec: 50, speaker: '나', text: 'd' },
+    ]);
+    const back = parseTranscriptNote(render(t));
+    expect(back.utterances.map((u) => [u.startSec, u.speaker, u.text])).toEqual([
+      [0, '가', 'a\nb'],
+      [40, '가', 'c'],
+      [50, '나', 'd'],
+    ]);
+  });
+
+  it('treats a note rendered with the old rule as the same transcript', () => {
+    const OLD = [
+      '---',
+      'type: transcript',
+      'source: gateway',
+      'model: "m"',
+      'duration_sec: 300',
+      '---',
+      '# x (전사)',
+      '',
+      '**[00:00:00] 가**',
+      'a',
+      'b',
+      'c',
+      '',
+      '**[00:01:20] 나**',
+      'd',
+      '',
+    ].join('\n');
+    const t = mk([
+      { startSec: 0, speaker: '가', text: 'a' },
+      { startSec: 20, speaker: '가', text: 'b' },
+      { startSec: 45, speaker: '가', text: 'c' },
+      { startSec: 80, speaker: '나', text: 'd' },
+    ]);
+    expect(sameTranscript(parseTranscriptNote(OLD), t)).toBe(true);
+    expect(sameTranscript(parseTranscriptNote(OLD), mk([{ startSec: 0, speaker: '가', text: 'x' }]))).toBe(false);
+  });
+
+  it('still splits a block at a gap callout between same-speaker utterances', () => {
+    const t = mk(
+      [
+        { startSec: 0, speaker: '가', text: 'a' },
+        { startSec: 100, speaker: '가', text: 'b' },
+      ],
+      [{ startSec: 50, endSec: 90, reason: '' }],
+    );
+    const text = render(t);
+    expect(headers(text)).toEqual(['**[00:00:00] 가**', '**[00:01:40] 가**']);
+    expect(text.indexOf('전사 실패')).toBeGreaterThan(text.indexOf('**[00:00:00]'));
+    expect(text.indexOf('전사 실패')).toBeLessThan(text.indexOf('**[00:01:40]'));
   });
 });

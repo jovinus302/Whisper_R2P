@@ -183,6 +183,8 @@ export interface MeetingMeta {
   fingerprint?: string;
   /** True when `title` is a placeholder (file name / default), not typed by the user. */
   autoTitle?: boolean;
+  /** Meeting kind picked by the user (manual); absent/empty = decided automatically. */
+  kind?: string | null;
 }
 
 /** Endpoint base URL and key. */
@@ -220,6 +222,8 @@ export interface R2PSettings {
   autoTitle: boolean;
   /** Create a new project automatically when no existing one fits and the meeting clearly is about a new one. */
   autoCreateProject: boolean;
+  /** Re-make the summary once, automatically, when every speaker of a meeting summarized under generic labels got a name. */
+  autoResummarizeAfterSpeakers: boolean;
   /** Start processing as soon as a recording is picked (details stay under a collapsed section). */
   quickStart: boolean;
   /** Replace the glossary's wrong forms by the right ones in new transcripts (before summary, title and project choice). */
@@ -262,6 +266,7 @@ export const DEFAULT_SETTINGS: R2PSettings = {
   keepAudioCopy: true,
   autoTitle: true,
   autoCreateProject: true,
+  autoResummarizeAfterSpeakers: true,
   quickStart: true,
   glossaryAutoFix: true,
   glossary: [],

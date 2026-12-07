@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RunOutcome, RunSnapshot } from '../../src/ui/logic/runTypes';
-import { countdownText, etaText, gapNote, outageGaveUpText, outageText, outcomeHeadline, projectOutcomeText, statusText } from '../../src/ui/logic/runView';
+import { countdownText, etaText, gapNote, outageGaveUpText, outageText, outcomeHeadline, projectOutcomeText, speakersPendingText, statusText } from '../../src/ui/logic/runView';
 
 const snap = (o: Partial<RunSnapshot>): RunSnapshot => ({
   kind: 'recording',
@@ -100,5 +100,12 @@ describe('projectOutcomeText', () => {
     expect(projectOutcomeText({ ...base, project: '감마', isNew: true, method: 'llm', autoCreated: true })).toBe('프로젝트: 감마 (자동 · 새로 만듦)');
     expect(projectOutcomeText({ ...base, project: 'Unsorted', method: 'fallback' })).toBe('프로젝트: 미분류');
     expect(projectOutcomeText({ ...base, project: 'Unsorted', method: 'llm', suggestedProject: '델타' })).toBe('프로젝트: 미분류 · 추천: 델타');
+  });
+});
+
+describe('speakersPendingText', () => {
+  it('names the count and the follow-up depending on the setting', () => {
+    expect(speakersPendingText(2, true)).toBe('화자 2명이 아직 이름 없이 요약됐습니다. 화자 이름을 지정하면 요약을 한 번 다시 만듭니다.');
+    expect(speakersPendingText(3, false)).toBe('화자 3명이 아직 이름 없이 요약됐습니다. 화자 이름을 지정한 뒤 요약 탭에서 다시 만들 수 있습니다.');
   });
 });

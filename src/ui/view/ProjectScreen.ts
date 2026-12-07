@@ -8,6 +8,7 @@ import { actionGroups, groupDecisionsByMonth, packCopiedText, packSizeHint, stat
 import { noticeError, renderError, writeClipboard } from '../util';
 import { emptyState, iconButton, textButton } from './dom';
 import { MeetingList } from './HomeScreen';
+import { kindFacets, type MeetingRow } from '../logic/meetingRows';
 import type { Route } from '../logic/route';
 import type { Screen, ScreenContext } from './types';
 
@@ -24,6 +25,7 @@ export class ProjectScreen implements Screen {
   private suppressUntil = 0;
   private bodyEl: HTMLElement | null = null;
   private meetingsEl: HTMLElement | null = null;
+  private kindChipsEl: HTMLElement | null = null;
   private meetingsTitle: HTMLElement | null = null;
   private list: MeetingList | null = null;
   private unsubscribe: (() => void) | null = null;
@@ -36,7 +38,7 @@ export class ProjectScreen implements Screen {
 
   constructor(
     private readonly ctx: ScreenContext,
-    private readonly route: ProjectRoute,
+    private route: ProjectRoute,
   ) {}
 
   private get name(): string {
@@ -170,7 +172,7 @@ export class ProjectScreen implements Screen {
     const label = copy.createSpan({ text: '맥락 팩 복사' });
     const hintEl = hero.createDiv({ cls: 'r2p-hint r2p-pack-hint' });
     copy.addEventListener('click', () => void this.copyPack(copy, icon, label, hintEl));
-    textButton(pack, '이 프로젝트 회의 보기', () => this.ctx.navigate({ screen: 'home', query: '', project: this.name }, 'push'), { icon: 'list' });
+    textButton(pack, '이 프로젝트 회의 보기', () => this.ctx.navigate({ screen: 'home', query: '', project: this.name, kind: null }, 'push'), { icon: 'list' });
     this.paintHint(hintEl);
 
     const grid = body.createDiv({ cls: 'r2p-proj-grid' });
@@ -276,6 +278,7 @@ export class ProjectScreen implements Screen {
     const mc = card(rail, 3, '회의');
     mc.addClass('r2p-proj-meetings');
     this.meetingsTitle = mc.querySelector<HTMLElement>('.r2p-card-title');
+    this.kindChipsEl = mc.createDiv({ cls: 'r2p-filter-chips r2p-kind-chips r2p-proj-kind-chips' });
     this.meetingsEl = mc.createDiv({ cls: 'r2p-list' });
     this.renderMeetings();
 
@@ -297,6 +300,7 @@ export class ProjectScreen implements Screen {
     this.list = null;
     el.empty();
     const rows = index.rows().filter((r) => r.project === this.name);
+    this.renderKindChips(rows);
     this.meetingsTitle?.querySelector('.r2p-count')?.remove();
     if (rows.length > 0) this.meetingsTitle?.createSpan({ cls: 'r2p-count', text: String(rows.length) });
     if (!index.ready()) {
@@ -307,7 +311,28 @@ export class ProjectScreen implements Screen {
       el.createDiv({ cls: 'r2p-empty-line', text: '이 프로젝트에 연결된 회의가 없습니다.' });
       return;
     }
-    this.list = new MeetingList(this.ctx, el, { compact: true, filter: { query: '', project: this.name } });
+    this.list = new MeetingList(this.ctx, el, { compact: true, filter: { query: '', project: this.name, kind: this.route.kind ?? null } });
+  }
+
+  /** Project x kind filter: chips with the kind counts of THIS project's meetings (only when some meeting has a kind). */
+  private renderKindChips(rows: MeetingRow[]): void {
+    const el = this.kindChipsEl;
+    if (!el || !el.isConnected) return;
+    el.empty();
+    const kinds = this.ctx.host.index.kinds().kinds;
+    if (kinds.length === 0 || !rows.some((r) => r.kind !== null)) return;
+    el.createSpan({ cls: 'r2p-facet-group-label', text: '유형' });
+    for (const f of kindFacets(rows, kinds)) {
+      const b = el.createEl('button', { cls: 'r2p-filter-chip r2p-kind-chip', attr: { type: 'button' } });
+      if (f.key === (this.route.kind ?? null)) b.addClass('is-selected');
+      b.createSpan({ cls: 'r2p-facet-label', text: f.label });
+      b.createSpan({ cls: 'r2p-facet-count', text: String(f.count) });
+      b.addEventListener('click', () => {
+        this.route = f.key === null ? { screen: 'project', name: this.name } : { screen: 'project', name: this.name, kind: f.key };
+        this.ctx.navigate(this.route, 'replace');
+        this.renderMeetings();
+      });
+    }
   }
 
   private renderAction(parent: HTMLElement, a: ActionItem, today: string): void {

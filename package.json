@@ -1,6 +1,6 @@
 {
   "name": "r2p-meeting-notes",
-  "version": "0.2.8",
+  "version": "0.2.18",
   "private": true,
   "type": "module",
   "description": "Obsidian plugin: meeting recording to transcript to organized notes",

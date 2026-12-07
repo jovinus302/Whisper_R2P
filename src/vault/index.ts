@@ -12,3 +12,4 @@ export * from './meetingNote';
 export * from './people';
 export * from './meetingStore';
 export * from './scaffold';
+export * from './speakerLabels';

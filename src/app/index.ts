@@ -13,3 +13,8 @@ export * from './undo';
 export * from './termFix';
 export * from './transcriptWrite';
 export * from './review';
+export * from './clovaSpeakers';
+export * from './resummarize';
+export * from './people';
+export * from './meetingKind';
+export * from './kindBackfill';

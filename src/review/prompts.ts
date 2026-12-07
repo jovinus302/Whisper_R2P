@@ -4,6 +4,7 @@ import { languageName } from '../llm/language';
 import { formatHms, truncateChars } from '../vault';
 import type { CriterionDef, PreReviewQuestion, PreReviewRisk, ReviewSignal } from './model';
 import { KIND_LABELS, ROLE_LABELS, SCOPE_LABELS } from './model';
+import type { ReviewKindContext } from './kindHints';
 
 const NONE = '(없음)';
 
@@ -39,6 +40,10 @@ speakers: every speaker label that appears in the transcript with a role inferre
 "reviewer" (judges, questions or directs the presented work), "presenter" (presents or defends the work),
 "other" (participates without judging), "unknown". Labels are often generic ("화자1"); infer from what they say.
 Copy each label exactly as written in the transcript.
+Optional <meeting_kind> and <role_hints> come from the user's own list of reviewer titles: a participant listed there
+carries a reviewer title and is likely a reviewer; "the user" is the person keeping these notes and is more often
+the presenter. They are hints only: decide every role from what is said. A meeting kind alone never makes a meeting a
+review, and a meeting without hints may still contain signals.
 signals: each a distinct point a reviewer (or, rarely, another participant) raised:
 - speaker: the label exactly as in the transcript, or null when unclear.
 - kind: "concern" (a risk or weakness), "question" (a probing question), "direction" (an instruction or advice on
@@ -65,11 +70,31 @@ export interface ExtractPromptInput {
   summaryText: string;
   transcriptText: string;
   knownCriteria: CriterionDef[];
+  /** From the meeting-kind rules; absent or empty = no hint tags in the prompt. */
+  kindContext?: ReviewKindContext;
+}
+
+/** The `<meeting_kind>` / `<role_hints>` tags, or '' when nothing is known. */
+export function renderKindHints(k: ReviewKindContext | undefined): string {
+  if (!k) return '';
+  const parts: string[] = [];
+  if (k.meetingKind !== null) parts.push(`<meeting_kind>${oneLineText(k.meetingKind)}</meeting_kind>`);
+  const lines = [
+    ...k.reviewers.map((r) => `- ${oneLineText(r.name)}: reviewer title "${oneLineText(r.title)}" (kind ${oneLineText(r.kind)})`),
+    ...k.own.map((n) => `- ${oneLineText(n)}: the user`),
+  ];
+  if (lines.length > 0) parts.push(tagged('role_hints', lines.join('\n')));
+  return parts.join('\n');
+}
+
+function oneLineText(v: string): string {
+  return v.replace(/\s+/g, ' ').trim();
 }
 
 export function buildExtractUser(i: ExtractPromptInput): string {
   return [
     `<meeting name="${attr(i.meetingNote)}" title="${attr(i.title)}" project="${attr(i.project)}" date="${i.date}"></meeting>`,
+    ...[renderKindHints(i.kindContext)].filter((h) => h !== ''),
     tagged('known_criteria', renderCriteriaList(i.knownCriteria)),
     tagged('summary', i.summaryText),
     tagged('transcript', i.transcriptText),

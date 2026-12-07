@@ -61,6 +61,7 @@ describe('scope choice texts', () => {
     const r = { scope: 'one' as const, changed: [1], notesUntouched: true, warnings: [] as string[] };
     expect(reassignNoticeText('화자1', '김하늘', { ...r, changed: [] })).toBe('바꿀 내용이 없습니다.');
     expect(reassignNoticeText('화자1', '김하늘', r)).toContain('발언 1개를 바꿨습니다');
+    expect(reassignNoticeText('화자1', '김하늘', { ...r, scope: 'range', changed: [1, 3] })).toContain('2개 구간을 ‘김하늘’(으)로 바꿨습니다');
     expect(reassignNoticeText('화자1', '김하늘', { ...r, scope: 'all', notesUntouched: false, warnings: ['경고'] })).toBe(
       '화자 이름을 바꿨습니다. ‘화자1’ → ‘김하늘’ 경고',
     );

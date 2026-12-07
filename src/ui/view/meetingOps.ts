@@ -2,6 +2,8 @@ import { Notice } from 'obsidian';
 import { trashEmptyAutoProject } from '../../app/assignProject';
 import { deleteMeeting, describeMeetingDeletion } from '../../app/deleteMeeting';
 import { renameMeetingTitle } from '../../app/meetingEdits';
+import { resummarizeMeeting } from '../../app/resummarize';
+import { CanonicalLockedError } from '../../vault';
 import { confirmModal, promptText } from '../ConfirmModal';
 import { noticeError } from '../util';
 import type { ViewHost } from './types';
@@ -13,6 +15,60 @@ export function guardWriting(host: ViewHost, path: string): boolean {
     return false;
   }
   return true;
+}
+
+/**
+ * Re-summarizes a meeting from its current transcript note (see `resummarizeMeeting`). Never automatic: it costs a
+ * model call and replaces the summary (the old one stays in 정리 이력). A reviewed note asks first. `onDone` runs after a
+ * successful run.
+ */
+export async function runResummarize(host: ViewHost, path: string, onDone?: () => void): Promise<void> {
+  if (!guardWriting(host, path)) return;
+  if (host.flows.busy(path)) {
+    new Notice('이 회의의 분석이 진행 중입니다. 끝난 뒤에 다시 시도해 주세요.', 6000);
+    return;
+  }
+  if (host.redo.running(path)) {
+    new Notice('요약을 이미 다시 만드는 중입니다.', 6000);
+    return;
+  }
+  host.redo.markRunning(path);
+  const progress = new Notice('요약을 다시 만드는 중입니다…', 0);
+  try {
+    let force = false;
+    for (;;) {
+      try {
+        const r = await resummarizeMeeting(host.buildDeps(), path, { force });
+        progress.hide();
+        if (r.final.summaryError) new Notice('요약을 만들지 못했습니다. 기존 요약은 그대로 둡니다.', 8000);
+        else new Notice('요약을 다시 만들었습니다. 이전 요약은 정리 이력에 남아 있습니다.', 6000);
+        for (const w of r.warnings) new Notice(w, 8000);
+        onDone?.();
+        return;
+      } catch (e) {
+        if (!force && e instanceof CanonicalLockedError) {
+          progress.hide();
+          host.redo.markDone(path);
+          const ok = await confirmModal(host.app, {
+            title: '요약 다시 만들기',
+            body: '이 회의는 ‘검토 완료’로 표시돼 있습니다. 요약을 새로 만들어 바꿀까요? 이전 요약은 정리 이력에 남습니다.',
+            ok: '다시 만들기',
+            cancel: '취소',
+          });
+          if (!ok || !guardWriting(host, path)) return;
+          force = true;
+          host.redo.markRunning(path);
+          continue;
+        }
+        throw e;
+      }
+    }
+  } catch (e) {
+    progress.hide();
+    noticeError('요약을 다시 만들지 못했습니다', e);
+  } finally {
+    host.redo.markDone(path);
+  }
 }
 
 /** Obsidian's 'Deleted files' setting ('permanent' | 'system' | 'local'); null when it cannot be read. */

@@ -33,6 +33,7 @@ export interface NewMeetingNoteInput {
   meta: MeetingMeta;
   project: string;
   suggestedProject?: string;
+  meetingKind?: { name: string; auto: boolean } | null;
   titleAuto?: boolean;
   projectAuto?: boolean;
   attendees: string[];
@@ -40,6 +41,7 @@ export interface NewMeetingNoteInput {
   transcriptName: string | null;
   transcription: string;
   summaryModel: string;
+  summarySpeakers?: 'generic';
   canonical: CanonicalRecord;
 }
 
@@ -173,6 +175,8 @@ export function renderNewMeetingNote(input: NewMeetingNoteInput): string {
     ['project', input.project === UNSORTED_PROJECT ? UNSORTED_PROJECT : `[[${input.project}]]`],
     ['project_auto', input.projectAuto && input.project !== UNSORTED_PROJECT ? true : undefined],
     ['suggested_project', input.project === UNSORTED_PROJECT && input.suggestedProject ? input.suggestedProject : undefined],
+    ['meeting_kind', input.meetingKind?.name],
+    ['meeting_kind_auto', input.meetingKind?.auto ? true : undefined],
     ['attendees', input.attendees.map(real)],
     ['attendees_inferred', input.attendeesInferred],
     ['tags', ['meeting']],
@@ -181,6 +185,7 @@ export function renderNewMeetingNote(input: NewMeetingNoteInput): string {
     ['fingerprint', meta.fingerprint],
     ['transcription', input.transcription],
     ['summary_model', input.summaryModel],
+    ['summary_speakers', input.summarySpeakers],
     ['status', 'auto'],
     ['pipeline_version', PIPELINE_VERSION],
   ]);
@@ -232,7 +237,11 @@ export function parseMeetingNote(path: string, text: string): MeetingDoc {
     projectAuto: d.project_auto === true,
     movingFrom: str(d.moving_from) !== null && str(d.moving_from) !== '' ? unwikilink(str(d.moving_from) as string) : null,
     project: str(d.project) !== null && str(d.project) !== '' ? unwikilink(str(d.project) as string) : null,
+    meetingKind: str(d.meeting_kind)?.trim() || null,
+    meetingKindAuto: d.meeting_kind_auto === true,
     ...(str(d.suggested_project)?.trim() ? { suggestedProject: (str(d.suggested_project) as string).trim() } : {}),
+    ...(d.summary_stale === 'speakers' ? { summaryStale: 'speakers' as const } : {}),
+    ...(d.summary_speakers === 'generic' ? { summarySpeakers: 'generic' as const } : {}),
     attendees: strList(d.attendees).map((a) => unwikilink(a)),
     attendeesInferred: d.attendees_inferred === true,
     termFixes: Array.isArray(d.term_fixes) ? d.term_fixes.map((x) => String(x)) : [],

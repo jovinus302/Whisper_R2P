@@ -24,16 +24,28 @@ function cleanName(s: string): string {
   return s.replace(/\s+/g, ' ').trim().split(' — ').join(' - ');
 }
 
+function labelRegex(labels: string[]): RegExp | null {
+  const ls = labels.filter((l) => l !== '');
+  if (ls.length === 0) return null;
+  ls.sort((a, b) => b.length - a.length);
+  return new RegExp(`(?<![\\p{L}\\p{N}])(?:${ls.map(reEscape).join('|')})(?![\\p{N}])`, 'gu');
+}
+
 /**
  * Replaces whole speaker labels: `화자1` never matches inside `화자10`, and a label glued to a preceding letter or
  * digit is not a label. A single pass, so swaps (A->B, B->A) are safe.
  */
 export function replaceSpeakerLabels(text: string, map: Record<string, string>): string {
-  const labels = Object.keys(map).filter((l) => l !== '');
-  if (labels.length === 0) return text;
-  labels.sort((a, b) => b.length - a.length);
-  const re = new RegExp(`(?<![\\p{L}\\p{N}])(?:${labels.map(reEscape).join('|')})(?![\\p{N}])`, 'gu');
+  const re = labelRegex(Object.keys(map));
+  if (!re) return text;
   return text.replace(re, (m) => map[m] ?? m);
+}
+
+/** Number of whole-label matches of `labels` in `text` (same matching as `replaceSpeakerLabels`). */
+export function countSpeakerLabels(text: string, labels: string[]): number {
+  const re = labelRegex(labels);
+  if (!re) return 0;
+  return (text.match(re) ?? []).length;
 }
 
 const ACTION_PROVENANCE = ' (출처 [[';

@@ -1,18 +1,35 @@
 import { MarkdownRenderer, Notice } from 'obsidian';
+import { checkSummaryRedo } from '../../../app';
 import { setActionDone } from '../../../app/meetingEdits';
 import type { MeetingActionView, MeetingDetail } from '../../../app/meetingReadModel';
 import { localDate } from '../../../vault';
+import { confirmModal } from '../../ConfirmModal';
+import type { RedoState } from '../../logic/summaryRedo';
+import { REDO_PROGRESS } from '../../SummaryRedoScheduler';
 import { actionDoneNotice, actionMeta, summaryBlocks, type SummaryBlock, type SummaryLine } from '../../logic/summaryView';
 import { formatClock } from '../../logic/transcriptRows';
 import { noticeError, renderError } from '../../util';
 import { emptyState, textButton } from '../dom';
 import type { ScreenContext } from '../types';
 
+const STALE_SPEAKERS_TEXT = '화자를 바꾼 뒤 요약을 다시 만들지 않았습니다.';
+
 export interface SummaryTabHooks {
   /** A timestamp chip was pressed; null when there is no transcript to jump to. */
   gotoTimestamp: ((sec: number) => void) | null;
   /** The view is about to write (suppress the file-change reload). */
   onWrite: () => void;
+  /** "요약 다시 만들기" from the out-of-date banner; null when it cannot be offered (no transcript, move unfinished). */
+  onResummarize: (() => void) | null;
+  /** The automatic re-summary after speaker names: its state and the banner buttons. */
+  redo: {
+    state: RedoState;
+    /** A manual re-summary of this meeting is running. */
+    manualRunning: boolean;
+    runNow(): void;
+    decline(): void;
+    cancel(): void;
+  };
 }
 
 /** 요약 tab: cards for key points, decisions, action items, open questions and the rest of the structured summary. */
@@ -26,6 +43,7 @@ export class SummaryTab {
   async render(el: HTMLElement): Promise<void> {
     const { detail, ctx } = this;
     el.empty();
+    this.renderBanner(el);
     const c = detail.doc.canonical;
     if (c === null) {
       emptyState(el, '정리본이 없습니다.', '노트를 열어 상태를 확인해 주세요.');
@@ -60,6 +78,73 @@ export class SummaryTab {
       card.style.order = String(i);
       this.renderBlock(card, b, today);
     });
+  }
+
+  /** One banner at most: running, scheduled, "all named but not re-made", names missing, or out of date. */
+  private renderBanner(el: HTMLElement): void {
+    const { detail, ctx } = this;
+    const fm = detail.doc.frontmatter;
+    const redo = this.hooks.redo;
+    const settingOn = ctx.host.settings.autoResummarizeAfterSpeakers !== false;
+    const check = detail.transcript ? checkSummaryRedo(detail.doc, detail.transcript, settingOn) : null;
+    const manual = this.hooks.onResummarize;
+    const make = (cls: string, text: string): HTMLElement => {
+      const banner = el.createDiv({ cls: `r2p-banner ${cls}`, attr: { role: 'status' } });
+      banner.createSpan({ text });
+      return banner;
+    };
+
+    const st = redo.state;
+    if (st.kind === 'running' || redo.manualRunning) {
+      const banner = make('r2p-summary-redo', REDO_PROGRESS);
+      if (st.kind === 'running' && st.abortable) textButton(banner, '취소', redo.cancel);
+      return;
+    }
+    if (st.kind === 'scheduled') {
+      const banner = make('r2p-summary-redo', '');
+      const label = banner.querySelector('span');
+      const paint = (): void => {
+        const left = Math.ceil((st.dueAt - Date.now()) / 1000);
+        label?.setText(left > 0 ? `화자 지정이 끝나면 요약을 다시 만듭니다 (${left}초 후).` : '요약을 다시 만들 준비를 하고 있습니다…');
+      };
+      paint();
+      ctx.component.registerInterval(window.setInterval(() => (banner.isConnected ? paint() : undefined), 1000));
+      textButton(banner, '지금 만들기', redo.runNow, { icon: 'refresh-cw' });
+      textButton(banner, '이번엔 안 함', redo.decline);
+      return;
+    }
+    const namedAll = fm.summarySpeakers === 'generic' && check !== null && check.missing.length === 0 && check.block !== 'moving';
+    if (namedAll && manual) {
+      if (check.block === 'edited') {
+        const banner = make('r2p-summary-redo', '화자를 모두 지정했습니다. 직접 고친 요약이라 자동으로 다시 만들지 않았습니다.');
+        textButton(
+          banner,
+          '요약 다시 만들기',
+          () =>
+            void confirmModal(ctx.host.app, {
+              title: '요약 다시 만들기',
+              body: '직접 고친 내용이 있는 요약입니다. 새로 만들면 지금 요약은 정리 이력으로 옮겨지고 새 요약으로 바뀝니다.',
+              ok: '다시 만들기',
+              cancel: '취소',
+            }).then((ok) => (ok ? manual() : undefined)),
+          { icon: 'refresh-cw' },
+        );
+      } else {
+        const banner = make('r2p-summary-redo', '화자를 모두 지정했습니다. 요약은 아직 이전 화자 기준입니다.');
+        textButton(banner, '요약 다시 만들기', manual, { icon: 'refresh-cw' });
+      }
+      return;
+    }
+    if (fm.summarySpeakers === 'generic' && check !== null && check.block === 'names-missing' && settingOn) {
+      el.createDiv({
+        cls: 'r2p-hint r2p-summary-names',
+        text: `이름 없는 화자 ${check.missing.length}명(${check.missing.join(', ')}) · 모두 지정하면 요약을 다시 만듭니다.`,
+      });
+    }
+    if (fm.summaryStale === 'speakers') {
+      const banner = make('r2p-summary-stale', STALE_SPEAKERS_TEXT);
+      if (manual) textButton(banner, '요약 다시 만들기', manual, { icon: 'refresh-cw' });
+    }
   }
 
   private renderBlock(card: HTMLElement, b: SummaryBlock, today: string): void {

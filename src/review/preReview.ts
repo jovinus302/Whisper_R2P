@@ -7,9 +7,9 @@ import { fitContextToBudget, selectContext } from '../context/select';
 import { readProjectContext } from '../context/projectStore';
 import { aggregateCriteria, type CriterionStat, type SignalRef } from './aggregate';
 import { LIMITS, projectLabel, sameProject, type PreReviewData } from './model';
-import { renderPreReviewNote } from './notes';
+import { REVIEW_BLOCK, renderPreReviewNote } from './notes';
 import { PRE_REVIEW_SCHEMA, buildPreReviewSystem, renderSignalForPrompt } from './prompts';
-import { ensureIntelligence, liveSignalNotes, serialReviewOp } from './store';
+import { ensureIntelligence, liveSignalNotes, serialReviewOp, writeFile } from './store';
 import type { ReviewDeps } from './stage';
 import { validatePreReview, type PreReviewJson } from './validate';
 
@@ -172,8 +172,6 @@ async function makePreReviewNow(deps: ReviewDeps, project: string): Promise<PreR
   let name = preReviewNoteName(project, date, k);
   while (await vault.exists(preReviewNotePath(root, name))) name = preReviewNoteName(project, date, ++k);
   const path = preReviewNotePath(root, name);
-  await vault.mkdirp(path.slice(0, path.lastIndexOf('/')));
-  await vault.write(path, renderPreReviewNote(data, date));
-  written.push(path);
+  await writeFile(vault, path, renderPreReviewNote(data, date), written, REVIEW_BLOCK.preReview);
   return { path, name, data, written, warnings };
 }

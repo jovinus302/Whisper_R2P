@@ -33,7 +33,15 @@ import {
   type AggregateNote,
   type CriterionStat,
 } from './aggregate';
-import { isUnsortedProject, sameProject, type InsightEntry, type ParsedPreReview, type ParsedSignalNote, type SignalNoteData } from './model';
+import {
+  isUnsortedProject,
+  sameProject,
+  type InsightEntry,
+  type ParsedPreReview,
+  type ParsedSignalNote,
+  type ReviewSignal,
+  type SignalNoteData,
+} from './model';
 import {
   INSIGHT_INTRO,
   NOTE_TYPE,
@@ -65,12 +73,35 @@ function dirOf(path: string): string {
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-async function writeFile(vault: VaultAdapter, path: string, text: string, written: string[]): Promise<void> {
-  try {
-    await vault.mkdirp(dirOf(path));
-    await vault.write(path, text);
-  } catch (e) {
-    throw new VaultWriteError(path, [...written], e);
+/** True for a note with no content (a 0-byte file, or whitespace only): readers treat it as missing. */
+export function isBlankNote(text: string | null): boolean {
+  return text !== null && text.trim() === '';
+}
+
+const sameText = (a: string, b: string): boolean => a.replace(/\r\n/g, '\n') === b.replace(/\r\n/g, '\n');
+
+/**
+ * Every write of an Intelligence note goes through here. A blank text, or one without the note's managed block
+ * (`block`), is never written (VaultWriteError -> a stage warning, the old file stays). The note is read back after the
+ * write: a file that does not hold what was written (e.g. left empty by the adapter) is written once more, and a
+ * second mismatch is a VaultWriteError, so a truncated note never passes silently.
+ */
+export async function writeFile(vault: VaultAdapter, path: string, text: string, written: string[], block?: string): Promise<void> {
+  if (text.trim() === '') throw new VaultWriteError(path, [...written], new Error('empty content refused'));
+  if (block !== undefined && !text.includes(`<!-- r2p:begin ${block} -->`)) {
+    throw new VaultWriteError(path, [...written], new Error(`content without the ${block} block refused`));
+  }
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await vault.mkdirp(dirOf(path));
+      await vault.write(path, text);
+    } catch (e) {
+      throw new VaultWriteError(path, [...written], e);
+    }
+    const back = await readMaybe(vault, path);
+    // null: the adapter cannot see the file yet; nothing to compare
+    if (back === null || sameText(back, text)) break;
+    if (attempt >= 2) throw new VaultWriteError(path, [...written], new Error(`read back ${back.length} chars instead of ${text.length}`));
   }
   if (!written.includes(path)) written.push(path);
 }
@@ -119,7 +150,10 @@ async function writeRebuildable(
   make: (existing: string | null) => string | null,
   written: string[],
   warnings: string[],
+  block: string,
 ): Promise<void> {
+  // a blank file (e.g. left empty by an interrupted write) holds nothing to keep: it is made fresh
+  if (isBlankNote(existing)) existing = null;
   let text: string | null;
   try {
     text = make(existing);
@@ -138,7 +172,7 @@ async function writeRebuildable(
       warnings.push(`관리 블록이 깨진 노트를 새로 만들었습니다 (이전 내용은 덮어씀): ${path}`);
     }
   }
-  if (text !== null) await writeFile(vault, path, text, written);
+  if (text !== null) await writeFile(vault, path, text, written, block);
 }
 
 // ---------------------------------------------------------------- my projects
@@ -210,7 +244,7 @@ export async function effectiveMyProjects(vault: VaultAdapter, root: string, leg
 export async function readSignalNote(vault: VaultAdapter, root: string, meeting: string): Promise<ParsedSignalNote | null> {
   const path = signalNotePath(root, meeting);
   const text = await readMaybe(vault, path);
-  if (text === null) return null;
+  if (text === null || isBlankNote(text)) return null; // blank = missing: a re-run or the backfill writes it again
   try {
     return parseSignalNote(path, text);
   } catch {
@@ -230,6 +264,10 @@ export async function readSignalNotes(vault: VaultAdapter, root: string): Promis
   for (const path of await listMd(vault, intelligencePaths(root).signalsDir)) {
     const text = await readMaybe(vault, path);
     if (text === null) continue;
+    if (isBlankNote(text)) {
+      warnings.push(`리뷰 신호 노트가 비어 있어 건너뜀 (${path}): 리뷰 신호 채우기로 그 회의를 다시 분석하면 채워집니다.`);
+      continue;
+    }
     try {
       const n = parseSignalNote(path, text);
       if (n) {
@@ -280,6 +318,7 @@ export async function writeSignalNote(vault: VaultAdapter, root: string, data: S
     },
     written,
     warnings,
+    REVIEW_BLOCK.signals,
   );
   return written;
 }
@@ -309,7 +348,7 @@ export async function dropSignalNote(
   if (!parsed || parsed.signals.length === 0) return { trashed: [], written: [] };
   const written: string[] = [];
   const data: SignalNoteData = { ...parsed, signals: [], criteria: [], updated: localDateTime(now) };
-  await writeRebuildable(vault, path, existing, (cur) => (cur === null ? renderSignalNote(data) : updateSignalNoteText(cur, data, path)), written, warnings);
+  await writeRebuildable(vault, path, existing, (cur) => (cur === null ? renderSignalNote(data) : updateSignalNoteText(cur, data, path)), written, warnings, REVIEW_BLOCK.signals);
   return { trashed: [], written };
 }
 
@@ -361,6 +400,7 @@ export async function rebuildAggregates(
         }),
       written,
       warnings,
+      REVIEW_BLOCK.criteria,
     );
   }
 
@@ -390,6 +430,7 @@ export async function rebuildAggregates(
         }),
       written,
       warnings,
+      REVIEW_BLOCK.reviewer,
     );
   }
   // reviewers that no longer have signals keep their note (it may hold the user's own text) with an empty block
@@ -416,6 +457,7 @@ export async function rebuildAggregates(
         }),
       written,
       warnings,
+      REVIEW_BLOCK.reviewer,
     );
   }
   return { written, warnings, criteria };
@@ -434,7 +476,7 @@ export interface InsightRead {
 export async function readInsightEntries(vault: VaultAdapter, root: string, project: string): Promise<InsightRead> {
   const path = insightNotePath(root, project);
   const text = await readMaybe(vault, path);
-  if (text === null) return { path, exists: false, entries: [], error: null };
+  if (text === null || isBlankNote(text)) return { path, exists: false, entries: [], error: null };
   try {
     return { path, exists: true, entries: parseInsightEntries(text, path), error: null };
   } catch (e) {
@@ -457,7 +499,8 @@ export async function setInsightEntry(
   warnings: string[] = [],
 ): Promise<string[]> {
   const path = insightNotePath(root, project);
-  const existing = await readMaybe(vault, path);
+  const read = await readMaybe(vault, path);
+  const existing = isBlankNote(read) ? null : read; // a blank radar note is rebuilt from this entry
   if (existing === null && entry === null) return [];
   let text: string | null;
   try {
@@ -480,7 +523,7 @@ export async function setInsightEntry(
     return [];
   }
   const written: string[] = [];
-  if (text !== null) await writeFile(vault, path, text, written);
+  if (text !== null) await writeFile(vault, path, text, written, REVIEW_BLOCK.insights);
   return written;
 }
 
@@ -556,7 +599,7 @@ export async function clearOutcomesOf(
       warnings.push(`사전 리뷰 노트의 비교 결과를 지우지 못했습니다 (${p.path}): ${errText(e)}`);
       continue;
     }
-    if (next !== text) await writeFile(vault, p.path, next, written);
+    if (next !== text) await writeFile(vault, p.path, next, written, REVIEW_BLOCK.preReview);
   }
   return written;
 }
@@ -646,5 +689,87 @@ export function renameSpeakersInReview(
     const agg = await rebuildAggregates(vault, root, now);
     for (const w of agg.written) if (!written.includes(w)) written.push(w);
     return { trashed: [], written, warnings: [...warnings, ...agg.warnings] };
+  });
+}
+
+/** One utterance of a speaker change: its start, and its speaker before and after. */
+export interface SpeakerChangeRow {
+  startSec: number;
+  before: string | null;
+  after: string | null;
+}
+
+/**
+ * The new speaker of a signal after a per-utterance speaker change (partial reassign, range reassign, Clova import,
+ * their undo), or `undefined` when it stays. A signal with a timestamp follows the utterance of its speaker that was
+ * running at that second (the latest one of that speaker starting at or before it); without a usable timestamp it
+ * follows only when every utterance of its label went to the same speaker (a whole rename). Pure.
+ */
+export function signalSpeakerAfter(
+  s: Pick<ReviewSignal, 'speaker' | 'timestamp'>,
+  rows: readonly SpeakerChangeRow[],
+): string | null | undefined {
+  if (s.speaker === null) return undefined;
+  const own: SpeakerChangeRow[] = rows.filter((r) => r.before === s.speaker);
+  if (own.length === 0) return undefined;
+  if (s.timestamp !== null) {
+    let hit: SpeakerChangeRow | null = null;
+    // timestamps in the prompt are whole seconds of the utterance start
+    for (const r of own) if (Math.floor(r.startSec) <= s.timestamp && (hit === null || r.startSec >= hit.startSec)) hit = r;
+    if (hit !== null) return hit.after === hit.before ? undefined : hit.after;
+  }
+  const to = own[0].after;
+  if (own.some((r) => r.after !== to)) return undefined;
+  return to === s.speaker ? undefined : to;
+}
+
+/**
+ * The speakers of some utterances of a meeting changed (not a plain label map): signal speakers follow the utterance
+ * they were said in (see `signalSpeakerAfter`), reviewer notes are rebuilt. No model call. Nothing is written when no
+ * signal changes (or the meeting has no signal note).
+ */
+export function syncSignalSpeakers(
+  vault: VaultAdapter,
+  rootFolder: string,
+  meeting: string,
+  rows: readonly SpeakerChangeRow[],
+  now: Date,
+): Promise<ReviewCleanupResult> {
+  return serialReviewOp(async () => {
+    const root = normalizeRoot(rootFolder);
+    const note = await readSignalNote(vault, root, meeting);
+    if (!note) return { trashed: [], written: [], warnings: [] };
+    let changed = false;
+    const signals = note.signals.map((s) => {
+      const to = signalSpeakerAfter(s, rows);
+      if (to === undefined) return s;
+      changed = true;
+      return { ...s, speaker: to };
+    });
+    if (!changed) return { trashed: [], written: [], warnings: [] };
+    const warnings: string[] = [];
+    const written = await writeSignalNote(vault, root, { ...note, signals, updated: localDateTime(now) }, warnings);
+    const agg = await rebuildAggregates(vault, root, now);
+    for (const w of agg.written) if (!written.includes(w)) written.push(w);
+    return { trashed: [], written, warnings: [...warnings, ...agg.warnings] };
+  });
+}
+
+/** The meeting's kind changed: the signal note's `meeting_kind` follows (no other change, no rebuild). */
+export function syncMeetingReviewKind(
+  vault: VaultAdapter,
+  rootFolder: string,
+  meeting: string,
+  kind: string | null,
+): Promise<ReviewCleanupResult> {
+  return serialReviewOp(async () => {
+    const root = normalizeRoot(rootFolder);
+    const note = await readSignalNote(vault, root, meeting);
+    const want = kind !== null && kind.trim() !== '' ? kind.replace(/\s+/g, ' ').trim() : null;
+    if (!note || (note.meetingKind ?? null) === want) return { trashed: [], written: [], warnings: [] };
+    const warnings: string[] = [];
+    // `updated` stays: the signals themselves did not change
+    const written = await writeSignalNote(vault, root, { ...note, meetingKind: want }, warnings);
+    return { trashed: [], written, warnings };
   });
 }

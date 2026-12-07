@@ -91,6 +91,11 @@ export interface SignalNoteData {
   /** Definitions of the criteria the signals of this note use (copied from the known list or new). */
   criteria: CriterionDef[];
   signals: ReviewSignal[];
+  /**
+   * The meeting's kind (`meeting_kind` of the meeting note, see src/kinds); null = none. Absent = leave the stored
+   * value as it is (older notes, callers that do not know it).
+   */
+  meetingKind?: string | null;
 }
 
 export interface ParsedSignalNote extends SignalNoteData {

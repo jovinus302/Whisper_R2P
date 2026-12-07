@@ -138,6 +138,8 @@ describe('parseMeetingNote', () => {
       attendees: ['김하늘', '이바다'],
       titleAuto: false,
       projectAuto: false,
+      meetingKind: null,
+      meetingKindAuto: false,
       movingFrom: null,
       attendeesInferred: false,
       termFixes: [],
@@ -294,5 +296,15 @@ describe('originLabel', () => {
     expect(originLabel({ kind: 'pasted', source: 'other', label: '메모' })).toBe('외부에서 붙여넣음 (메모)');
     expect(originLabel({ kind: 'asked', model: 'gpt-5.4', scope: 'summary' })).toBe('플러그인 질문 (gpt-5.4, 정리본)');
     expect(originLabel({ kind: 'asked', model: 'gpt-5.4', scope: 'transcript' })).toBe('플러그인 질문 (gpt-5.4, 전사)');
+  });
+});
+
+describe('summary_speakers', () => {
+  it('parses generic and ignores unknown values', () => {
+    const base = '---\ntype: meeting\ntitle: t\ndate: 2026-11-30\n';
+    const doc = (extra: string) => parseMeetingNote('R2P/Meetings/2026/11/x.md', `${base}${extra}---\n# t\n`);
+    expect(doc('summary_speakers: generic\n').frontmatter.summarySpeakers).toBe('generic');
+    expect(doc('summary_speakers: other\n').frontmatter.summarySpeakers).toBeUndefined();
+    expect(doc('').frontmatter.summarySpeakers).toBeUndefined();
   });
 });

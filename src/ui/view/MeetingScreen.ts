@@ -1,19 +1,23 @@
 import { Menu, Notice } from 'obsidian';
 import { loadMeetingDetail, type MeetingDetail } from '../../app/meetingReadModel';
-import { NoteNotFoundError, UNSORTED_PROJECT } from '../../vault';
+import { NoteNotFoundError, UNSORTED_PROJECT, normalizeForCompare } from '../../vault';
 import type { WidthClass } from '../logic/layout';
 import { formatMeetingDate, formatMinutes } from '../logic/meetingRows';
 import { TAB_LABELS, tabStates, type MeetingTab, type Route } from '../logic/route';
 import { avatarLabels } from '../logic/avatar';
 import { UNKNOWN_SPEAKER, speakerColorMap, type UtteranceRow } from '../logic/transcriptRows';
-import { noticeError, renderError } from '../util';
+import { noticeError, offerUndo, renderError } from '../util';
+import { changeMeetingKind, ensureKindsNote } from '../../app/meetingKind';
+import { KIND_UNSET, kindByName } from '../../kinds/model';
 import { emptyState, iconButton, pill, textButton } from './dom';
 import { MeetingList } from './HomeScreen';
 import { openAssignProject } from './AssignProjectModal';
 import { openSpeakerMenu } from './SpeakerMenu';
 import { openFixTerm } from './FixTermModal';
+import { openClovaSpeakers } from './ClovaSpeakersModal';
+import { CLOVA_FLOW_MSG, CLOVA_RUNNING_MSG } from '../logic/clovaSpeakers';
 import { RunBar } from './RunPanel';
-import { guardWriting, promptDeleteMeeting, promptRenameMeeting } from './meetingOps';
+import { guardWriting, promptDeleteMeeting, promptRenameMeeting, runResummarize } from './meetingOps';
 import { moveMeetingToProject } from '../../app/assignProject';
 import { openAssistant } from './AssistantModal';
 import { AskTab } from './tabs/AskTab';
@@ -55,6 +59,8 @@ export class MeetingScreen implements Screen {
   private list: MeetingList | null = null;
   private listEl: HTMLElement | null = null;
   private unsubscribe: (() => void) | null = null;
+  private redoUnsub: (() => void) | null = null;
+  private redoSig = '';
   private runBar: RunBar | null = null;
   private headObserver: ResizeObserver | null = null;
   private titleObserver: IntersectionObserver | null = null;
@@ -117,6 +123,12 @@ export class MeetingScreen implements Screen {
     this.tabsEl = null;
     this.bodyEl = host.createDiv({ cls: 'r2p-body r2p-detail' });
     this.bannerEl = null;
+    this.redoUnsub = ctx.host.redo.subscribe(() => {
+      // re-render only when the state of THIS meeting changed
+      if (this.disposed || this.redoSignature() === this.redoSig) return;
+      this.redoSig = this.redoSignature();
+      void this.load(true);
+    });
 
     this.headObserver = new ResizeObserver(() => this.updateHeadVars());
     this.headObserver.observe(header);
@@ -144,6 +156,8 @@ export class MeetingScreen implements Screen {
     this.titleObserver = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.redoUnsub?.();
+    this.redoUnsub = null;
     this.list?.dispose();
     this.list = null;
     this.listEl = null;
@@ -177,6 +191,8 @@ export class MeetingScreen implements Screen {
     }
     if (d) m.addItem((i) => i.setTitle('말로 고치기').setIcon('wand-2').onClick(() => this.openAssistant()));
     if (d) m.addItem((i) => i.setTitle('용어 고치기').setIcon('spell-check').onClick(() => this.openFix(null, null)));
+    if (d?.transcript && !d.doc.frontmatter.movingFrom) m.addItem((i) => i.setTitle('클로바 화자 가져오기').setIcon('users').onClick(() => this.openClovaSpeakers()));
+    if (d?.transcript && !d.doc.frontmatter.movingFrom) m.addItem((i) => i.setTitle('요약 다시 만들기').setIcon('rotate-cw').onClick(() => this.resummarize()));
     m.addItem((i) => i.setTitle('새로고침').setIcon('refresh-cw').onClick(() => void this.load(true)));
     if (d) {
       m.addSeparator();
@@ -215,6 +231,64 @@ export class MeetingScreen implements Screen {
         void this.load(true);
       },
     });
+  }
+
+  /** Menu at the button: the kinds in priority order (check on the current one), 미지정, and the list note. */
+  private openKindPicker(e: MouseEvent): void {
+    const fm = this.detail?.doc.frontmatter;
+    if (!fm || this.editing > 0) return;
+    const host = this.ctx.host;
+    const kinds = host.index.kinds().kinds;
+    const current = fm.meetingKind;
+    const isUnset = current === null || normalizeForCompare(current) === normalizeForCompare(KIND_UNSET);
+    const found = current !== null && !isUnset ? kindByName(kinds, current) : null;
+    const m = new Menu();
+    if (current !== null && !isUnset && !found) {
+      m.addItem((i) => i.setTitle(`${current} (목록에 없음)`).setChecked(true).setDisabled(true));
+    }
+    for (const k of kinds) {
+      m.addItem((i) =>
+        i
+          .setTitle(k.name)
+          .setChecked(found?.name === k.name)
+          .onClick(() => void this.setKind(k.name)),
+      );
+    }
+    m.addSeparator();
+    m.addItem((i) =>
+      i
+        .setTitle(KIND_UNSET)
+        .setChecked(isUnset && current !== null)
+        .onClick(() => void this.setKind(KIND_UNSET)),
+    );
+    m.addSeparator();
+    m.addItem((i) =>
+      i
+        .setTitle('유형 목록 편집…')
+        .setIcon('list-checks')
+        .onClick(() => {
+          ensureKindsNote(host.buildDeps())
+            .then((p) => host.actions.openNoteFile(p))
+            .catch((err) => noticeError('회의 유형 노트를 열지 못했습니다', err));
+        }),
+    );
+    m.showAtMouseEvent(e);
+  }
+
+  private async setKind(kind: string): Promise<void> {
+    const fm = this.detail?.doc.frontmatter;
+    if (!fm || !guardWriting(this.ctx.host, this.route.path)) return;
+    const cur = fm.meetingKind;
+    if (cur !== null && normalizeForCompare(cur) === normalizeForCompare(kind)) return; // the current value: nothing to do
+    try {
+      this.noteWrite();
+      const r = await changeMeetingKind(this.ctx.host.buildDeps(), this.route.path, kind);
+      offerUndo(this.ctx.host, r.undo, `유형을 ‘${kind}’(으)로 바꿨습니다.`);
+      this.noteWrite();
+      await this.load(true);
+    } catch (err) {
+      noticeError('유형을 바꾸지 못했습니다', err);
+    }
   }
 
   private async finishMove(): Promise<void> {
@@ -336,6 +410,10 @@ export class MeetingScreen implements Screen {
       // while a move is unfinished only '마저 옮기기' (the banner) may change anything
       if (!fm.movingFrom) textButton(chips, '바꾸기', () => this.openMove(), { icon: 'folder-input', cls: 'r2p-assign-btn' });
     }
+    const kind = fm.meetingKind;
+    if (kind === null || normalizeForCompare(kind) === normalizeForCompare(KIND_UNSET)) pill(chips, '유형 미지정', 'muted');
+    else pill(chips, fm.meetingKindAuto ? `${kind} (자동)` : kind, 'accent');
+    textButton(chips, '유형 바꾸기', (e) => this.openKindPicker(e), { icon: 'tag', cls: 'r2p-assign-btn r2p-kind-btn' });
     if (fm.titleAuto) pill(chips, '자동 제목', 'muted');
     if (fm.status === 'reviewed') pill(chips, '검토 완료');
     const colors = d.transcript ? speakerColorMap(d.transcript) : new Map<string, number>();
@@ -423,9 +501,19 @@ export class MeetingScreen implements Screen {
     if (!d || !pane || this.mounted.has(tab)) return;
     this.mounted.add(tab);
     if (tab === 'summary') {
+      const redo = this.ctx.host.redo;
+      this.redoSig = this.redoSignature();
       this.summary = new SummaryTab(this.ctx, d, {
         gotoTimestamp: d.transcript ? (sec) => void this.gotoTimestamp(sec) : null,
         onWrite: () => this.noteWrite(),
+        onResummarize: d.transcript && !d.doc.frontmatter.movingFrom ? () => this.resummarize() : null,
+        redo: {
+          state: redo.state(this.route.path),
+          manualRunning: redo.running(this.route.path) && redo.state(this.route.path).kind !== 'running',
+          runNow: () => redo.runNow(this.route.path),
+          decline: () => redo.decline(this.route.path),
+          cancel: () => redo.cancel(this.route.path),
+        },
       });
       await this.summary.render(pane);
     } else if (tab === 'transcript') {
@@ -464,6 +552,7 @@ export class MeetingScreen implements Screen {
       b.tabIndex = on ? 0 : -1;
     });
     await this.mountTab(tab);
+    this.transcript?.cancelRangePick();
     if (tab === 'gpt') this.gpt?.refreshSelection();
     if (tab === 'ask') this.ask?.onShow();
     this.scroller().scrollTop = this.scrollPos.get(tab) ?? 0;
@@ -498,6 +587,40 @@ export class MeetingScreen implements Screen {
     });
   }
 
+  private redoSignature(): string {
+    const r = this.ctx.host.redo;
+    const s = r.state(this.route.path);
+    return `${s.kind}:${s.kind === 'scheduled' ? s.dueAt : s.kind === 'running' ? s.abortable : ''}:${r.running(this.route.path)}`;
+  }
+
+  private resummarize(): void {
+    if (!this.detail || this.editing > 0) return;
+    this.noteWrite();
+    void runResummarize(this.ctx.host, this.route.path, () => {
+      this.noteWrite();
+      void this.load(true);
+    });
+  }
+
+  private openClovaSpeakers(): void {
+    if (!this.detail || this.editing > 0) return;
+    if (this.ctx.host.runner.writesVault() || this.ctx.host.runner.targets(this.route.path)) {
+      new Notice(CLOVA_RUNNING_MSG, 6000);
+      return;
+    }
+    if (this.ctx.host.flows.busy(this.route.path)) {
+      new Notice(CLOVA_FLOW_MSG, 6000);
+      return;
+    }
+    openClovaSpeakers(this.ctx.host, {
+      meetingPath: this.route.path,
+      onDone: () => {
+        this.noteWrite();
+        void this.load(true);
+      },
+    });
+  }
+
   private noteWrite(): void {
     this.suppressUntil = Date.now() + 2500;
   }
@@ -510,6 +633,7 @@ export class MeetingScreen implements Screen {
       label,
       row: row ? { index: row.index, startSec: row.startSec } : undefined,
       detail: d,
+      pickRangeEnd: this.transcript ? (start, cb) => this.transcript?.pickRangeEnd(start, cb) : undefined,
       onStart: () => {
         this.editing++;
         this.noteWrite();
@@ -589,6 +713,8 @@ export class MeetingScreen implements Screen {
 
   dispose(): void {
     this.disposed = true;
+    // leaving the meeting starts a waiting automatic re-summary at once
+    this.ctx.host.redo.leave(this.route.path);
     this.teardownFrame();
     this.ctx.root.removeClass('r2p-has-split');
   }

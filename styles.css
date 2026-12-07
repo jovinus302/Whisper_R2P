@@ -666,6 +666,11 @@ span.r2p-spk-chip { cursor: default; }
 .r2p-fixbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; margin: 0 0 8px; border-radius: var(--radius-m); background: rgba(var(--interactive-accent-rgb), .12); }
 .r2p-fixbar > span { flex: 1 1 auto; }
 .is-fixing .r2p-utt { cursor: pointer; }
+.r2p-rangebar { position: sticky; bottom: 8px; z-index: 3; margin: 8px 0 0; background: var(--background-secondary); border: 1px solid var(--interactive-accent); }
+.r2p-rangebar.r2p-hidden { display: none; }
+.is-ranging .r2p-utt { cursor: pointer; }
+.is-ranging .r2p-utt:hover { outline: 1px dashed var(--interactive-accent); }
+.r2p-utt.is-range-start { outline: 2px solid var(--interactive-accent); }
 .is-fixing .r2p-utt:hover { outline: 1px dashed var(--interactive-accent); }
 .r2p-glossary-banners { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
 .r2p-glossary-list { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
@@ -689,6 +694,14 @@ span.r2p-spk-chip { cursor: default; }
 .r2p-assistant .r2p-assistant-cards { display: flex; flex-direction: column; gap: 8px; }
 .r2p-assistant .r2p-assistant-dropped { margin-top: 8px; color: var(--text-muted); }
 .is-mobile .r2p-assistant.r2p-modal { width: 100vw; max-width: 100vw; height: 100vh; max-height: 100vh; border-radius: 0; }
+.r2p-people-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+/* meeting kind */
+.r2p-kind-chips { padding-top: 4px; align-items: center; }
+.r2p-facet-group-label { font-size: var(--font-ui-smaller); color: var(--text-muted); align-self: center; flex: 0 0 auto; }
+.r2p-facet-group-title { font-size: var(--font-ui-smaller); color: var(--text-muted); padding: 8px 8px 2px; }
+.r2p-proj-kind-chips { margin-top: 4px; }
+.r2p-run-kind { color: var(--text-muted); }
 
 /* review radar (리뷰 레이더) */
 .r2p-radar .r2p-radar-pre { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 12px; }

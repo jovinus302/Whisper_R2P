@@ -37,6 +37,8 @@ export function meetingDoc(over: Partial<MeetingDoc> = {}): MeetingDoc {
       attendees: ['김하늘', '이바다'],
       titleAuto: false,
       projectAuto: false,
+      meetingKind: null,
+      meetingKindAuto: false,
       movingFrom: null,
       attendeesInferred: false,
       termFixes: [],

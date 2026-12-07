@@ -9,6 +9,8 @@ import {
   readMeetingDoc,
   readTranscriptForMeeting,
   resolveMeetingName,
+  setMeetingAttendees,
+  setSummaryStale,
   writeMeetingNotes,
 } from '../../src/vault/meetingStore';
 import {
@@ -18,7 +20,7 @@ import {
   NoteParseError,
   VaultWriteError,
 } from '../../src/vault/model';
-import { parseFrontmatter } from '../../src/vault/yaml';
+import { parseFrontmatter, patchFrontmatter } from '../../src/vault/yaml';
 import { FakeVault } from './fakeVault';
 import { MEETING_NAME, MEETING_PATH, META, NOW, ROOT, TRANSCRIPT, TRANSCRIPT_PATH, makeInput, makeSummary } from './fixtures';
 
@@ -585,5 +587,74 @@ describe('listMeetings', () => {
     expect(refs[0]).toEqual({ name: '2027-02-01 0800 내년회의', path: 'R2P/Meetings/2027/02/2027-02-01 0800 내년회의.md', date: '2027-02-01' });
     expect((await listMeetings(vault, ROOT, NOW, 20)).map((r) => r.name)).toContain('2010-01-01 1000 너무오래');
     expect(await listMeetings(new FakeVault(), ROOT, NOW)).toEqual([]);
+  });
+});
+
+describe('setMeetingAttendees', () => {
+  it('replaces the list with wikilinks for names and plain generic labels, and clears the AI-guess flag', async () => {
+    const { vault } = await seeded();
+    vault.files.set(MEETING_PATH, patchFrontmatter(vault.get(MEETING_PATH), [['attendees_inferred', true]]));
+    const r = await setMeetingAttendees(vault, MEETING_PATH, ['김하늘', '이준', '김하늘', '화자 1']);
+    expect(r.written).toEqual([MEETING_PATH]);
+    const text = vault.get(MEETING_PATH);
+    expect(text).toContain('[[김하늘]]');
+    expect(text).toContain('[[이준]]');
+    expect(text).not.toContain('[[화자 1]]');
+    expect(text).toContain('attendees_inferred: false');
+    expect((await readMeetingDoc(vault, MEETING_PATH)).frontmatter.attendees).toEqual(['김하늘', '이준', '화자 1']);
+  });
+
+  it('writes nothing when the list and the flag already match, and writes when only the flag differs', async () => {
+    const { vault } = await seeded();
+    await setMeetingAttendees(vault, MEETING_PATH, ['김하늘', '이준']);
+    vault.writes.length = 0;
+    expect((await setMeetingAttendees(vault, MEETING_PATH, ['김하늘', '이준'])).written).toEqual([]);
+    expect(vault.writes).toEqual([]);
+    vault.files.set(MEETING_PATH, patchFrontmatter(vault.get(MEETING_PATH), [['attendees_inferred', true]]));
+    expect((await setMeetingAttendees(vault, MEETING_PATH, ['김하늘', '이준'])).written).toEqual([MEETING_PATH]);
+    expect(vault.get(MEETING_PATH)).toContain('attendees_inferred: false');
+  });
+});
+
+describe('summary_speakers flag and setSummaryStale', () => {
+  const generic = { ...TRANSCRIPT, utterances: TRANSCRIPT.utterances.map((u, i) => ({ ...u, speaker: i === 0 ? '화자1' : i === 1 ? '화자2' : null })) };
+
+  it('a new note with 2+ speakers and generic labels gets summary_speakers: generic; named ones do not', async () => {
+    const a = await seeded({ transcript: generic });
+    expect((await readMeetingDoc(a.vault, MEETING_PATH)).frontmatter.summarySpeakers).toBe('generic');
+    expect(a.vault.get(MEETING_PATH)).toContain('summary_speakers: generic');
+    const b = await seeded();
+    expect((await readMeetingDoc(b.vault, MEETING_PATH)).frontmatter.summarySpeakers).toBeUndefined();
+    expect(b.vault.get(MEETING_PATH)).not.toContain('summary_speakers');
+  });
+
+  it('a reprocess removes the key once the labels are named, and clears summary_stale', async () => {
+    const { vault } = await seeded({ transcript: generic });
+    vault.files.set(MEETING_PATH, patchFrontmatter(vault.get(MEETING_PATH), [['summary_stale', 'speakers']]));
+    await writeMeetingNotes(vault, ROOT, makeInput({ transcript: TRANSCRIPT, reprocessPath: MEETING_PATH }));
+    const fm = (await readMeetingDoc(vault, MEETING_PATH)).frontmatter;
+    expect(fm.summarySpeakers).toBeUndefined();
+    expect(fm.summaryStale).toBeUndefined();
+    await writeMeetingNotes(vault, ROOT, makeInput({ transcript: generic, reprocessPath: MEETING_PATH }));
+    expect((await readMeetingDoc(vault, MEETING_PATH)).frontmatter.summarySpeakers).toBe('generic');
+  });
+
+  it('a placeholder note gets no flag, and a failed re-make leaves the key alone', async () => {
+    const p = await seeded({ transcript: generic, summary: null, summaryFailure: '실패' });
+    expect(p.vault.get(MEETING_PATH)).not.toContain('summary_speakers');
+    const { vault } = await seeded({ transcript: generic });
+    await writeMeetingNotes(vault, ROOT, makeInput({ transcript: TRANSCRIPT, summary: null, summaryFailure: '실패', reprocessPath: MEETING_PATH }));
+    expect((await readMeetingDoc(vault, MEETING_PATH)).frontmatter.summarySpeakers).toBe('generic');
+  });
+
+  it('setSummaryStale does nothing for a placeholder summary, and sets/clears for a real one', async () => {
+    const p = await seeded({ summary: null, summaryFailure: '실패' });
+    expect(await setSummaryStale(p.vault, MEETING_PATH, 'speakers')).toEqual({ written: [] });
+    expect(p.vault.get(MEETING_PATH)).not.toContain('summary_stale');
+    const { vault } = await seeded();
+    expect((await setSummaryStale(vault, MEETING_PATH, 'speakers')).written).toEqual([MEETING_PATH]);
+    expect((await readMeetingDoc(vault, MEETING_PATH)).frontmatter.summaryStale).toBe('speakers');
+    expect((await setSummaryStale(vault, MEETING_PATH, null)).written).toEqual([MEETING_PATH]);
+    expect((await readMeetingDoc(vault, MEETING_PATH)).frontmatter.summaryStale).toBeUndefined();
   });
 });

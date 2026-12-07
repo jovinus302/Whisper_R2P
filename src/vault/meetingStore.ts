@@ -48,6 +48,7 @@ import {
   renderNewMeetingNote,
 } from './meetingNote';
 import { normalizeForCompare, normalizeText } from './markdown';
+import { summaryNeedsNames } from './speakerLabels';
 import { ensurePeopleStubs } from './people';
 import {
   joinPath,
@@ -393,6 +394,7 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
     }
   }
 
+  const speakersFlag = summary !== null && summaryNeedsNames(transcript) ? ('generic' as const) : undefined;
   let meetingText: string;
   const transcription = `${transcript.source}:${transcript.model}`;
   if (existingText === null || existingDoc === null) {
@@ -401,6 +403,7 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
       meta: metaWithDuration,
       project: input.project,
       suggestedProject: input.suggestedProject,
+      meetingKind: input.meetingKind,
       titleAuto: input.titleAuto,
       projectAuto: input.projectAuto,
       attendees,
@@ -408,6 +411,7 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
       transcriptName,
       transcription,
       summaryModel: input.summaryModel,
+      summarySpeakers: speakersFlag,
       canonical,
     });
   } else {
@@ -434,7 +438,17 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
     }
     const wantSuggestion = input.project === UNSORTED_PROJECT && input.suggestedProject ? input.suggestedProject : undefined;
     if (wantSuggestion !== undefined) updates.push(['suggested_project', wantSuggestion]);
-    meetingText = patchFrontmatter(replaced.text, updates, wantSuggestion === undefined ? ['suggested_project'] : []);
+    // a fresh summary is current with the transcript's speakers again
+    const removeKeys = wantSuggestion === undefined ? ['suggested_project', 'summary_stale'] : ['summary_stale'];
+    // generic labels in the transcript this summary was made from: remember it (a placeholder leaves the key alone)
+    if (speakersFlag) updates.push(['summary_speakers', speakersFlag]);
+    else if (summary !== null) removeKeys.push('summary_speakers');
+    if (input.meetingKind) {
+      updates.push(['meeting_kind', input.meetingKind.name]);
+      if (input.meetingKind.auto) updates.push(['meeting_kind_auto', true]);
+      else removeKeys.push('meeting_kind_auto');
+    }
+    meetingText = patchFrontmatter(replaced.text, updates, removeKeys);
   }
   findBlocks(meetingText, meetingPath); // self-check
 
@@ -640,6 +654,59 @@ export async function setMeetingTitle(
   return { written, title: clean, warnings };
 }
 
+// ---------------------------------------------------------------- meeting kind
+
+/**
+ * Sets the `meeting_kind` frontmatter. Only the frontmatter changes, in one write (none when nothing changes).
+ * Manual by default: the auto flag is removed; `opts.auto` sets `meeting_kind_auto: true`.
+ */
+export async function setMeetingKind(
+  vault: VaultAdapter,
+  meetingPath: string,
+  kind: string,
+  opts: { auto?: boolean } = {},
+): Promise<{ written: string[] }> {
+  const name = collapseWs(kind);
+  if (name === '') throw new InvalidInputError('유형이 비어 있습니다.');
+  const text = await readText(vault, meetingPath);
+  parseMeetingNote(meetingPath, text); // validates type and markers
+  const next = opts.auto
+    ? patchFrontmatter(text, [['meeting_kind', name], ['meeting_kind_auto', true]])
+    : patchFrontmatter(text, [['meeting_kind', name]], ['meeting_kind_auto']);
+  if (next === text) return { written: [] };
+  findBlocks(next, meetingPath); // self-check
+  try {
+    await vault.write(meetingPath, next);
+  } catch (e) {
+    throw new VaultWriteError(meetingPath, [], e);
+  }
+  return { written: [meetingPath] };
+}
+
+/**
+ * Sets (`'speakers'`) or clears (`null`) the `summary_stale` frontmatter flag. Only the frontmatter changes, in one
+ * write (none when nothing changes).
+ */
+export async function setSummaryStale(
+  vault: VaultAdapter,
+  meetingPath: string,
+  stale: 'speakers' | null,
+): Promise<{ written: string[] }> {
+  const text = await readText(vault, meetingPath);
+  const doc = parseMeetingNote(meetingPath, text); // validates type and markers
+  // a missing or placeholder summary cannot be out of date
+  if (stale !== null && (doc.canonical === null || doc.canonical.origin.kind === 'placeholder')) return { written: [] };
+  const next = stale === null ? patchFrontmatter(text, [], ['summary_stale']) : patchFrontmatter(text, [['summary_stale', stale]]);
+  if (next === text) return { written: [] };
+  findBlocks(next, meetingPath); // self-check
+  try {
+    await vault.write(meetingPath, next);
+  } catch (e) {
+    throw new VaultWriteError(meetingPath, [], e);
+  }
+  return { written: [meetingPath] };
+}
+
 // ---------------------------------------------------------------- project assignment
 
 /**
@@ -701,6 +768,34 @@ export async function renameMeetingAttendees(
   }
   if (!changed) return { written: [] };
   const next = patchFrontmatter(text, [['attendees', out]]);
+  if (next === text) return { written: [] };
+  await commitMeetingNote(vault, meetingPath, next, text);
+  return { written: [meetingPath] };
+}
+
+/**
+ * Replaces `attendees` with the given normalised names and sets `attendees_inferred: false` (no longer an AI guess).
+ * Real names become wikilinks, generic labels stay plain. One write; none when nothing changes.
+ */
+export async function setMeetingAttendees(
+  vault: VaultAdapter,
+  meetingPath: string,
+  names: string[],
+): Promise<{ written: string[] }> {
+  const text = await readText(vault, meetingPath);
+  parseMeetingNote(meetingPath, text); // validates type and markers
+  const wanted: string[] = [];
+  for (const n of names) if (!wanted.includes(n)) wanted.push(n);
+  const entries = wanted.map((n) => (SPEAKER_LABEL_RE.test(n.trim()) ? n : `[[${n}]]`));
+  const fm = parseFrontmatter(text).data;
+  const raw = fm['attendees'];
+  const current = Array.isArray(raw) ? raw.map((x) => String(x)) : typeof raw === 'string' && raw !== '' ? [raw] : [];
+  const same = current.length === wanted.length && current.every((c, i) => unwikilink(c) === wanted[i]);
+  if (same && fm['attendees_inferred'] !== true) return { written: [] };
+  const next = patchFrontmatter(text, [
+    ['attendees', entries],
+    ['attendees_inferred', false],
+  ]);
   if (next === text) return { written: [] };
   await commitMeetingNote(vault, meetingPath, next, text);
   return { written: [meetingPath] };

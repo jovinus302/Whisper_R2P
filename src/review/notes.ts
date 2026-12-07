@@ -188,6 +188,8 @@ function signalFrontmatter(d: SignalNoteData): Array<[string, YamlValue | undefi
     ['general', d.signals.filter((s) => s.scope === 'general').length],
     ['model', d.model],
     ['updated', d.updated],
+    // written only when known; a null kind removes the key (see updateSignalNoteText)
+    ['meeting_kind', typeof d.meetingKind === 'string' && d.meetingKind.trim() !== '' ? d.meetingKind.trim() : undefined],
   ];
 }
 
@@ -204,7 +206,8 @@ export function renderSignalNote(d: SignalNoteData): string {
 
 /** Rewrites frontmatter keys and the signals block of an existing note; everything else is kept. */
 export function updateSignalNoteText(text: string, d: SignalNoteData, path?: string): string {
-  const patched = patchFrontmatter(text, signalFrontmatter(d));
+  const clearKind = d.meetingKind === null || (typeof d.meetingKind === 'string' && d.meetingKind.trim() === '');
+  const patched = patchFrontmatter(text, signalFrontmatter(d), clearKind ? ['meeting_kind'] : []);
   return replaceBlock(patched, REVIEW_BLOCK.signals, renderSignalBlockContent(d), { kind: 'append', heading: null }, path);
 }
 
@@ -258,6 +261,7 @@ export function parseSignalNote(path: string, text: string): ParsedSignalNote | 
     updated: fmString(fm.data, 'updated') ?? '',
     criteria,
     signals,
+    meetingKind: (fmString(fm.data, 'meeting_kind') ?? '').trim() || null,
     warnings,
   };
 }

@@ -21,6 +21,8 @@ export interface TranscriptNoteInput {
 export const HEADER_RE = /^\*\*\[(\d{2,3}:\d{2}:\d{2})\](?: (.+?))?\*\*$/;
 export const GAP_RE = /^> \[!warning\] (\d{2,3}:\d{2}:\d{2})–(\d{2,3}:\d{2}:\d{2}) 전사 실패(?: \((.*)\))?$/;
 const UNKNOWN_SPEAKER = '(화자 미상)';
+/** A same-speaker run is split into a new block (header repeated) once an utterance starts this far after the block's header time. */
+export const BLOCK_SPLIT_SEC = 30;
 
 function oneLine(s: string): string {
   return s.replace(/\s*[\r\n]+\s*/g, ' ').trim();
@@ -84,7 +86,7 @@ export function renderTranscriptNote(input: TranscriptNoteInput): string {
     const first = utts[i];
     let j = i;
     const lines: string[] = [];
-    while (j < utts.length && utts[j].speaker === first.speaker) {
+    while (j < utts.length && utts[j].speaker === first.speaker && (j === i || utts[j].startSec - first.startSec < BLOCK_SPLIT_SEC)) {
       lines.push(escapeTextLine(oneLine(utts[j].text)));
       j++;
     }
@@ -141,6 +143,32 @@ export function parseTranscriptNote(text: string): Transcript {
   };
 }
 
+/**
+ * Changes only the speaker of utterance header lines, in place. Header k (same order as parseTranscriptNote:
+ * HEADER_RE lines of the body after the frontmatter) gets to[k]. Frontmatter (all keys), text above the first
+ * header, text lines, gap lines, blank lines and CRLF stay byte-identical; a header keeps its time text as written.
+ * Returns null when the note does not match `from` (header count or a current speaker differs) or lengths differ.
+ */
+export function rewriteTranscriptSpeakers(text: string, from: (string | null)[], to: (string | null)[]): string | null {
+  if (from.length !== to.length) return null;
+  const { bodyStart } = parseFrontmatter(text);
+  const head = text.slice(0, bodyStart);
+  const lines = text.slice(bodyStart).split('\n');
+  let k = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const cr = lines[i].endsWith('\r') ? '\r' : '';
+    const line = cr ? lines[i].slice(0, -1) : lines[i];
+    const h = HEADER_RE.exec(line);
+    if (!h) continue;
+    if (k >= from.length) return null;
+    if ((h[2] ?? null) !== from[k]) return null;
+    if (to[k] !== from[k]) lines[i] = `**[${h[1]}]${to[k] ? ` ${to[k]}` : ''}**${cr}`;
+    k++;
+  }
+  if (k !== from.length) return null;
+  return head + lines.join('\n');
+}
+
 export interface TranscriptLineOptions {
   fromSec?: number;
   toSec?: number;
@@ -181,13 +209,27 @@ export function sameTranscript(a: Transcript, b: Transcript): boolean {
     parseTranscriptNote(
       renderTranscriptNote({ name: 'x', meetingName: 'x', title: 'x', date: '2000-01-01', transcript: t, fingerprint: null }),
     );
-  const x = norm(a);
-  const y = norm(b);
+  // Blocks of the same speaker next to each other count as one turn, so a note rendered with an older rule
+  // (no 30 s split) still equals the same transcript.
+  const merge = (t: Transcript): Utterance[] => {
+    const out: Utterance[] = [];
+    for (const u of t.utterances) {
+      const last = out[out.length - 1];
+      if (last && last.speaker === u.speaker) last.text = `${last.text}
+${u.text}`;
+      else out.push({ ...u });
+    }
+    return out;
+  };
+  const nx = norm(a);
+  const ny = norm(b);
+  const x = { ...nx, utterances: merge(nx) };
+  const y = { ...ny, utterances: merge(ny) };
   if (x.utterances.length !== y.utterances.length || x.gaps.length !== y.gaps.length) return false;
   for (let i = 0; i < x.utterances.length; i++) {
     const u = x.utterances[i];
     const v = y.utterances[i];
-    if (u.startSec !== v.startSec || u.speaker !== v.speaker || u.text !== v.text) return false;
+    if (u.startSec !== v.startSec || u.speaker !== v.speaker || oneLine(u.text) !== oneLine(v.text)) return false;
   }
   for (let i = 0; i < x.gaps.length; i++) {
     const g = x.gaps[i];

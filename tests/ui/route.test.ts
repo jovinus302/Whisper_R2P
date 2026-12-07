@@ -13,15 +13,17 @@ describe('parseRoute', () => {
   });
 
   it('round-trips each valid screen', () => {
-    const home = { screen: 'home', query: '알파 일정', project: '알파' } as const;
+    const home = { screen: 'home', query: '알파 일정', project: '알파', kind: null } as const;
     const meeting = { screen: 'meeting', path: 'R2P/Meetings/a.md', tab: 'summary' } as const;
     const project = { screen: 'project', name: '알파' } as const;
     for (const r of [home, meeting, project]) expect(parseRoute(JSON.parse(JSON.stringify(r)))).toEqual(r);
   });
 
   it('normalises home fields', () => {
-    expect(parseRoute({ screen: 'home' })).toEqual({ screen: 'home', query: '', project: null });
-    expect(parseRoute({ screen: 'home', query: 3, project: '' })).toEqual({ screen: 'home', query: '', project: null });
+    expect(parseRoute({ screen: 'home' })).toEqual({ screen: 'home', query: '', project: null, kind: null });
+    expect(parseRoute({ screen: 'home', query: 3, project: '' })).toEqual({ screen: 'home', query: '', project: null, kind: null });
+    expect(parseRoute({ screen: 'home', kind: '팀장 리뷰' })).toMatchObject({ kind: '팀장 리뷰' });
+    expect(parseRoute({ screen: 'home', kind: 3 })).toMatchObject({ kind: null });
   });
 
   it('unknown or not yet enabled tab becomes summary', () => {
@@ -35,8 +37,8 @@ describe('parseRoute', () => {
 
 describe('sameRoute / routeKey', () => {
   it('compares by the documented fields', () => {
-    expect(sameRoute(HOME, { screen: 'home', query: '', project: null })).toBe(true);
-    expect(sameRoute(HOME, { screen: 'home', query: 'a', project: null })).toBe(false);
+    expect(sameRoute(HOME, { screen: 'home', query: '', project: null, kind: null })).toBe(true);
+    expect(sameRoute(HOME, { screen: 'home', query: 'a', project: null, kind: null })).toBe(false);
     expect(sameRoute({ screen: 'meeting', path: 'a', tab: 'summary' }, { screen: 'meeting', path: 'a', tab: 'summary' })).toBe(true);
     expect(sameRoute({ screen: 'meeting', path: 'a', tab: 'summary' }, { screen: 'meeting', path: 'b', tab: 'summary' })).toBe(false);
     expect(sameRoute({ screen: 'project', name: 'x' }, { screen: 'project', name: 'x' })).toBe(true);
@@ -75,5 +77,14 @@ describe('radar route', () => {
     expect(sameRoute({ screen: 'radar' }, { screen: 'radar' })).toBe(true);
     expect(sameRoute({ screen: 'radar' }, { screen: 'glossary' })).toBe(false);
     expect(routeKey({ screen: 'radar' })).toBe('radar');
+  });
+});
+
+describe('people route', () => {
+  it('parses, compares and keys', () => {
+    expect(parseRoute({ screen: 'people' })).toEqual({ screen: 'people' });
+    expect(sameRoute({ screen: 'people' }, { screen: 'people' })).toBe(true);
+    expect(sameRoute({ screen: 'people' }, { screen: 'glossary' })).toBe(false);
+    expect(routeKey({ screen: 'people' })).toBe('people');
   });
 });

@@ -72,7 +72,20 @@ export function reassignNoticeText(
 ): string {
   let base: string;
   if (r.changed.length === 0) base = '바꿀 내용이 없습니다.';
+  else if (r.notesUntouched && r.scope === 'range') base = `‘${label}’ → ‘${name}’: ${r.changed.length}개 구간을 ‘${name}’(으)로 바꿨습니다. 요약·할 일·결정의 화자 표기는 그대로입니다.`;
   else if (r.notesUntouched) base = `‘${label}’ → ‘${name}’: 발언 ${r.changed.length}개를 바꿨습니다. 요약·할 일·결정의 화자 표기는 그대로입니다.`;
   else base = `화자 이름을 바꿨습니다. ‘${label}’ → ‘${name}’`;
   return r.warnings.length > 0 ? `${base} ${r.warnings.join(' ')}` : base;
+}
+
+/** Notice suffix when untouched People notes of replaced names were moved to the trash. */
+export function peopleTrashedText(names: string[]): string {
+  if (names.length === 0) return '';
+  const shown = names.length === 1 ? `‘${names[0]}’` : `‘${names[0]}’ 외 ${names.length - 1}개`;
+  return ` 쓰지 않는 인물 노트 ${shown}를 휴지통으로 옮겼습니다.`;
+}
+
+/** Confirmation body for a range reassign. */
+export function rangeConfirmBody(o: { label: string; name: string; from: string; to: string; count: number }): string {
+  return `${o.from} ~ ${o.to} 사이 ‘${o.label}’의 발언 ${o.count}개를 ‘${o.name}’(으)로 바꿉니다. 다른 화자의 발언은 그대로이고, 회의·프로젝트 노트의 표기는 바뀌지 않습니다.`;
 }
