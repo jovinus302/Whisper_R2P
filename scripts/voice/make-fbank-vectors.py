@@ -52,10 +52,11 @@ def signal(spec):
 def fbank(x):
     o = knf.FbankOptions()
     o.frame_opts.dither = 0
-    o.frame_opts.snip_edges = True
+    o.frame_opts.snip_edges = False
     o.frame_opts.samp_freq = SR
     o.mel_opts.num_bins = 80
     o.mel_opts.low_freq = 20
+    o.mel_opts.high_freq = -400
     f = knf.OnlineFbank(o)
     f.accept_waveform(SR, x.tolist())
     f.input_finished()

@@ -1,6 +1,7 @@
 // Kaldi-compatible log-mel filterbank (the algorithm of Kaldi `compute-fbank-feats` as implemented by kaldi-native-fbank):
-// 16 kHz, 25 ms frames / 10 ms shift, snip edges, DC removal, pre-emphasis 0.97, Povey window, 512-point power spectrum,
-// 80 mel bins from 20 Hz to Nyquist, natural log with an epsilon floor, no dither. Then global-mean normalisation
+// 16 kHz, 25 ms frames / 10 ms shift, edge frames centred with mirrored samples (snip_edges = false, as sherpa-onnx's
+// speaker front end sets it), DC removal, pre-emphasis 0.97, Povey window, 512-point power spectrum,
+// 80 mel bins from 20 Hz to Nyquist - 400 Hz (7600), natural log with an epsilon floor, no dither. Then global-mean normalisation
 // (subtract each bin's mean over the frames), as the 3D-Speaker CAM++ model metadata requires.
 // Attribution: the algorithm follows Kaldi (Apache-2.0) and kaldi-native-fbank (Apache-2.0).
 
@@ -11,6 +12,7 @@ export const FBANK = {
   fftSize: 512,
   numBins: 80,
   lowFreq: 20,
+  highFreq: 7600, // Nyquist - 400 (sherpa-onnx speaker-embedding front end)
   preemph: 0.97,
   epsilon: 1.1920928955078125e-7, // float32 epsilon, Kaldi's floor before the log
 } as const;
@@ -24,7 +26,7 @@ function getTables() {
   const { frameLength: N, fftSize, numBins, sampleRate, lowFreq } = FBANK;
   const window = new Float64Array(N);
   for (let i = 0; i < N; i++) window[i] = Math.pow(0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (N - 1)), 0.85);
-  const nyq = sampleRate / 2;
+  const nyq = FBANK.highFreq;
   const melLow = mel(lowFreq);
   const melHigh = mel(nyq);
   const delta = (melHigh - melLow) / (numBins + 1);
@@ -105,21 +107,23 @@ export interface FbankResult {
   frames: number;
 }
 
-/** pcm: mono 16 kHz samples in [-1, 1]. Returns null when shorter than one frame. */
+/** pcm: mono 16 kHz samples in [-1, 1]. Returns null when too short for one frame (< 80 samples). */
 export function fbank(pcm: Float32Array, globalMean = true): FbankResult | null {
   const { frameLength: N, frameShift, fftSize, numBins, preemph, epsilon } = FBANK;
-  if (pcm.length < N) return null;
-  const frames = 1 + Math.floor((pcm.length - N) / frameShift);
+  if (pcm.length < frameShift / 2) return null;
+  const frames = Math.floor((pcm.length + frameShift / 2) / frameShift);
   const t = getTables();
   const out = new Float32Array(frames * numBins);
   const re = new Float64Array(fftSize);
   const im = new Float64Array(fftSize);
   const buf = new Float64Array(N);
   for (let f = 0; f < frames; f++) {
-    const off = f * frameShift;
+    const start = f * frameShift + frameShift / 2 - N / 2; // may be negative: mirrored below
     let mean = 0;
     for (let i = 0; i < N; i++) {
-      buf[i] = pcm[off + i];
+      let idx = start + i;
+      while (idx < 0 || idx >= pcm.length) idx = idx < 0 ? -idx - 1 : 2 * pcm.length - 1 - idx;
+      buf[i] = pcm[idx];
       mean += buf[i];
     }
     mean /= N;
