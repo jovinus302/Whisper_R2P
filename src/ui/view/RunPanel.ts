@@ -1,3 +1,4 @@
+import { addGitSyncButton } from './gitSync';
 import { Platform } from 'obsidian';
 import { UNSORTED_PROJECT } from '../../vault';
 import { confirmModal } from '../ConfirmModal';
@@ -280,6 +281,7 @@ export class RunCard {
         }),
       { icon: 'folder-input' },
     );
+    addGitSyncButton(bar, host);
     textButton(bar, '닫기', () => host.runner.dismiss());
   }
 

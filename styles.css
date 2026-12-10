@@ -720,3 +720,10 @@ span.r2p-spk-chip { cursor: default; }
 .r2p-radar .r2p-radar-criterion { padding: 6px 0; border-bottom: 1px solid var(--background-modifier-border); }
 .r2p-radar .r2p-radar-criterion-name { font-weight: 600; margin-right: 8px; }
 .r2p-setting-sub { padding-left: 24px; }
+
+/* Git: Commit-and-sync button (Obsidian Git) */
+.r2p-syncbtn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; }
+.r2p-syncbtn .r2p-btn-icon { display: inline-flex; }
+.r2p-app.r2p-touch .r2p-syncbtn { min-height: 44px; }
+.r2p-w-narrow .r2p-topbar-actions .r2p-syncbtn .r2p-syncbtn-text { display: none; }
+.r2p-syncbtn:disabled { opacity: .6; }

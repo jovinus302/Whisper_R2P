@@ -24,6 +24,7 @@ import { openAssistant } from './AssistantModal';
 import { openKindBackfill } from './KindBackfillModal';
 import { ensureKindsNote } from '../../app/meetingKind';
 import { noticeError } from '../util';
+import { addGitSyncButton, gitSyncId, runGitSync } from './gitSync';
 import { activateOnKey, emptyState, iconButton, pill, section, textButton } from './dom';
 import type { Screen, ScreenContext } from './types';
 
@@ -218,6 +219,7 @@ export class HomeScreen implements Screen {
     const top = header.createDiv({ cls: 'r2p-topbar' });
     top.createSpan({ cls: 'r2p-topbar-title', text: '회의' });
     const actions = top.createDiv({ cls: 'r2p-topbar-actions' });
+    addGitSyncButton(actions, host);
     iconButton(actions, 'more-vertical', '더 보기', (e) => this.showMore(e));
     const tools = header.createDiv({ cls: 'r2p-home-tools' });
     const search = tools.createEl('input', {
@@ -455,6 +457,7 @@ export class HomeScreen implements Screen {
     m.addItem((i) => i.setTitle('리뷰 레이더').setIcon('radar').onClick(() => this.ctx.navigate({ screen: 'radar' }, 'push')));
     m.addItem((i) => i.setTitle('설정').setIcon('settings').onClick(() => host.actions.openSettings()));
     m.addItem((i) => i.setTitle('볼트 폴더 만들기').setIcon('folder-plus').onClick(() => void host.actions.setup()));
+    if (gitSyncId(host)) m.addItem((i) => i.setTitle('동기화 (Git: Commit-and-sync)').setIcon('cloud-upload').onClick(() => void runGitSync(host)));
     m.addItem((i) => i.setTitle('새로고침').setIcon('refresh-cw').onClick(() => host.index.invalidateAll()));
     m.showAtMouseEvent(e);
   }
