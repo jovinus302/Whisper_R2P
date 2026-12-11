@@ -668,6 +668,15 @@ export class R2PSettingTab extends PluginSettingTab {
             await this.save();
           }),
       );
+    new Setting(el)
+      .setName('내용으로 나누기 제안')
+      .setDesc('질문 바로 뒤에 다른 사람의 답이 붙어 한 발언으로 적힌 곳을 찾아 나누기를 제안합니다. 찾기를 누르면 해당 발언과 앞뒤 발언 일부를 정리 모델과 같은 서버의 경량 모델로 보냅니다(화자 이름은 보내지 않습니다). 기본값: 켬')
+      .addToggle((t) =>
+        t.setValue(s.qaSplitSuggest).onChange(async (v) => {
+          s.qaSplitSuggest = v;
+          await this.save();
+        }),
+      );
     const row = new Setting(el).setName('목소리 모델 파일').setDesc('확인하는 중…');
     const paint = (c: AssetCheck | null, busy = false): void => {
       row.clear();

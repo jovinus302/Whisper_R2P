@@ -74,15 +74,47 @@ async function readTranscriptRaw(deps: AppDeps, doc: LoadedDoc): Promise<string>
   return raw;
 }
 
+export interface BlockSpan {
+  /** Index of the first block of the span in the note AFTER the split. */
+  index: number;
+  count: number;
+  /** Speaker of the original block. */
+  from: string;
+}
+
 /**
- * Review rows (per utterance: start, speaker before, speaker after) of a split, over the utterance list of the note
- * AFTER the split: `n` parts from `k` on; `to` = the speaker of each part in the direction asked.
+ * Review rows (per utterance: start, speaker before, speaker after) of splits, over the utterance list of the note
+ * AFTER the split: each span covers the parts of one split block; `to` = the speaker of each part in the direction asked.
  */
-function splitRows(post: readonly Utterance[], k: number, n: number, from: string, direction: 'split' | 'undo'): { startSec: number; before: string | null; after: string | null }[] {
+function spanRows(post: readonly Utterance[], spans: readonly BlockSpan[], direction: 'split' | 'undo'): { startSec: number; before: string | null; after: string | null }[] {
   return post.map((u, i) => {
-    if (i < k || i >= k + n) return { startSec: u.startSec, before: u.speaker, after: u.speaker };
-    return direction === 'split' ? { startSec: u.startSec, before: from, after: u.speaker } : { startSec: u.startSec, before: u.speaker, after: from };
+    const sp = spans.find((x) => i >= x.index && i < x.index + x.count);
+    if (!sp) return { startSec: u.startSec, before: u.speaker, after: u.speaker };
+    return direction === 'split' ? { startSec: u.startSec, before: sp.from, after: u.speaker } : { startSec: u.startSec, before: u.speaker, after: sp.from };
   });
+}
+
+function splitRows(post: readonly Utterance[], k: number, n: number, from: string, direction: 'split' | 'undo'): { startSec: number; before: string | null; after: string | null }[] {
+  return spanRows(post, [{ index: k, count: n, from }], direction);
+}
+
+/**
+ * Validates `input` against the transcript and computes the speakers (part 0 keeps the block's speaker) and the start
+ * seconds of the parts. Throws `InvalidInputError` when the block changed, a part is empty or the span is too short.
+ */
+function prepareSplit(transcript: Transcript, input: SplitBlockInput): { speakers: string[]; starts: number[] } {
+  const u = transcript.utterances[input.index];
+  if (!u || u.speaker !== input.label || u.startSec !== input.startSec) throw new InvalidInputError(STALE);
+  if (input.parts.length < 2) throw new InvalidInputError('나눌 위치를 골라 주세요.');
+  if (input.parts.some((p) => p.lines.length === 0 || p.lines.every((l) => l.trim() === ''))) throw new InvalidInputError('비어 있는 부분이 있습니다.');
+  if (flat(input.parts.flatMap((p) => p.lines).join(' ')) !== flat(u.text)) throw new InvalidInputError(STALE);
+  const speakers = input.parts.map((p, i) => (i === 0 ? u.speaker! : normalizeSpeakerName(p.speaker)));
+  if (speakers.some((s) => s === '')) throw new InvalidInputError('화자 이름이 비어 있습니다.');
+  const next = transcript.utterances[input.index + 1]?.startSec ?? (transcript.durationSec > u.startSec ? transcript.durationSec : null);
+  const chars = input.parts.map((p) => Array.from(p.lines.join(' ')).length);
+  const starts = interpolateStarts(u.startSec, next, chars);
+  if (!starts) throw new InvalidInputError('구간이 너무 짧아 이만큼 나눌 수 없습니다.');
+  return { speakers, starts };
 }
 
 /** Splits one block (one utterance row) into `parts`; timestamps of later parts are interpolated by character offset. */
@@ -91,19 +123,8 @@ export async function splitBlock(deps: AppDeps, meetingPath: string, input: Spli
   return serialMeetingOp(async () => {
     const { doc, transcript } = await loadMeeting(deps, meetingPath);
     if (!transcript || !doc.transcriptPath) throw new InvalidInputError('전사 노트를 찾을 수 없습니다.');
+    const { speakers, starts } = prepareSplit(transcript, input);
     const u = transcript.utterances[input.index];
-    if (!u || u.speaker !== input.label || u.startSec !== input.startSec) throw new InvalidInputError(STALE);
-    if (input.parts.length < 2) throw new InvalidInputError('나눌 위치를 골라 주세요.');
-    if (input.parts.some((p) => p.lines.length === 0 || p.lines.every((l) => l.trim() === ''))) throw new InvalidInputError('비어 있는 부분이 있습니다.');
-    if (flat(input.parts.flatMap((p) => p.lines).join(' ')) !== flat(u.text)) throw new InvalidInputError(STALE);
-    const speakers = input.parts.map((p, i) => (i === 0 ? u.speaker! : normalizeSpeakerName(p.speaker)));
-    if (speakers.some((s) => s === '')) throw new InvalidInputError('화자 이름이 비어 있습니다.');
-
-    const next = transcript.utterances[input.index + 1]?.startSec ?? (transcript.durationSec > u.startSec ? transcript.durationSec : null);
-    const chars = input.parts.map((p) => Array.from(p.lines.join(' ')).length);
-    const starts = interpolateStarts(u.startSec, next, chars);
-    if (!starts) throw new InvalidInputError('구간이 너무 짧아 이만큼 나눌 수 없습니다.');
-
     const raw = await readTranscriptRaw(deps, doc);
     const edit = splitTranscriptBlock(
       raw,
@@ -140,6 +161,139 @@ export async function splitBlock(deps: AppDeps, meetingPath: string, input: Spli
       speakersChanged,
       starts,
     };
+  });
+}
+
+export interface BatchUndo {
+  /** Edits in the order they were applied (undone in reverse). */
+  edits: { before: string; after: string }[];
+  /** Spans of the split blocks in the note after the batch. */
+  spans: BlockSpan[];
+  clearStale?: true;
+}
+export interface BatchSplitResult {
+  written: string[];
+  warnings: string[];
+  peopleCreated: string[];
+  applied: number;
+  /** Items whose block changed meanwhile (not applied). */
+  skipped: number;
+  summaryStale: boolean;
+  speakersChanged: boolean;
+  undo: BatchUndo;
+}
+
+/**
+ * Splits several blocks in ONE write (one stale mark, one undo). Items refer to the transcript as it was shown; a
+ * block that changed meanwhile is skipped. Throws when no item can be applied.
+ */
+export async function splitBlocks(deps: AppDeps, meetingPath: string, items: SplitBlockInput[]): Promise<BatchSplitResult> {
+  if (meetingOpBusy()) throw new InvalidInputError(BUSY);
+  return serialMeetingOp(async () => {
+    const { doc, transcript } = await loadMeeting(deps, meetingPath);
+    if (!transcript || !doc.transcriptPath) throw new InvalidInputError('전사 노트를 찾을 수 없습니다.');
+    const raw = await readTranscriptRaw(deps, doc);
+    const from = transcript.utterances.map((x) => x.speaker);
+    let text = raw;
+    let skipped = 0;
+    const edits: { before: string; after: string }[] = [];
+    const done: { index: number; count: number; label: string; speakers: string[] }[] = [];
+    const seen = new Set<number>();
+    for (const item of [...items].sort((a, b) => b.index - a.index)) {
+      if (seen.has(item.index)) {
+        skipped += 1;
+        continue;
+      }
+      seen.add(item.index);
+      let prep: { speakers: string[]; starts: number[] };
+      try {
+        prep = prepareSplit(transcript, item);
+      } catch (e) {
+        if (!(e instanceof InvalidInputError)) throw e;
+        skipped += 1;
+        continue;
+      }
+      const edit = splitTranscriptBlock(
+        text,
+        from,
+        item.index,
+        item.parts.map((p, i) => ({ speaker: prep.speakers[i], startSec: i === 0 ? null : prep.starts[i], lines: p.lines })),
+      );
+      if (!edit) {
+        skipped += 1;
+        continue;
+      }
+      text = edit.text;
+      from.splice(item.index, 1, ...prep.speakers);
+      edits.push({ before: edit.before, after: edit.after });
+      done.push({ index: item.index, count: prep.speakers.length, label: item.label, speakers: prep.speakers });
+    }
+    if (done.length === 0) throw new InvalidInputError(STALE);
+    await deps.vault.write(doc.transcriptPath, text);
+
+    const asc = [...done].sort((a, b) => a.index - b.index);
+    let shift = 0;
+    const spans: BlockSpan[] = asc.map((d) => {
+      const span = { index: d.index + shift, count: d.count, from: d.label };
+      shift += d.count - 1;
+      return span;
+    });
+    const written = [doc.transcriptPath];
+    const warnings: string[] = [];
+    const speakersChanged = done.some((d) => d.speakers.some((s) => s !== d.label));
+    let peopleCreated: string[] = [];
+    let stale = false;
+    if (speakersChanged) {
+      const names = [...new Set(done.flatMap((d) => d.speakers))].filter((s) => !SPEAKER_LABEL_RE.test(s));
+      const stubs = await ensurePeopleStubs(deps.vault, normalizeRoot(notesConfig(deps.settings).rootFolder), names, deps.now());
+      peopleCreated = stubs.created;
+      const m = await markSummaryStale(deps, meetingPath);
+      stale = m.written.length > 0;
+      written.push(...m.written);
+      if (m.warning) warnings.push(m.warning);
+      const post = parseTranscriptNote(text).utterances;
+      const rv = await syncReviewSpeakers(deps, doc.name, transcriptWith(transcript, post), post.map((x) => x.speaker), spanRows(post, spans, 'split'));
+      for (const w of rv.written) if (!written.includes(w)) written.push(w);
+      warnings.push(...rv.warnings);
+    }
+    return {
+      written,
+      warnings,
+      peopleCreated,
+      applied: done.length,
+      skipped,
+      summaryStale: stale,
+      speakersChanged,
+      undo: { edits, spans, ...(stale ? { clearStale: true as const } : {}) },
+    };
+  });
+}
+
+/** Reverts a `splitBlocks` batch as a whole; throws (writing nothing) when any edit cannot be found any more. */
+export async function undoBlockEdits(deps: AppDeps, meetingPath: string, undo: BatchUndo): Promise<{ written: string[] }> {
+  if (meetingOpBusy()) throw new InvalidInputError(BUSY);
+  return serialMeetingOp(async () => {
+    const { doc, transcript } = await loadMeeting(deps, meetingPath);
+    if (!transcript || !doc.transcriptPath) throw new InvalidInputError('전사 노트를 찾을 수 없습니다.');
+    let text = await readTranscriptRaw(deps, doc);
+    for (let i = undo.edits.length - 1; i >= 0; i--) {
+      const next = revertBlockEdit(text, undo.edits[i]);
+      if (next === null) throw new InvalidInputError(UNDO_STALE);
+      text = next;
+    }
+    await deps.vault.write(doc.transcriptPath, text);
+    const written = [doc.transcriptPath];
+    const post = transcript.utterances;
+    const rv = await syncReviewSpeakers(deps, doc.name, transcript, post.map((x) => x.speaker), spanRows(post, undo.spans, 'undo'));
+    for (const w of rv.written) if (!written.includes(w)) written.push(w);
+    if (undo.clearStale) {
+      try {
+        written.push(...(await setSummaryStale(deps.vault, meetingPath, null)).written);
+      } catch {
+        /* the transcript is reverted; a leftover flag only shows the banner */
+      }
+    }
+    return { written };
   });
 }
 

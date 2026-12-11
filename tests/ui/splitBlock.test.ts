@@ -50,3 +50,12 @@ describe('splitNoticeText', () => {
     expect(splitNoticeText('화자 1', { ...r, speakersChanged: false }, ['화자 1', '화자 1'])).toBe('‘화자 1’의 발언을 2개로 나눴습니다.');
   });
 });
+
+describe('buildDraft with initial cuts and speakers (as the pre-selected modal seeds them)', () => {
+  it('uses the seeded cut and its speaker', () => {
+    const text = '알파 일정입니다. 베타 일정입니다. 네 알겠습니다.';
+    const d = buildDraft({ text, startSec: 100, endSec: 160, label: '화자 1', other: '화자 2', cuts: [2], chosen: new Map([[2, '이도윤']]) });
+    expect(d.cuts).toEqual([2]);
+    expect(d.parts.map((p) => p.speaker)).toEqual(['화자 1', '이도윤']);
+  });
+});

@@ -10,3 +10,5 @@ export * from './classify';
 export * from './contextUpdate';
 export * from './prompts/meetingKind';
 export * from './meetingKind';
+export * from './prompts/qaSplit';
+export * from './qaSplit';

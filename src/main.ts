@@ -28,6 +28,7 @@ import { HubModal } from './ui/HubModal';
 import { applyAssistantActions, proposeAssistantActions } from './assistant';
 import { AssistantStore } from './ui/logic/assistantStore';
 import { FlowStore, realFlowOps } from './ui/logic/flowStore';
+import { QA_LOG_FILE, QaSplitLog, type QaLogEvent, type QaLogSummary } from './app/qaSplitLog';
 import { UndoStore } from './ui/logic/undoStore';
 import { SummaryRedoScheduler } from './ui/SummaryRedoScheduler';
 import { keysReady, type HubContext } from './ui/logic/hubActions';
@@ -46,6 +47,8 @@ export default class R2PPlugin extends Plugin implements ViewHost {
   flows!: FlowStore;
   assistant!: AssistantStore;
   undo = new UndoStore();
+  /** Hidden local log of split-suggestion outcomes and manual block edits (diagnostics: qaSplitLogSummary / qaSplitLogRead). */
+  qaLog!: QaSplitLog;
   redo!: SummaryRedoScheduler;
   runner!: RunController;
   voiceHost!: VoiceHost;
@@ -98,6 +101,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
     }, this.outage);
     this.flows = new FlowStore(realFlowOps(() => this.buildDeps()));
     this.redo = new SummaryRedoScheduler(this);
+    this.qaLog = new QaSplitLog(adapterJobIO(this.app.vault.adapter), `${this.pluginDir}/${QA_LOG_FILE}`, this.manifest.version);
     this.assistant = new AssistantStore({
       propose: (o) => proposeAssistantActions(this.buildDeps(), o),
       apply: (p, ids) => applyAssistantActions(this.buildDeps(), p, ids),
@@ -202,6 +206,17 @@ export default class R2PPlugin extends Plugin implements ViewHost {
     const l = leaf as WorkspaceLeaf & { loadIfDeferred?: () => Promise<void> };
     if (typeof l.loadIfDeferred === 'function') await l.loadIfDeferred();
     await Promise.resolve(ws.revealLeaf(leaf));
+  }
+
+  /** Diagnostics (dev console): counts and precision per class / rule / confidence, manual-edit coverage. */
+  qaSplitLogSummary(): Promise<QaLogSummary> {
+    return this.qaLog.summarize();
+  }
+  qaSplitLogRead(): Promise<QaLogEvent[]> {
+    return this.qaLog.read();
+  }
+  qaSplitLogReset(): Promise<void> {
+    return this.qaLog.reset();
   }
 
   get pluginDir(): string {

@@ -1,6 +1,8 @@
 export { transcribeSegment, continuityFrom, buildTranscriptionPrompt, transcriptionBudget } from './transcribe';
 export { SPLIT_BLOCK, splitPieces, groupParts, partLines, partChars, interpolateStarts } from './splitBlock';
 export type { Piece } from './splitBlock';
+export { QA_SPLIT, QA_RULES, findQaCuts, findQaCandidates, contextSpeakers, fallbackSpeaker } from './qaSplit';
+export type { QaCut, QaCandidate } from './qaSplit';
 export { SegmentReplyError } from './replyError';
 export type { TranscribeHints, TranscribedSegment, PreviousHints, SpeakerNote } from './transcribe';
 export { stitchTranscript, normalizeText, textCoverage, findAnchor } from './stitch';
