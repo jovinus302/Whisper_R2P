@@ -162,7 +162,7 @@ export function usageFromRows(rows: readonly MeetingRow[], o: { now: Date; proje
   const day = `${o.now.getFullYear()}-${o.now.getMonth()}-${o.now.getDate()}`;
   if (memo && memo.rows === rows && memo.project === o.project && memo.path === o.excludePath && memo.day === day) return memo.usage;
   const usage = personUsage(
-    rows.map((r) => ({ path: r.path, date: r.date, project: r.project, people: r.attendees })),
+    rows.map((r) => ({ path: r.path, date: r.date, project: r.project, people: r.attendeesInferred ? [] : r.attendees })),
     o,
   );
   memo = { rows, project: o.project, path: o.excludePath, day, usage };

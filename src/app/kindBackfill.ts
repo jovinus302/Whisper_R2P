@@ -91,7 +91,7 @@ export async function previewKindBackfill(
       const hasAuto = fm.meetingKind !== null && fm.meetingKindAuto;
       if (fm.meetingKind !== null && !hasAuto) continue;
       let speakers = canonicalNames(doc);
-      const attendees = fm.attendees.map((a) => a.trim()).filter((a) => a !== '');
+      const attendees = (fm.attendeesInferred ? [] : fm.attendees).map((a) => a.trim()).filter((a) => a !== '');
       if (attendees.length === 0) {
         // the transcript note's speakers: one extra read, no model
         const t = await readTranscriptForMeeting(deps.vault, root, doc).catch(() => null);

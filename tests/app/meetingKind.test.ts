@@ -122,6 +122,15 @@ describe('kind backfill', () => {
     expect(vault.get(a.meetingPath)).toBe(before);
   });
 
+  it('does not take a title from a guessed (inferred) attendee list', async () => {
+    const vault = new FakeVault();
+    const a = await writeMeetingNotes(vault, ROOT, makeInput({ meta: { ...makeInput().meta, attendees: [] } }));
+    vault.files.set(a.meetingPath, patchFrontmatter(vault.get(a.meetingPath), [['attendees', ['[[김가람 팀장]]']], ['attendees_inferred', true]], []));
+    const { deps } = makeDeps(routingLlm().llm, {}, vault);
+    const items = await previewKindBackfill(deps, { cancelled: false });
+    expect(items.find((i) => i.path === a.meetingPath)?.proposal).not.toBe('팀장 리뷰');
+  });
+
   it('skips a note that gained a kind after the preview', async () => {
     const vault = new FakeVault();
     const a = await writeMeetingNotes(vault, ROOT, makeInput());

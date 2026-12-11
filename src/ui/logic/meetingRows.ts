@@ -26,6 +26,8 @@ export interface MeetingRow {
   kindAuto: boolean;
   /** `summary_speakers: generic`: the summary is based on unnamed speakers (home pill "화자 미지정"). */
   speakersGeneric?: boolean;
+  /** `attendees_inferred: true`: the attendee list is a guess (not counted in person usage). */
+  attendeesInferred?: boolean;
   mtime: number;
 }
 
@@ -76,6 +78,7 @@ export function buildMeetingRow(
     kind,
     kindAuto: kind !== null && fm.meeting_kind_auto === true,
     ...(fm.summary_speakers === 'generic' ? { speakersGeneric: true } : {}),
+    ...(fm.attendees_inferred === true ? { attendeesInferred: true } : {}),
     mtime: f.mtime,
   };
 }

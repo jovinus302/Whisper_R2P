@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { PERSON_RANK, flattenRanked, menuGroups, newSpeakerLabel, personUsage, rankPeople, type RankMeeting } from '../../src/ui/logic/personRank';
+import { PERSON_RANK, flattenRanked, menuGroups, newSpeakerLabel, personUsage, rankPeople, usageFromRows, type RankMeeting } from '../../src/ui/logic/personRank';
+import { buildMeetingRow } from '../../src/ui/logic/meetingRows';
 
 const NOW = new Date(2026, 11, 10, 12, 0, 0);
 const m = (path: string, date: string, project: string | null, people: string[]): RankMeeting => ({ path, date, project, people });
@@ -110,5 +111,21 @@ describe('newSpeakerLabel', () => {
     expect(newSpeakerLabel(['화자 1', '김하늘', '화자 2'])).toBe('화자 3');
     expect(newSpeakerLabel(['화자1', '화자4'])).toBe('화자5');
     expect(newSpeakerLabel(['김하늘'])).toBe('화자 1');
+  });
+});
+
+describe('usageFromRows', () => {
+  it('does not count the attendees of a meeting whose attendee list is a guess', () => {
+    const mk = (name: string, over: Record<string, unknown>) => {
+      const r = buildMeetingRow({ path: `R/M/${name}.md`, basename: name, mtime: 1 }, { type: 'meeting', date: '2026-12-01', ...over }, 'R/M');
+      if (!r) throw new Error('row expected');
+      return r;
+    };
+    const rows = [
+      mk('2026-12-01 a', { attendees: ['[[참석자A]]'], attendees_inferred: true }),
+      mk('2026-12-01 b', { attendees: ['[[참석자B]]'] }),
+    ];
+    const u = usageFromRows(rows, { now: NOW, project: null, excludePath: 'x' });
+    expect([...u.values()].map((v) => v.name)).toEqual(['참석자B']);
   });
 });

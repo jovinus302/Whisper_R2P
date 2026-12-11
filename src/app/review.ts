@@ -267,6 +267,7 @@ export async function runReviewBackfill(
         continue;
       }
       const transcript = await readTranscriptForMeeting(rec.vault, root, doc);
+      const confirmedAttendees = doc.frontmatter.attendeesInferred ? [] : doc.frontmatter.attendees;
       const r = await runReviewStage(nd, {
         meetingNote: doc.name,
         meetingDate: doc.frontmatter.date,
@@ -277,7 +278,7 @@ export async function runReviewBackfill(
         signal: abort,
         kindContext: reviewKindContext(
           kindDefs,
-          transcript ? kindEvidence(transcript, doc.frontmatter.attendees) : kindEvidenceFromNames([], doc.frontmatter.attendees),
+          transcript ? kindEvidence(transcript, confirmedAttendees) : kindEvidenceFromNames([], confirmedAttendees),
           me,
           doc.frontmatter.meetingKind,
         ),
