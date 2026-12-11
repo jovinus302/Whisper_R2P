@@ -77,6 +77,14 @@ export function manualReassignDraft(o: { meeting: string; transcript: Transcript
   };
 }
 
+/** Whole-speaker renames (the "모든 화자 이름 지정" modal): one reassign draft per renamed speaker, kinds only. */
+export function manualRenameDrafts(o: { meeting: string; transcript: Transcript; renamed: Readonly<Record<string, string>> }): QaLogDraft[] {
+  return Object.entries(o.renamed).flatMap(([from, to]) => {
+    const changed = o.transcript.utterances.flatMap((x, i) => (x.speaker === from ? [i] : []));
+    return changed.length === 0 ? [] : [manualReassignDraft({ meeting: o.meeting, transcript: o.transcript, scope: 'rename', changed, from, to })];
+  });
+}
+
 /** Logs a manual split and links the events to its undo handle. Never throws. */
 export async function logManualSplit(log: QaSplitLog, undoHandle: object, o: Omit<Parameters<typeof manualSplitDraft>[0], 'detectionRun'>): Promise<void> {
   try {

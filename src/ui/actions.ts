@@ -1,5 +1,5 @@
 import { Notice } from 'obsidian';
-import { copyForGpt, ensureScaffold, type AppDeps } from '../app';
+import { copyForGpt, ensureScaffold, manualRenameDrafts, type AppDeps } from '../app';
 import { listPeople, normalizeRoot, type ClipboardKind } from '../vault';
 import { rankPeople, flattenRanked, usageFromRows } from './logic/personRank';
 import { CopyChooserModal } from './HubModal';
@@ -115,7 +115,13 @@ export class R2PActions {
       new Notice(REDO_BUSY_SPEAKERS, 6000);
       return;
     }
-    new SpeakersModal(this.host.app, this.getDeps, meetingPath, this.onOpenSettings, (p) => void this.host.redo.notify(p, 'batch'), () => this.rankedNames(meetingPath)).open();
+    new SpeakersModal(this.host.app, this.getDeps, meetingPath, this.onOpenSettings, (p) => void this.host.redo.notify(p, 'batch'), () => this.rankedNames(meetingPath), (before, renamed) => {
+      try {
+        this.host.qaLog.append(manualRenameDrafts({ meeting: meetingPath, transcript: before, renamed }));
+      } catch {
+        /* the log never gets in the way */
+      }
+    }).open();
   }
 
   /** People in the order the pickers offer them for this meeting (this meeting, frequent, rest). */

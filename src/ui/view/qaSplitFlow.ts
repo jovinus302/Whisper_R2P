@@ -93,7 +93,7 @@ export async function runSplitSuggestions(
     const c = contextSpeakers(t.utterances, r.s.index);
     return r.speakers.map((sp, j) => (j === 0 ? ('kept-original' as const) : partKind(sp, { label: r.s.label, prev: c.prev, next: c.next, existing: meetingSpeakers, generic: isUnnamedLabel })));
   };
-  const drafts = (r: ReviewRow, outcome: 'applied' | 'rejected' | 'cancelled') =>
+  const drafts = (r: ReviewRow, outcome: 'applied' | 'rejected' | 'cancelled' | 'skipped-stale') =>
     suggestionDrafts(r.s, outcome, meetingPath, { preticked: r.preticked, speakerChanged: speakersChanged(r), finalKinds: kindsOf(r) });
   if (!result.apply || writing()) {
     log.append(result.rows.flatMap((r) => drafts(r, 'cancelled')));
@@ -104,7 +104,9 @@ export async function runSplitSuggestions(
   o.onStart();
   try {
     const r = await splitBlocks(host.buildDeps(), meetingPath, toSplitItems(result.rows));
-    log.link(r.undo, log.append(result.rows.filter((x) => x.checked).flatMap((x) => drafts(x, 'applied'))));
+    const ticked = result.rows.filter((x) => x.checked);
+    log.link(r.undo, log.append(ticked.filter((x) => r.appliedIndices.includes(x.s.index)).flatMap((x) => drafts(x, 'applied'))));
+    log.append(ticked.filter((x) => !r.appliedIndices.includes(x.s.index)).flatMap((x) => drafts(x, 'skipped-stale')));
     const undo = async (u: BatchUndo, notify: boolean): Promise<void> => {
       if (writing()) return;
       o.onStart();

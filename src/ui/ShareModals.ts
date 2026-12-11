@@ -15,6 +15,7 @@ import {
   type PasteAnswerResult,
   type SpeakerInfo,
 } from '../app';
+import type { Transcript } from '../types';
 import { formatHms, type Advice, type AskResult, type AskScope, type ClipboardKind } from '../vault';
 import { friendlyError, friendlySegmentError, type ErrorAction, type FriendlyError } from './logic/errors';
 import { PERSON_RANK } from './logic/personRank';
@@ -363,6 +364,8 @@ export class SpeakersModal extends Modal {
     private readonly onSaved?: (path: string) => void,
     /** People in picker order (this meeting, frequent, rest): shown as chips and as typing suggestions. */
     private readonly suggest?: () => Promise<string[]>,
+    /** Called after a save with the transcript as it was and the labels renamed (for the hidden edit log). */
+    private readonly onRenamed?: (before: Transcript, renamed: Record<string, string>) => void,
   ) {
     super(app);
   }
@@ -415,8 +418,15 @@ export class SpeakersModal extends Modal {
       const names: Record<string, string> = {};
       for (const [label, input] of this.inputs) names[label] = input.value;
       save.disabled = true;
-      void assignSpeakers(this.getDeps(), this.meetingPath, names).then(
-        (r) => {
+      /* The transcript as it is BEFORE the rename, for the hidden log (read first, never blocks the save). */
+      const before = this.onRenamed ? loadMeeting(this.getDeps(), this.meetingPath).then((m) => m.transcript, () => null) : Promise.resolve(null);
+      void before.then((t) => assignSpeakers(this.getDeps(), this.meetingPath, names).then((r) => ({ r, t }))).then(
+        ({ r, t }) => {
+          try {
+            if (t && Object.keys(r.renamed).length > 0) this.onRenamed?.(t, r.renamed);
+          } catch {
+            /* the log never gets in the way */
+          }
           const n = Object.keys(r.renamed).length;
           const base = n === 0 ? '변경할 이름이 없습니다.' : `화자 ${n}명의 이름을 바꿨습니다.${r.peopleCreated.length ? ` 인물 노트 ${r.peopleCreated.length}개 생성` : ''}${peopleTrashedText(r.peopleTrashed)}`;
           new Notice(r.warnings.length > 0 ? `${base} ${r.warnings.join(' ')}` : base, r.warnings.length > 0 ? 10000 : undefined);

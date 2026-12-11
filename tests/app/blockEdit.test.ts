@@ -186,7 +186,7 @@ describe('splitBlocks', () => {
     const s = await seed();
     const stale = { ...input(s, 1, p1), startSec: 5 };
     const r = await splitBlocks(s.deps, s.meetingPath, [input(s, 0, p0), stale]);
-    expect(r).toMatchObject({ applied: 1, skipped: 1 });
+    expect(r).toMatchObject({ applied: 1, skipped: 1, appliedIndices: [0] });
     await expect(splitBlocks(s.deps, s.meetingPath, [stale])).rejects.toThrow('전사 노트가 바뀌었습니다');
   });
 

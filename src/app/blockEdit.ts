@@ -176,6 +176,8 @@ export interface BatchSplitResult {
   warnings: string[];
   peopleCreated: string[];
   applied: number;
+  /** Transcript block indices that were applied (the rest of the items were skipped as stale). */
+  appliedIndices: number[];
   /** Items whose block changed meanwhile (not applied). */
   skipped: number;
   summaryStale: boolean;
@@ -261,6 +263,7 @@ export async function splitBlocks(deps: AppDeps, meetingPath: string, items: Spl
       warnings,
       peopleCreated,
       applied: done.length,
+      appliedIndices: done.map((d) => d.index),
       skipped,
       summaryStale: stale,
       speakersChanged,

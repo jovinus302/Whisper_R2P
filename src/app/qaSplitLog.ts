@@ -13,7 +13,7 @@ export const QA_LOG_FILE = 'qa-split-log.jsonl';
 export const QA_PROMPT_VERSION = 'qa-split-p1';
 
 export type QaLogType = 'suggestion' | 'manual-split' | 'manual-merge' | 'manual-reassign' | 'undone';
-export type QaOutcome = 'applied' | 'rejected' | 'cancelled' | 'model-rejected';
+export type QaOutcome = 'applied' | 'rejected' | 'cancelled' | 'model-rejected' | 'skipped-stale';
 export type QaWhoKind = 'original' | 'neighbour-prev' | 'neighbour-next' | 'other-existing' | 'new' | 'unmappable';
 export type QaPartKind = 'kept-original' | 'neighbour-prev' | 'neighbour-next' | 'other-existing' | 'new-generic' | 'new-typed';
 
@@ -201,6 +201,7 @@ export function summarizeEvents(all: readonly QaLogEvent[]): QaLogSummary {
   const byId = new Map(events.map((e) => [e.id, e]));
   for (const e of events) {
     if (e.type === 'suggestion') {
+      if (e.outcome === 'skipped-stale') continue;
       for (const s of buckets(e)) {
         if (e.outcome === 'model-rejected') {
           s.modelRejected += 1;

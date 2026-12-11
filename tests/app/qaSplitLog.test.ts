@@ -6,6 +6,7 @@ import {
   labelKind,
   manualMergeDraft,
   manualReassignDraft,
+  manualRenameDrafts,
   manualSplitDraft,
   parseLog,
   partKind,
@@ -139,6 +140,14 @@ describe('no text or names in the log', () => {
     expect(evs[3]).toMatchObject({ fromKind: 'named-existing', toKind: 'generic-new' });
   });
 
+  it('manualRenameDrafts: one kinds-only reassign per renamed speaker, none for a speaker without lines', () => {
+    const drafts = manualRenameDrafts({ meeting: 'R2P/x.md', transcript, renamed: { 김하늘: '화자 9', 유령: '박하나' } });
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0]).toMatchObject({ type: 'manual-reassign', scope: 'rename', count: 1, fromKind: 'named-existing', toKind: 'generic-new', blockStart: 30, lastStart: 30 });
+    const dump = JSON.stringify(drafts);
+    for (const t of ['김하늘', '박하나', '유령']) expect(dump).not.toContain(t);
+  });
+
   it('undone events reference the original id and carry no text', async () => {
     const { log } = mk();
     const handle = {};
@@ -188,6 +197,18 @@ describe('summarizeEvents', () => {
     expect(s.byRule['q-weak-ending'].rejected).toBe(1);
     expect(s.manual).toMatchObject({ splits: 2, merges: 1, reassigns: 1, cuts: 3, flaggedCuts: 1, missedAfterRun: 1 });
     expect(s.manual.coverage).toBeCloseTo(1 / 3);
+  });
+
+  it('skipped-stale suggestions are kept in the log but left out of every count and precision', async () => {
+    const { log } = mk();
+    const ev = (outcome: 'applied' | 'skipped-stale') => suggestionDrafts(suggestion, outcome, 'R2P/x.md', { preticked: true })[0];
+    log.append([ev('applied'), ev('skipped-stale'), ev('skipped-stale')]);
+    const all = await log.read();
+    expect(all.filter((e) => e.outcome === 'skipped-stale')).toHaveLength(2);
+    const s = await log.summarize();
+    expect(s.byClass.strong).toMatchObject({ suggested: 1, applied: 1, rejected: 0, cancelled: 0, modelRejected: 0 });
+    expect(s.byClass.strong.precision).toBe(1);
+    expect(s.byRule['q-mark']).toMatchObject({ suggested: 1, applied: 1 });
   });
 
   it('is empty-safe', () => {
