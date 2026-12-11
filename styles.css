@@ -263,8 +263,8 @@
 .r2p-split-list .r2p-month-title { margin-top: 12px; }
 /* Keep the last row reachable above the system navigation bar (screens without their own sticky bottom bar). */
 .r2p-split-list { padding-bottom: calc(8px + var(--r2p-sab, 0px)); }
-.r2p-split-pane:not(:has(.r2p-selbar:not(.r2p-hidden), .r2p-actionbar, .r2p-composer)) { padding-bottom: var(--r2p-sab, 0px); }
-.r2p-app:not(.r2p-has-split):not(:has(.r2p-selbar:not(.r2p-hidden), .r2p-actionbar, .r2p-composer)) { padding-bottom: var(--r2p-sab, 0px); }
+.r2p-split-pane:not(:has(.r2p-tabpane:not([hidden]) .r2p-selbar:not(.r2p-hidden), .r2p-tabpane:not([hidden]) .r2p-actionbar, .r2p-tabpane:not([hidden]) .r2p-composer)) { padding-bottom: var(--r2p-sab, 0px); }
+.r2p-app:not(.r2p-has-split):not(:has(.r2p-tabpane:not([hidden]) .r2p-selbar:not(.r2p-hidden), .r2p-tabpane:not([hidden]) .r2p-actionbar, .r2p-tabpane:not([hidden]) .r2p-composer)) { padding-bottom: var(--r2p-sab, 0px); }
 .r2p-mhead .r2p-topbar { padding-left: 16px; padding-right: 16px; }
 .r2p-w-narrow .r2p-mhead .r2p-topbar { padding-left: 6px; padding-right: 6px; }
 .r2p-mhead .r2p-topbar-title { font-size: var(--font-ui-medium); opacity: 0; transition: opacity .15s; }
