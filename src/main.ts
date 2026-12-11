@@ -18,6 +18,7 @@ import { DEFAULT_SETTINGS, R2PSettings } from './types';
 import { SPEAKER_LABEL_RE } from './vault';
 import { R2PActions } from './ui/actions';
 import { MeetingHeaderActions } from './ui/headerAction';
+import { installBottomInset } from './ui/bottomInset';
 import { confirmModal } from './ui/ConfirmModal';
 import { LOCAL_KEYS, loadLocal, loadViewPrefs, saveLocal } from './ui/localState';
 import { keptAudioFingerprints, listUnfinishedJobs, relativeTime } from './ui/logic/jobs';
@@ -53,6 +54,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
   runner!: RunController;
   voiceHost!: VoiceHost;
   private headerActions: MeetingHeaderActions | null = null;
+  private bottomInsetOff: (() => void) | null = null;
   private readonly visibility = documentVisibility();
   /** Waits out an unavailable server during a run (shared by every client built for it). */
   private readonly outage = new OutageController({
@@ -131,6 +133,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
         },
       );
       this.headerActions.register();
+      this.bottomInsetOff = installBottomInset(document, window);
       void this.onStartup();
     });
   }
@@ -154,6 +157,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
   }
 
   onunload(): void {
+    this.bottomInsetOff?.();
     this.runner?.dispose();
     this.redo?.dispose();
     this.headerActions?.removeAll();
