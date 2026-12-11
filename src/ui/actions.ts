@@ -1,6 +1,7 @@
 import { Notice } from 'obsidian';
 import { copyForGpt, ensureScaffold, type AppDeps } from '../app';
-import type { ClipboardKind } from '../vault';
+import { listPeople, normalizeRoot, type ClipboardKind } from '../vault';
+import { rankPeople, flattenRanked, usageFromRows } from './logic/personRank';
 import { CopyChooserModal } from './HubModal';
 import type { UnfinishedJob } from './logic/jobs';
 import { meetingPathFor } from './logic/meetingPath';
@@ -114,7 +115,20 @@ export class R2PActions {
       new Notice(REDO_BUSY_SPEAKERS, 6000);
       return;
     }
-    new SpeakersModal(this.host.app, this.getDeps, meetingPath, this.onOpenSettings, (p) => void this.host.redo.notify(p, 'batch')).open();
+    new SpeakersModal(this.host.app, this.getDeps, meetingPath, this.onOpenSettings, (p) => void this.host.redo.notify(p, 'batch'), () => this.rankedNames(meetingPath)).open();
+  }
+
+  /** People in the order the pickers offer them for this meeting (this meeting, frequent, rest). */
+  private async rankedNames(meetingPath: string): Promise<string[]> {
+    const row = this.host.index.rows().find((r) => r.path === meetingPath);
+    let people: string[] = [];
+    try {
+      people = await listPeople(this.host.buildDeps().vault, normalizeRoot(this.host.settings.rootFolder));
+    } catch {
+      people = [];
+    }
+    const usage = usageFromRows(this.host.index.rows(), { now: new Date(), project: row?.project ?? null, excludePath: meetingPath });
+    return flattenRanked(rankPeople({ inMeeting: row?.attendees ?? [], people, usage })).slice(0, 300);
   }
 
   async setup(): Promise<void> {

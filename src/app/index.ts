@@ -6,6 +6,7 @@ export * from './processRecording';
 export * from './processPasted';
 export * from './share';
 export * from './speakers';
+export * from './blockEdit';
 export * from './assignProject';
 export * from './deleteMeeting';
 export * from './glossary';

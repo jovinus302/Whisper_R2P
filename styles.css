@@ -727,3 +727,14 @@ span.r2p-spk-chip { cursor: default; }
 .r2p-app.r2p-touch .r2p-syncbtn { min-height: 44px; }
 .r2p-w-narrow .r2p-topbar-actions .r2p-syncbtn .r2p-syncbtn-text { display: none; }
 .r2p-syncbtn:disabled { opacity: .6; }
+
+/* 나누기 (split a transcript block) and the name chips of 화자 이름 지정 */
+.r2p-split-list { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; max-height: 55vh; overflow-y: auto; }
+.r2p-split-piece { display: block; width: 100%; height: auto; min-height: 40px; padding: 8px 12px; text-align: left; white-space: normal; line-height: 1.5; }
+.r2p-split-piece.is-cut { border-top: 2px solid var(--interactive-accent); }
+.r2p-split-piece:disabled { opacity: 1; }
+.r2p-split-part { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: var(--font-ui-small); }
+.r2p-split-part-title { font-weight: 600; }
+.r2p-split-speaker { min-height: 36px; }
+.r2p-name-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.r2p-name-chip { height: auto; min-height: 32px; padding: 4px 10px; font-size: var(--font-ui-small); }

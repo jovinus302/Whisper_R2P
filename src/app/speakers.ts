@@ -228,9 +228,10 @@ export async function syncReviewSpeakers(
   meetingName: string,
   t: Transcript,
   after: (string | null)[],
+  rowsOverride?: { startSec: number; before: string | null; after: string | null }[],
 ): Promise<{ written: string[]; warnings: string[] }> {
   try {
-    const rows = t.utterances.map((u, i) => ({ startSec: u.startSec, before: u.speaker, after: after[i] ?? null }));
+    const rows = rowsOverride ?? t.utterances.map((u, i) => ({ startSec: u.startSec, before: u.speaker, after: after[i] ?? null }));
     const r = await syncSignalSpeakers(deps.vault, notesConfig(deps.settings).rootFolder, meetingName, rows, deps.now());
     return { written: r.written, warnings: r.warnings };
   } catch (e) {

@@ -169,6 +169,119 @@ export function rewriteTranscriptSpeakers(text: string, from: (string | null)[],
   return head + lines.join('\n');
 }
 
+interface BlockLocator {
+  head: string;
+  lines: string[];
+  /** Line index of header k and of the last non-blank text line of block k (== header index when there is none). */
+  headers: number[];
+  lastText: (k: number) => number;
+  cr: (i: number) => string;
+}
+
+/** Locates the header lines of a note body against `from` (null when the note does not match it). */
+function locateBlocks(text: string, from: (string | null)[]): BlockLocator | null {
+  const { bodyStart } = parseFrontmatter(text);
+  const head = text.slice(0, bodyStart);
+  const lines = text.slice(bodyStart).split('\n');
+  const headers: number[] = [];
+  const stop: boolean[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].endsWith('\r') ? lines[i].slice(0, -1) : lines[i];
+    const h = HEADER_RE.exec(line);
+    stop.push(h !== null || GAP_RE.test(line));
+    if (!h) continue;
+    if (headers.length >= from.length || (h[2] ?? null) !== from[headers.length]) return null;
+    headers.push(i);
+  }
+  if (headers.length !== from.length) return null;
+  return {
+    head,
+    lines,
+    headers,
+    cr: (i) => (lines[i].endsWith('\r') ? '\r' : ''),
+    lastText: (k) => {
+      let last = headers[k];
+      for (let i = headers[k] + 1; i < lines.length && !stop[i]; i++) if (lines[i].trim() !== '') last = i;
+      return last;
+    },
+  };
+}
+
+export interface BlockEdit {
+  /** The whole note after the edit. */
+  text: string;
+  /** Exact bytes that were replaced, and the bytes that replaced them (for an undo by plain replacement). */
+  before: string;
+  after: string;
+}
+
+export interface SplitPartInput {
+  speaker: string | null;
+  /** Header time in seconds; null keeps the block's own header line (only for the first part). */
+  startSec: number | null;
+  /** Text lines of the part (unescaped; escaped here). */
+  lines: string[];
+}
+
+/**
+ * Replaces block k (header + text lines) by one block per part, in place: only that block's lines change, the
+ * frontmatter, preamble, other blocks, gap lines and blank lines stay byte-identical. New blocks are separated by one
+ * blank line, headers use the note's header format. Returns null when the note does not match `from`, when block k
+ * has no text, or when a later part has no start time.
+ */
+export function splitTranscriptBlock(text: string, from: (string | null)[], k: number, parts: SplitPartInput[]): BlockEdit | null {
+  const loc = locateBlocks(text, from);
+  if (!loc || k < 0 || k >= from.length || parts.length < 2) return null;
+  const first = loc.headers[k];
+  const last = loc.lastText(k);
+  if (last === first) return null;
+  const cr = loc.cr(first);
+  const out: string[] = [];
+  for (let j = 0; j < parts.length; j++) {
+    const p = parts[j];
+    if (p.lines.length === 0) return null;
+    if (j > 0) out.push(cr);
+    if (j === 0 && p.startSec === null) {
+      const h = HEADER_RE.exec(loc.lines[first].replace(/\r$/, ''));
+      out.push(`**[${h?.[1]}]${p.speaker ? ` ${p.speaker}` : ''}**${cr}`);
+    } else {
+      if (p.startSec === null) return null;
+      out.push(`**[${formatHms(p.startSec)}]${p.speaker ? ` ${p.speaker}` : ''}**${cr}`);
+    }
+    for (const l of p.lines) out.push(`${escapeTextLine(l)}${cr}`);
+  }
+  const before = loc.lines.slice(first, last + 1).join('\n');
+  const after = out.join('\n');
+  const lines = [...loc.lines.slice(0, first), after, ...loc.lines.slice(last + 1)];
+  return { text: loc.head + lines.join('\n'), before, after };
+}
+
+/**
+ * Merges block k into block k-1 (same speaker, nothing but blank lines between them): the header of block k and the
+ * blank lines before it go away, its text lines follow the previous block's. Everything else stays byte-identical.
+ * Returns null on a mismatch with `from`, differing speakers, or a gap line between the blocks.
+ */
+export function mergeTranscriptBlocks(text: string, from: (string | null)[], k: number): BlockEdit | null {
+  const loc = locateBlocks(text, from);
+  if (!loc || k < 1 || k >= from.length || from[k] !== from[k - 1]) return null;
+  const prevLast = loc.lastText(k - 1);
+  const hdr = loc.headers[k];
+  for (let i = prevLast + 1; i < hdr; i++) if (loc.lines[i].trim() !== '') return null;
+  const last = loc.lastText(k);
+  const before = loc.lines.slice(loc.headers[k - 1], last + 1).join('\n');
+  const kept = [...loc.lines.slice(loc.headers[k - 1], prevLast + 1), ...loc.lines.slice(hdr + 1, last + 1)];
+  const after = kept.join('\n');
+  const lines = [...loc.lines.slice(0, loc.headers[k - 1]), after, ...loc.lines.slice(last + 1)];
+  return { text: loc.head + lines.join('\n'), before, after };
+}
+
+/** Undo of a `BlockEdit`: puts `before` back where `after` is. Null unless `after` occurs exactly once in the note. */
+export function revertBlockEdit(text: string, edit: { before: string; after: string }): string | null {
+  const i = text.indexOf(edit.after);
+  if (i < 0 || text.indexOf(edit.after, i + 1) >= 0) return null;
+  return text.slice(0, i) + edit.before + text.slice(i + edit.after.length);
+}
+
 export interface TranscriptLineOptions {
   fromSec?: number;
   toSec?: number;

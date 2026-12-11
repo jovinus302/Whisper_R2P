@@ -1,10 +1,13 @@
 import { Menu, Notice } from 'obsidian';
-import { assignSpeakers, type SpeakerScope, type SpeakerUndo, normalizeSpeakerName, reassignSpeaker, scopeIndices, undoSpeakerReassign } from '../../app';
+import { assignSpeakers, mergeBlockUp, splitBlock, undoBlockEdit, type BlockUndo, type SpeakerScope, type SpeakerUndo, normalizeSpeakerName, reassignSpeaker, scopeIndices, undoSpeakerReassign } from '../../app';
 import type { MeetingDetail } from '../../app/meetingReadModel';
 import { chooseOption, confirmModal, promptText } from '../ConfirmModal';
-import { isUnnamedLabel, peopleTrashedText, rangeConfirmBody, reassignNoticeText, renameConfirmBody, scopeChoiceBody, scopeOptions, speakerCandidates } from '../logic/speakers';
+import { splitNoticeText } from '../logic/splitBlock';
+import { flattenRanked, menuGroups, rankPeople, usageFromRows } from '../logic/personRank';
+import { isUnnamedLabel, peopleTrashedText, rangeConfirmBody, reassignNoticeText, renameConfirmBody, scopeChoiceBody, scopeOptions } from '../logic/speakers';
 import { formatClock } from '../logic/transcriptRows';
 import { runResummarize } from './meetingOps';
+import { chooseSplit } from './SplitBlockModal';
 import { REDO_BUSY_SPEAKERS } from '../SummaryRedoScheduler';
 import { noticeError, noticeWithAction } from '../util';
 import type { ScreenContext } from './types';
@@ -28,7 +31,15 @@ export function openSpeakerMenu(
     return;
   }
   const current = detail.speakers.map((s) => s.label);
-  const candidates = speakerCandidates(detail.doc.frontmatter.attendees, detail.people, { exclude: [label], max: 40 });
+  // order: people of this meeting, then the ones used most across meetings (recent / same project first), then the rest
+  const usage = usageFromRows(ctx.host.index.rows(), { now: new Date(), project: detail.doc.frontmatter.project ?? null, excludePath: o.meetingPath });
+  const ranked = rankPeople({
+    inMeeting: [...current.filter((l) => !isUnnamedLabel(l)), ...detail.doc.frontmatter.attendees],
+    people: detail.people,
+    usage,
+    exclude: [label],
+  });
+  const candidates = flattenRanked(ranked).slice(0, 300);
   const info = detail.speakers.find((s) => s.label === label);
   const sample = info?.samples[0] ?? null;
 
@@ -54,6 +65,73 @@ export function openSpeakerMenu(
       await ctx.host.redo.notify(o.meetingPath, 'row');
     } catch (e) {
       noticeError('되돌리지 못했습니다', e);
+    }
+    o.onDone();
+  };
+
+  /** Block edits rewrite the transcript at once: refuse while any run writes the vault. */
+  const writing = (): boolean => {
+    if (ctx.host.runner.writesVault()) {
+      new Notice('다른 작업이 진행 중이라 지금은 바꿀 수 없습니다. 끝난 뒤 다시 시도해 주세요.');
+      return true;
+    }
+    return runBusy();
+  };
+
+  const undoBlock = async (u: BlockUndo, notify: boolean): Promise<void> => {
+    if (writing()) return;
+    o.onStart?.();
+    try {
+      await undoBlockEdit(ctx.host.buildDeps(), o.meetingPath, u);
+      new Notice('되돌렸습니다.');
+      if (notify) await ctx.host.redo.notify(o.meetingPath, 'row');
+    } catch (e) {
+      noticeError('되돌리지 못했습니다', e);
+    }
+    o.onDone();
+  };
+
+  const startSplit = async (row: { index: number; startSec: number }): Promise<void> => {
+    if (writing()) return;
+    const t = detail.transcript;
+    const u = t?.utterances[row.index];
+    if (!t || !u) return;
+    const next = t.utterances[row.index + 1]?.startSec ?? (t.durationSec > u.startSec ? t.durationSec : null);
+    const neighbour = [t.utterances[row.index + 1]?.speaker, t.utterances[row.index - 1]?.speaker].find((x) => x && x !== label) ?? null;
+    const parts = await chooseSplit(app, {
+      text: u.text,
+      startSec: u.startSec,
+      endSec: next,
+      label,
+      others: current.filter((l) => l !== label),
+      ranked,
+      labels: current,
+      neighbour,
+    });
+    if (!parts || writing()) return;
+    o.onStart?.();
+    try {
+      const r = await splitBlock(ctx.host.buildDeps(), o.meetingPath, { index: row.index, label, startSec: row.startSec, parts });
+      const text = splitNoticeText(label, r, parts.map((p) => p.speaker));
+      noticeWithAction(text, '되돌리기', () => void undoBlock(r.undo, r.speakersChanged), 10000);
+      const scheduled = r.speakersChanged ? await ctx.host.redo.notify(o.meetingPath, 'row') : false;
+      if (r.summaryStale && !scheduled) {
+        noticeWithAction('요약은 이전 화자 기준으로 만들어졌습니다.', '요약 다시 만들기', () => void runResummarize(ctx.host, o.meetingPath, o.onDone), 10000);
+      }
+    } catch (e) {
+      noticeError('나누지 못했습니다', e);
+    }
+    o.onDone();
+  };
+
+  const startMerge = async (row: { index: number; startSec: number }): Promise<void> => {
+    if (writing()) return;
+    o.onStart?.();
+    try {
+      const r = await mergeBlockUp(ctx.host.buildDeps(), o.meetingPath, { index: row.index, label, startSec: row.startSec });
+      noticeWithAction('위 구간과 합쳤습니다.', '되돌리기', () => void undoBlock(r.undo, false), 10000);
+    } catch (e) {
+      noticeError('합치지 못했습니다', e);
     }
     o.onDone();
   };
@@ -157,18 +235,25 @@ export function openSpeakerMenu(
     if (sample) m.addItem((i) => i.setTitle(`[${formatClock(sample.startSec)}] ${cut(sample.text, 48)}`).setDisabled(true));
   }
   const others = current.filter((l) => l !== label);
-  const names = o.row ? [...others, ...candidates.filter((c) => !others.includes(c))] : candidates;
-  for (const name of names.slice(0, MENU_MAX)) {
-    const merge = current.includes(name);
-    const suffix = o.row ? ' (이 회의 화자)' : ' (이 회의의 다른 화자와 합치기)';
-    const icon = merge ? (o.row ? 'user-check' : 'merge') : 'user';
-    m.addItem((i) =>
-      i
-        .setTitle(merge ? `${name}${suffix}` : name)
-        .setIcon(icon)
-        .onClick(() => void apply(name, end)),
-    );
-  }
+  const shown = menuGroups(ranked, { first: o.row ? others : [], max: MENU_MAX });
+  shown.forEach((g, gi) => {
+    if (shown.length > 1) {
+      if (gi > 0) m.addSeparator();
+      m.addItem((i) => i.setTitle(g.title).setDisabled(true));
+    }
+    for (const name of g.names) {
+      const merge = current.includes(name);
+      const suffix = o.row ? ' (이 회의 화자)' : ' (이 회의의 다른 화자와 합치기)';
+      const icon = merge ? (o.row ? 'user-check' : 'merge') : 'user';
+      m.addItem((i) =>
+        i
+          .setTitle(merge ? `${name}${suffix}` : name)
+          .setIcon(icon)
+          .onClick(() => void apply(name, end)),
+      );
+    }
+  });
+  if (shown.length > 0) m.addSeparator();
   m.addItem((i) =>
     i.setTitle('직접 입력…').setIcon('pencil').onClick(() => {
       void promptText(app, {
@@ -182,6 +267,14 @@ export function openSpeakerMenu(
   if (end) {
     m.showAtMouseEvent(evt);
     return;
+  }
+  if (o.row) {
+    const row = o.row;
+    const t = detail.transcript;
+    m.addItem((i) => i.setTitle('나누기…').setIcon('scissors').onClick(() => void startSplit(row)));
+    if (t && row.index > 0 && t.utterances[row.index - 1]?.speaker === label) {
+      m.addItem((i) => i.setTitle('위 구간과 합치기').setIcon('merge').onClick(() => void startMerge(row)));
+    }
   }
   const pick = o.pickRangeEnd;
   if (o.row && pick) {

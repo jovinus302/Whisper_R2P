@@ -17,6 +17,7 @@ import {
 } from '../app';
 import { formatHms, type Advice, type AskResult, type AskScope, type ClipboardKind } from '../vault';
 import { friendlyError, friendlySegmentError, type ErrorAction, type FriendlyError } from './logic/errors';
+import { PERSON_RANK } from './logic/personRank';
 import { peopleTrashedText } from './logic/speakers';
 import { errorText, noticeError, parseTimeInput, readClipboard, renderError, writeClipboard } from './util';
 
@@ -360,6 +361,8 @@ export class SpeakersModal extends Modal {
     private readonly meetingPath: string,
     private readonly onOpenSettings?: () => void,
     private readonly onSaved?: (path: string) => void,
+    /** People in picker order (this meeting, frequent, rest): shown as chips and as typing suggestions. */
+    private readonly suggest?: () => Promise<string[]>,
   ) {
     super(app);
   }
@@ -369,8 +372,8 @@ export class SpeakersModal extends Modal {
     this.titleEl.setText('화자 이름 지정');
     const { contentEl } = this;
     contentEl.createDiv({ text: '불러오는 중…' });
-    void loadSpeakers(this.getDeps(), this.meetingPath).then(
-      (speakers) => this.render(speakers),
+    void Promise.all([loadSpeakers(this.getDeps(), this.meetingPath), this.suggest ? this.suggest().catch(() => []) : Promise.resolve([] as string[])]).then(
+      ([speakers, names]) => this.render(speakers, names),
       (e) => {
         contentEl.empty();
         renderError(contentEl, e, this.onOpenSettings ? { 'open-settings': this.onOpenSettings } : {});
@@ -378,7 +381,7 @@ export class SpeakersModal extends Modal {
     );
   }
 
-  private render(speakers: SpeakerInfo[]): void {
+  private render(speakers: SpeakerInfo[], names: string[] = []): void {
     const { contentEl } = this;
     contentEl.empty();
     if (speakers.length === 0) {
@@ -392,6 +395,19 @@ export class SpeakersModal extends Modal {
       for (const s of sp.samples) box.createDiv({ cls: 'r2p-hint', text: `[${formatHms(s.startSec)}] ${s.text}` });
       const input = box.createEl('input', { type: 'text', placeholder: '실제 이름' });
       this.inputs.set(sp.label, input);
+      if (names.length > 0) {
+        const id = `r2p-spk-${sp.label.replace(/\W/g, '')}-${Math.random().toString(36).slice(2, 6)}`;
+        input.setAttribute('list', id);
+        const list = box.createEl('datalist', { attr: { id } });
+        for (const n of names) list.createEl('option', { attr: { value: n } });
+        const chips = box.createDiv({ cls: 'r2p-name-chips' });
+        for (const n of names.slice(0, PERSON_RANK.chipCount)) {
+          chips.createEl('button', { text: n, cls: 'r2p-name-chip' }).addEventListener('click', () => {
+            input.value = n;
+            input.focus();
+          });
+        }
+      }
     }
     const footer = contentEl.createDiv({ cls: 'r2p-buttons r2p-footer' });
     const save = footer.createEl('button', { text: '저장', cls: 'mod-cta' });
