@@ -4,6 +4,12 @@ import { notesConfigFromSettings } from '../src/vault';
 import { DEFAULT_SETTINGS } from '../src/types';
 
 describe('migrateSettings', () => {
+  it('qaSplitSuggest defaults on and a non-boolean saved value is dropped', () => {
+    expect(DEFAULT_SETTINGS.qaSplitSuggest).toBe(true);
+    expect('qaSplitSuggest' in migrateSettings({ qaSplitSuggest: 'yes' })!).toBe(false);
+    expect(migrateSettings({ qaSplitSuggest: false })!.qaSplitSuggest).toBe(false);
+  });
+
   it('drops the version-1 default segment values so the new defaults apply', () => {
     const out = migrateSettings({ language: 'en', maxSegmentSeconds: 300, maxSegmentBytes: 15_000_000 });
     expect(out).toEqual({ language: 'en', settingsVersion: 2 });

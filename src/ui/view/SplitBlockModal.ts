@@ -20,6 +20,13 @@ export interface SplitModalInput {
   labels: string[];
   /** The neighbouring speaker that differs from `label`, if any (default of the second part). */
   neighbour: string | null;
+  /** Cuts (piece indices) selected when the dialog opens, and the speaker to start them with, by cut index. */
+  initialCuts?: number[];
+  initialSpeakers?: Record<number, string>;
+  /** A muted line under the instructions. */
+  hint?: string;
+  /** Called with the cuts the user confirmed (for the local edit log). */
+  onConfirm?: (cuts: number[]) => void;
 }
 
 class SplitBlockModal extends Modal {
@@ -36,6 +43,8 @@ class SplitBlockModal extends Modal {
   ) {
     super(app);
     this.pieceCount = splitPieces(o.text).length;
+    this.cuts = [...new Set(o.initialCuts ?? [])].filter((c) => c >= 1 && c < this.pieceCount).sort((a, b) => a - b);
+    for (const [k, v] of Object.entries(o.initialSpeakers ?? {})) this.chosen.set(Number(k), v);
     this.fresh = newSpeakerLabel(o.labels);
   }
 
@@ -96,6 +105,7 @@ class SplitBlockModal extends Modal {
       cls: 'r2p-hint',
       text: '다른 사람이 말하기 시작하는 문장을 눌러 주세요. 여러 번 눌러 더 나눌 수 있고, 다시 누르면 취소됩니다.',
     });
+    if (this.o.hint) contentEl.createDiv({ cls: 'r2p-hint', text: this.o.hint });
     const list = contentEl.createDiv({ cls: 'r2p-split-list' });
     const partHead = (j: number, cut: number | null): void => {
       const row = list.createDiv({ cls: 'r2p-split-part' });
@@ -131,6 +141,7 @@ class SplitBlockModal extends Modal {
         new Notice('구간이 너무 짧아 이만큼 나눌 수 없습니다. 나누는 곳을 줄여 주세요.');
         return;
       }
+      this.o.onConfirm?.(d.cuts);
       this.finish(d.parts.map((p) => ({ speaker: p.speaker, lines: p.lines })));
     });
   }

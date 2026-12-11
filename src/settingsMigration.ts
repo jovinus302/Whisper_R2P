@@ -19,7 +19,7 @@ export function migrateSettings(saved: unknown): Partial<R2PSettings> | null {
     if (s.maxSegmentBytes === V1_DEFAULT_SEGMENT_BYTES) delete s.maxSegmentBytes;
   }
   if (typeof s.keepAudioCopy !== 'boolean') delete s.keepAudioCopy; // not a toggle value: the default applies
-  for (const k of ['autoTitle', 'autoCreateProject', 'autoResummarizeAfterSpeakers', 'quickStart', 'glossaryAutoFix']) if (typeof s[k] !== 'boolean') delete s[k];
+  for (const k of ['autoTitle', 'autoCreateProject', 'autoResummarizeAfterSpeakers', 'quickStart', 'glossaryAutoFix', 'qaSplitSuggest']) if (typeof s[k] !== 'boolean') delete s[k];
   if (s.voiceSpeakers !== 'auto' && s.voiceSpeakers !== 'always' && s.voiceSpeakers !== 'off') delete s.voiceSpeakers;
   if (typeof s.voiceDownloadOk !== 'boolean') delete s.voiceDownloadOk;
   if (s.reviewIntel !== undefined) s.reviewIntel = reviewIntelFrom(s.reviewIntel);

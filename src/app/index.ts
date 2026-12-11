@@ -19,3 +19,6 @@ export * from './resummarize';
 export * from './people';
 export * from './meetingKind';
 export * from './kindBackfill';
+export * from './qaSplit';
+export * from './qaSplitLog';
+export * from './qaManualLog';

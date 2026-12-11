@@ -1,11 +1,12 @@
 import { Menu, Notice } from 'obsidian';
-import { assignSpeakers, mergeBlockUp, splitBlock, undoBlockEdit, type BlockUndo, type SpeakerScope, type SpeakerUndo, normalizeSpeakerName, reassignSpeaker, scopeIndices, undoSpeakerReassign } from '../../app';
+import { logManualSplit, manualMergeDraft, manualReassignDraft, assignSpeakers, mergeBlockUp, splitBlock, undoBlockEdit, type BlockUndo, type SpeakerScope, type SpeakerUndo, normalizeSpeakerName, reassignSpeaker, scopeIndices, undoSpeakerReassign } from '../../app';
 import type { MeetingDetail } from '../../app/meetingReadModel';
 import { chooseOption, confirmModal, promptText } from '../ConfirmModal';
 import { splitNoticeText } from '../logic/splitBlock';
 import { flattenRanked, menuGroups, rankPeople, usageFromRows } from '../logic/personRank';
 import { isUnnamedLabel, peopleTrashedText, rangeConfirmBody, reassignNoticeText, renameConfirmBody, scopeChoiceBody, scopeOptions } from '../logic/speakers';
 import { formatClock } from '../logic/transcriptRows';
+import { findQaCuts } from '../../transcript/qaSplit';
 import { runResummarize } from './meetingOps';
 import { chooseSplit } from './SplitBlockModal';
 import { REDO_BUSY_SPEAKERS } from '../SummaryRedoScheduler';
@@ -61,6 +62,7 @@ export function openSpeakerMenu(
     o.onStart?.();
     try {
       await undoSpeakerReassign(ctx.host.buildDeps(), o.meetingPath, u);
+      ctx.host.qaLog.undone(u);
       new Notice('되돌렸습니다.');
       await ctx.host.redo.notify(o.meetingPath, 'row');
     } catch (e) {
@@ -83,6 +85,7 @@ export function openSpeakerMenu(
     o.onStart?.();
     try {
       await undoBlockEdit(ctx.host.buildDeps(), o.meetingPath, u);
+      ctx.host.qaLog.undone(u);
       new Notice('되돌렸습니다.');
       if (notify) await ctx.host.redo.notify(o.meetingPath, 'row');
     } catch (e) {
@@ -98,6 +101,8 @@ export function openSpeakerMenu(
     if (!t || !u) return;
     const next = t.utterances[row.index + 1]?.startSec ?? (t.durationSec > u.startSec ? t.durationSec : null);
     const neighbour = [t.utterances[row.index + 1]?.speaker, t.utterances[row.index - 1]?.speaker].find((x) => x && x !== label) ?? null;
+    const preselected = ctx.host.settings.qaSplitSuggest ? findQaCuts(u.text).filter((c) => c.strength === 'strong').map((c) => c.at) : [];
+    let confirmed: number[] = [];
     const parts = await chooseSplit(app, {
       text: u.text,
       startSec: u.startSec,
@@ -107,11 +112,17 @@ export function openSpeakerMenu(
       ranked,
       labels: current,
       neighbour,
+      initialCuts: preselected,
+      ...(preselected.length > 0 ? { hint: '질문·답 경계로 보이는 곳을 미리 골라 두었습니다.' } : {}),
+      onConfirm: (cuts) => {
+        confirmed = cuts;
+      },
     });
     if (!parts || writing()) return;
     o.onStart?.();
     try {
       const r = await splitBlock(ctx.host.buildDeps(), o.meetingPath, { index: row.index, label, startSec: row.startSec, parts });
+      void logManualSplit(ctx.host.qaLog, r.undo, { meeting: o.meetingPath, transcript: t, index: row.index, cuts: confirmed, preselected, parts });
       const text = splitNoticeText(label, r, parts.map((p) => p.speaker));
       noticeWithAction(text, '되돌리기', () => void undoBlock(r.undo, r.speakersChanged), 10000);
       const scheduled = r.speakersChanged ? await ctx.host.redo.notify(o.meetingPath, 'row') : false;
@@ -128,7 +139,13 @@ export function openSpeakerMenu(
     if (writing()) return;
     o.onStart?.();
     try {
+      const mt = detail.transcript;
       const r = await mergeBlockUp(ctx.host.buildDeps(), o.meetingPath, { index: row.index, label, startSec: row.startSec });
+      if (mt) {
+        void manualMergeDraft(ctx.host.qaLog, { meeting: o.meetingPath, transcript: mt, index: row.index })
+          .then((d) => ctx.host.qaLog.link(r.undo, ctx.host.qaLog.append([d])))
+          .catch(() => undefined);
+      }
       noticeWithAction('위 구간과 합쳤습니다.', '되돌리기', () => void undoBlock(r.undo, false), 10000);
     } catch (e) {
       noticeError('합치지 못했습니다', e);
@@ -177,6 +194,11 @@ export function openSpeakerMenu(
         name: n,
         ...(end ? { toIndex: end.index } : {}),
       });
+      try {
+        if (r.changed.length > 0) ctx.host.qaLog.link(r.undo ?? {}, ctx.host.qaLog.append([manualReassignDraft({ meeting: o.meetingPath, transcript: t, scope: r.scope, changed: r.changed, from: label, to: n })]));
+      } catch {
+        /* the log never gets in the way */
+      }
       const promoted = r.scope === 'all' && scope !== 'all' && r.changed.length > 0;
       const text =
         reassignNoticeText(label, n, r) +
@@ -210,6 +232,13 @@ export function openSpeakerMenu(
     o.onStart?.();
     try {
       const r = await assignSpeakers(ctx.host.buildDeps(), o.meetingPath, { [label]: n });
+      try {
+        const t = detail.transcript;
+        const changed = t ? t.utterances.flatMap((x, i) => (x.speaker === label ? [i] : [])) : [];
+        if (t && changed.length > 0 && Object.keys(r.renamed).length > 0) ctx.host.qaLog.append([manualReassignDraft({ meeting: o.meetingPath, transcript: t, scope: 'rename', changed, from: label, to: n })]);
+      } catch {
+        /* the log never gets in the way */
+      }
       const base =
         (Object.keys(r.renamed).length === 0 ? '바꿀 이름이 없습니다.' : `화자 이름을 바꿨습니다. ‘${label}’ → ‘${n}’`) +
         peopleTrashedText(r.peopleTrashed);

@@ -33,6 +33,8 @@ export interface TranscriptTabHooks {
   onTimestampActivate?(row: UtteranceRow): void;
   /** 용어 고치기: the utterance (index into the transcript) and the selected text, either may be null. */
   onFixTerm?(row: number | null, selected: string | null): void;
+  /** 나누기 제안: find merged question/answer blocks (shown when set). */
+  onSuggestSplit?(): void;
 }
 
 /** 전사 tab: speaker-coloured utterance list with search, tap-to-rename and multi-select copy. */
@@ -212,6 +214,19 @@ export class TranscriptTab {
     if (this.hooks.onFixTerm) {
       textButton(bar, '용어 고치기', () => this.startFix(), { icon: 'spell-check', cls: 'r2p-ttool-btn' });
       this.listenSelection();
+    }
+    if (this.hooks.onSuggestSplit && this.ctx.host.settings.qaSplitSuggest) {
+      textButton(
+        bar,
+        '나누기 제안',
+        () => {
+          this.setSelecting(false);
+          this.setFixing(false);
+          this.cancelRangePick();
+          this.hooks.onSuggestSplit?.();
+        },
+        { icon: 'scissors', cls: 'r2p-ttool-btn' },
+      );
     }
     textButton(bar, '화자 이름 지정', () => this.ctx.host.actions.nameSpeakers(this.detail.doc.path), { icon: 'users', cls: 'r2p-ttool-btn' });
   }

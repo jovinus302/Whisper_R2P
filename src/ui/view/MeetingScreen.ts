@@ -13,6 +13,7 @@ import { emptyState, iconButton, pill, textButton } from './dom';
 import { MeetingList } from './HomeScreen';
 import { openAssignProject } from './AssignProjectModal';
 import { openSpeakerMenu } from './SpeakerMenu';
+import { runSplitSuggestions } from './qaSplitFlow';
 import { openFixTerm } from './FixTermModal';
 import { openClovaSpeakers } from './ClovaSpeakersModal';
 import { CLOVA_FLOW_MSG, CLOVA_RUNNING_MSG } from '../logic/clovaSpeakers';
@@ -520,6 +521,7 @@ export class MeetingScreen implements Screen {
       this.transcript = new TranscriptTab(this.ctx, d, {
         onSpeaker: (evt, label, row) => this.openSpeaker(evt, label, row),
         onFixTerm: (row, selected) => this.openFix(row, selected),
+        onSuggestSplit: () => this.suggestSplit(),
         avatars: this.avatars,
       });
       this.transcript.render(pane, { renderAll: (this.scrollPos.get('transcript') ?? 0) > 0 && keep !== null, query: keep?.query });
@@ -623,6 +625,24 @@ export class MeetingScreen implements Screen {
 
   private noteWrite(): void {
     this.suppressUntil = Date.now() + 2500;
+  }
+
+  private suggestSplit(): void {
+    const d = this.detail;
+    if (!d || this.editing > 0) return;
+    void runSplitSuggestions(this.ctx, {
+      meetingPath: this.route.path,
+      detail: d,
+      onStart: () => {
+        this.editing++;
+        this.noteWrite();
+      },
+      onDone: () => {
+        this.editing = Math.max(0, this.editing - 1);
+        this.noteWrite();
+        void this.load(true);
+      },
+    });
   }
 
   private openSpeaker(evt: MouseEvent, label: string, row?: UtteranceRow): void {

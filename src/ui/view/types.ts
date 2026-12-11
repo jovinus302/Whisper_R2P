@@ -1,5 +1,6 @@
 import type { App, Component, PluginManifest } from 'obsidian';
 import type { AppDeps } from '../../app';
+import type { QaSplitLog } from '../../app/qaSplitLog';
 import type { R2PSettings } from '../../types';
 import type { R2PActions } from '../actions';
 import type { RunController } from '../RunController';
@@ -26,6 +27,8 @@ export interface ViewHost {
   assistant: AssistantStore;
   /** The last undoable edit (term fix, glossary edit, backfill). */
   undo: UndoStore;
+  /** Hidden local event log of split suggestions and manual block edits (failure-tolerant, no UI). */
+  qaLog: QaSplitLog;
   /** Automatic re-summary after speakers were named (state shows in the summary-tab banner). */
   redo: SummaryRedoScheduler;
   readonly pluginDir: string;

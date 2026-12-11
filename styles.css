@@ -733,6 +733,10 @@ span.r2p-spk-chip { cursor: default; }
 .r2p-split-piece { display: block; width: 100%; height: auto; min-height: 40px; padding: 8px 12px; text-align: left; white-space: normal; line-height: 1.5; }
 .r2p-split-piece.is-cut { border-top: 2px solid var(--interactive-accent); }
 .r2p-split-piece:disabled { opacity: 1; }
+.r2p-qa-row { display: flex; flex-direction: column; gap: 4px; padding: 8px 4px; border-bottom: 1px solid var(--background-modifier-border); }
+.r2p-qa-head { display: flex; align-items: center; gap: 8px; }
+.r2p-qa-part { line-height: 1.5; white-space: normal; }
+.r2p-qa-edit { align-self: flex-start; min-height: 36px; }
 .r2p-split-part { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: var(--font-ui-small); }
 .r2p-split-part-title { font-weight: 600; }
 .r2p-split-speaker { min-height: 36px; }

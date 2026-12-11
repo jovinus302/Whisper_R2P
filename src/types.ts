@@ -231,6 +231,8 @@ export interface R2PSettings {
   voiceSpeakers: 'auto' | 'always' | 'off';
   /** The one-time confirmation to download the voice model files (about 40 MB) was given on this device. */
   voiceDownloadOk: boolean;
+  /** Suggest splitting blocks where a question and another voice's answer were merged (button + pre-selected cuts). */
+  qaSplitSuggest: boolean;
   /** Start processing as soon as a recording is picked (details stay under a collapsed section). */
   quickStart: boolean;
   /** Replace the glossary's wrong forms by the right ones in new transcripts (before summary, title and project choice). */
@@ -278,6 +280,7 @@ export const DEFAULT_SETTINGS: R2PSettings = {
   glossaryAutoFix: true,
   voiceSpeakers: 'auto',
   voiceDownloadOk: false,
+  qaSplitSuggest: true,
   glossary: [],
   reviewIntel: { enabled: true, myProjects: [] },
   scaffolded: false,
