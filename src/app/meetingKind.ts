@@ -61,7 +61,7 @@ export async function reRuleMeetingKind(
     if (kinds.kinds.length === 0) return { written: [], decision: null, warning: null };
     const names = await readUserNames(deps.vault, root, kinds);
     const empty: Transcript = { utterances: [], durationSec: 0, model: '', source: 'import', gaps: [] };
-    const rule = ruleKind(kinds.kinds, kindEvidence(transcript ?? empty, fm.attendees), [...names, ...kinds.me], fm.title);
+    const rule = ruleKind(kinds.kinds, kindEvidence(transcript ?? empty, fm.attendeesInferred ? [] : fm.attendees), [...names, ...kinds.me], fm.title);
     if (rule.kind === null) return { written: [], decision: rule, warning: null };
     const r = await setMeetingKindWithReview(deps.vault, deps.settings, meetingPath, rule.kind, { auto: true });
     return { written: r.written, decision: rule, warning: null };
@@ -98,7 +98,7 @@ export async function reRuleKindAfterTitle(
     const names = await readUserNames(deps.vault, root, kinds);
     const empty: Transcript = { utterances: [], durationSec: 0, model: '', source: 'import', gaps: [] };
     const t = await readTranscriptForMeeting(deps.vault, root, doc).catch(() => null);
-    const rule = ruleKind(kinds.kinds, kindEvidence(t ?? empty, fm.attendees), [...names, ...kinds.me], fm.title);
+    const rule = ruleKind(kinds.kinds, kindEvidence(t ?? empty, fm.attendeesInferred ? [] : fm.attendees), [...names, ...kinds.me], fm.title);
     if (rule.kind === null || !rule.reason.startsWith('제목에')) return { written: [], decision: rule };
     if (fm.meetingKind === rule.kind) return { written: [], decision: rule };
     const r = await setMeetingKindWithReview(deps.vault, deps.settings, meetingPath, rule.kind, { auto: true });

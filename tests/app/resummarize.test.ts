@@ -325,3 +325,20 @@ describe('FinalizeResult.speakersPending', () => {
     expect((await loadMeeting(b.deps, named.notePath)).doc.frontmatter.summarySpeakers).toBeUndefined();
   });
 });
+
+describe('resummarize with guessed attendees', () => {
+  it('re-derives a guessed attendee list instead of confirming it: the flag stays and no People note appears', async () => {
+    const s = await seed();
+    await assignSpeakers(s.deps, s.meetingPath, { '화자 1': '김하늘' });
+    s.vault.files.set(
+      s.meetingPath,
+      patchFrontmatter(s.vault.get(s.meetingPath), [['attendees', ['[[김하늘]]', '[[이바다]]']], ['attendees_inferred', true]]),
+    );
+    s.vault.files.delete('R2P/People/이바다.md');
+    await resummarizeMeeting(s.deps, s.meetingPath);
+    const fm = await fmOf(s);
+    expect(fm.attendeesInferred).toBe(true);
+    expect(fm.attendees).toEqual(['김하늘']); // only the named speaker; the guessed 이바다 is not carried over
+    expect(s.vault.files.has('R2P/People/이바다.md')).toBe(false);
+  });
+});

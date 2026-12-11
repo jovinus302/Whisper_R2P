@@ -29,6 +29,15 @@ describe('summarization prompt assembly', () => {
     expect(s).not.toContain('{LANGUAGE}');
   });
 
+  it('guards names: vocative is the listener, people corrections need the full name, attendees only from speakers', () => {
+    const s = buildSummarizeSystem('ko');
+    expect(s).toContain('identifies the listener,');
+    expect(s).toContain('Never name a 화자N speaker from <people>');
+    expect(s).toContain('a correction needs the full name');
+    expect(s).toContain('only names that appear as speaker names');
+    expect(s).toContain('Never add a person only because');
+  });
+
   it('teaches the clarification rule with a generic example from an unrelated domain', () => {
     const s = buildSummarizeSystem('ko');
     expect(s).toContain('school cafeteria');

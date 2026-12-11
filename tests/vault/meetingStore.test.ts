@@ -93,6 +93,32 @@ describe('writeMeetingNotes: new meeting', () => {
     expect(doc.frontmatter.attendeesInferred).toBe(true);
   });
 
+  it('infers an attendee only from a real speaker label, not from a name that only appears in the text', async () => {
+    const transcript = {
+      ...makeInput().transcript,
+      utterances: [
+        { startSec: 5, speaker: '김하늘', text: '시작하겠습니다.' },
+        { startSec: 40, speaker: '화자2', text: '가나다 파트장 들어왔습니다.' },
+      ],
+    };
+    const { vault, result } = await seeded({
+      transcript,
+      meta: { ...META, attendees: [] },
+      summary: makeSummary({ attendeesDetected: ['김하늘', '가나다 파트장'] }),
+    });
+    const doc = await readMeetingDoc(vault, MEETING_PATH);
+    expect(doc.frontmatter.attendees).toEqual(['김하늘']);
+    expect(doc.frontmatter.attendeesInferred).toBe(true);
+    expect(result.peopleCreated).not.toContain('가나다 파트장');
+  });
+
+  it('creates no People note for a guessed attendee', async () => {
+    const { vault, result } = await seeded({ meta: { ...META, attendees: [] }, summary: makeSummary({ attendeesDetected: ['이바다'], actionItems: [] }) });
+    expect((await readMeetingDoc(vault, MEETING_PATH)).frontmatter.attendeesInferred).toBe(true);
+    expect(result.peopleCreated).toEqual([]);
+    expect(vault.files.has(`${ROOT}/People/이바다.md`)).toBe(false);
+  });
+
   it('falls back to the transcript duration when meta has none', async () => {
     const { vault } = await seeded({ meta: { ...META, durationMin: undefined } });
     expect((await readMeetingDoc(vault, MEETING_PATH)).frontmatter.durationMin).toBe(74);

@@ -56,6 +56,11 @@ export function mergeTerms(...lists: string[][]): string[] {
 export interface VocabularyHints {
   /** Spellings for the transcription prompt and the summary's <glossary_terms>, prioritised and capped. */
   terms: string[];
+  /**
+   * People note names (minus the meeting's attendees), for the summarizer's <people> spelling only. They are NOT in
+   * `terms`: as transcription glossary entries they made the model snap similar-sounding names onto them.
+   */
+  people: string[];
   /** At most MAX_MISHEARD known mishearings for the transcription prompt. */
   misheard: { right: string; wrong: string[] }[];
   /** Deterministic correction rules: meeting-specific first, then the glossary. */
@@ -113,8 +118,8 @@ export async function vocabularyHints(
     entries.filter((e) => e.variants.length === 0).map((e) => e.term),
     projectNames.filter((p) => p !== UNSORTED_PROJECT),
     deps.settings.glossary,
-    people,
   ]);
+  const peopleNames = capTerms([people], 40, 800);
 
   const misheard: VocabularyHints['misheard'] = [];
   let chars = 0;
@@ -132,5 +137,5 @@ export async function vocabularyHints(
     const r = parseTermFix(f);
     if (r) meetingRules.push(r);
   }
-  return { terms, misheard, rules: [...meetingRules, ...rules] };
+  return { terms, people: peopleNames, misheard, rules: [...meetingRules, ...rules] };
 }

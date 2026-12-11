@@ -5,7 +5,7 @@ import { renameMeetingTitle } from '../../src/app/meetingEdits';
 import { rawSummaryJson } from '../llm/fixtures';
 import { changeMeetingKind, ensureKindsNote, reRuleMeetingKind } from '../../src/app/meetingKind';
 import { undoRecorded } from '../../src/app/undo';
-import { parseMeetingNote, setMeetingKind, writeMeetingNotes } from '../../src/vault';
+import { parseMeetingNote, patchFrontmatter, setMeetingKind, writeMeetingNotes } from '../../src/vault';
 import { FakeVault } from '../vault/fakeVault';
 import { makeInput, ROOT } from '../vault/fixtures';
 import { makeDeps, routingLlm } from './helpers';
@@ -65,6 +65,26 @@ describe('re-rule after a speaker rename', () => {
     await setMeetingKind(s.vault, s.path, '그룹장 리뷰', { auto: false });
     await assignSpeakers(s.deps, s.path, { '화자 1': '김가람 팀장' });
     expect(kindOf(s.vault, s.path)).toMatchObject({ meetingKind: '그룹장 리뷰', meetingKindAuto: false });
+  });
+
+  it('reRuleMeetingKind ignores a guessed (inferred) attendee title but uses a confirmed one', async () => {
+    const labelled = { utterances: [{ startSec: 0, speaker: '화자 1', text: '내용입니다' }], durationSec: 10, model: 'm', source: 'import' as const, gaps: [] };
+    const guessed = await seedLabelled();
+    guessed.vault.files.set(
+      guessed.path,
+      patchFrontmatter(guessed.vault.get(guessed.path), [['attendees', ['[[김가람 팀장]]']], ['attendees_inferred', true]], ['meeting_kind', 'meeting_kind_auto']),
+    );
+    const before = guessed.vault.get(guessed.path);
+    expect((await reRuleMeetingKind(guessed.deps, guessed.path, labelled)).written).toEqual([]);
+    expect(guessed.vault.get(guessed.path)).toBe(before);
+
+    const confirmed = await seedLabelled();
+    confirmed.vault.files.set(
+      confirmed.path,
+      patchFrontmatter(confirmed.vault.get(confirmed.path), [['attendees', ['[[김가람 팀장]]']], ['attendees_inferred', false]], ['meeting_kind', 'meeting_kind_auto']),
+    );
+    await reRuleMeetingKind(confirmed.deps, confirmed.path, labelled);
+    expect(kindOf(confirmed.vault, confirmed.path).meetingKind).toBe('팀장 리뷰');
   });
 
   it('reRuleMeetingKind with no decisive evidence leaves the note alone', async () => {

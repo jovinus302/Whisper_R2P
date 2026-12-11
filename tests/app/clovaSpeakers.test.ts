@@ -80,7 +80,7 @@ describe('clova speaker import', () => {
     const meetingText = s.vault.get(s.meetingPath)!;
     expect(meetingText).not.toContain('화자 1');
     expect(meetingText).toContain('[[김하늘]]');
-    expect(r.peopleCreated).toEqual(['이준']); // 김하늘 already has a note from the summary
+    expect(r.peopleCreated).toEqual(['김하늘', '이준']); // the summary's guessed attendees created no People notes
     expect(s.vault.files.has('R2P/People/이준.md')).toBe(true);
     expect(r.written).toContain(TP);
     expect(r.written).toContain(s.meetingPath);

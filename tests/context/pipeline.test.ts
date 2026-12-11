@@ -38,13 +38,13 @@ describe('processMeeting', () => {
     expect(r.summaryError).toBeNull();
     expect(r.warnings).toEqual([]);
 
-    // write order: transcript, meeting, people stubs, project note, index (registry), pack
+    // write order: transcript, meeting, project note, index (registry), pack (no People stub: the summary's attendees are guesses)
     const w = r.written;
     const at = (p: string) => w.indexOf(p);
     expect(at(TRANSCRIPT)).toBe(0);
     expect(at(MEETING)).toBe(1);
-    expect(at(`${ROOT}/People/이바다.md`)).toBeGreaterThan(1);
-    expect(at(PROJECT)).toBeGreaterThan(at(`${ROOT}/People/이바다.md`));
+    expect(at(`${ROOT}/People/이바다.md`)).toBe(-1);
+    expect(at(PROJECT)).toBeGreaterThan(1);
     expect(at(PACK)).toBeGreaterThan(at(PROJECT));
     expect(w.indexOf(INDEX)).toBeGreaterThan(at(PROJECT));
     expect(new Set(w).size).toBe(w.length);
