@@ -48,7 +48,8 @@ RULES
    made, not as something that was changed or approved.
 4. Attribution. Say who said what, using speaker names exactly as they appear in the transcript. Do not
    merge different speakers into one voice. If a transcript name matches a name in <people>, use the
-   <people> spelling.
+   <people> spelling. A name said TO someone (vocative, e.g. "<이름> 님 ...") identifies the listener, not the
+   speaker; never use it to attribute the line. Never name a 화자N speaker from <people>; keep the label.
 5. Action items: only concrete follow-ups someone took on or was assigned. A suggestion or idea ("~하면
    좋겠다", "~도 가능할 것 같다") is a topic point, not an action item, and so is anything said in a
    passage too garbled to understand. But a speaker stating what they themselves will do or deliver
@@ -78,6 +79,8 @@ RULES
       list it in "corrections" (heard, corrected, basis = which glossary entry, attendee or person it matches).
       Nothing else is a basis: not plausibility, "문맥상", general knowledge, your own idea of what was meant,
       or the same word being spelled one way elsewhere in the transcript.
+      For <people> entries a correction needs the full name, or the full given name, in the transcript; a single
+      shared syllable, a title alone or a shortened form is not enough.
    c) A term that looks mis-heard (not a real word or name, does not fit the topic, is spelled differently in
       different places, or resembles a known term without a listed entry to confirm it): KEEP it as heard and
       put "(표기 불확실)" right after it in every text field where it appears. Do not replace it with a plausible
@@ -97,7 +100,9 @@ RULES
    date if one was stated.
 10. summary: written LAST, 5-10 short lines, most important first, consistent with clarifications and
     decisions. No line may state a decision that is not in "decisions".
-11. attendees_detected: real person names that spoke or were clearly present (never labels like 화자1).
+11. attendees_detected: only names that appear as speaker names in the transcript or in <meeting> attendees
+    (never labels like 화자1). Never add a person only because they are mentioned, addressed or said to have
+    arrived.
     new_people: names of individual persons in attendees_detected or action owners that are not in <people>
     (never groups, roles or teams).
     new_project: only if the meeting is clearly about a project not in <projects>; otherwise null.

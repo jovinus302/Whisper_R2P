@@ -289,7 +289,12 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
   let attendees = realNames(meta.attendees);
   let attendeesInferred = false;
   if (attendees.length === 0 && summary) {
-    attendees = realNames(summary.attendeesDetected);
+    // only a person who really spoke (a real, non-화자N speaker label) is listed; a name merely read inside an
+    // utterance (addressed, mentioned, "arrived") is not evidence of presence
+    const spoke = new Set(
+      transcript.utterances.map((u) => normalizeForCompare((u.speaker ?? '').replace(/^\[\[|\]\]$/g, '').trim())),
+    );
+    attendees = realNames(summary.attendeesDetected).filter((n) => spoke.has(normalizeForCompare(n)));
     attendeesInferred = attendees.length > 0;
   }
 
@@ -453,7 +458,8 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
   findBlocks(meetingText, meetingPath); // self-check
 
   const owners = summary ? summary.actionItems.map((a) => a.owner).filter((o): o is string => o !== null && shouldLinkOwner(o)) : [];
-  const stubCandidates = realNames([...attendees, ...owners]).filter((n) => !input.people.includes(n));
+  // a guessed attendee never creates a People note
+  const stubCandidates = realNames([...(attendeesInferred ? [] : attendees), ...owners]).filter((n) => !input.people.includes(n));
 
   // ---------------- phase 2: writes in fixed order
   const written: string[] = [];

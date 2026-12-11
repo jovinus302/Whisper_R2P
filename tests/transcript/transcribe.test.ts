@@ -203,7 +203,7 @@ describe('roster notes and identity rule', () => {
       '화자2: 마지막',
       'Speaker rules: the same voice must keep the same label as in the list above. Never renumber existing speakers. Only when you hear a voice that matches none of the listed speakers, give it the next unused number. Never reuse a number for a different voice.',
       '',
-      'For any other word or name you cannot identify with confidence, write it the way it sounds. Never swap it for a different, better-known word that you merely guess was meant, and never invent a name.',
+      'For any other word or name you cannot identify with confidence, write it the way it sounds. Never swap it for a different, better-known word that you merely guess was meant, and never invent a name. Never write a person\'s name unless you clearly hear it in the audio.',
       '',
       'After the last transcript line, add a line containing only ===ROSTER=== and then one line for every speaker heard so far in the whole meeting (including the ones listed above):',
       '화자N — a short description (role, voice, what they talked about)',

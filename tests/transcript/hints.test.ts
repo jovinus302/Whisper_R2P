@@ -18,8 +18,17 @@ describe('buildTranscriptionPrompt hints', () => {
     expect(p).toContain('김가나, 이다라');
     expect(p).toContain('garbled or differently pronounced');
     expect(p).toContain('only where the audio really contains');
-    expect(p).toContain('do not add a listed name where nobody said it');
+    expect(p).toContain('a title alone');
+    expect(p).toContain('Never add a name where nobody said one.');
+    expect(p).toContain('This list contains no person names');
+    expect(p).toContain('Never write a person');
     expect(p).toContain('Keep the 화자N labels');
+  });
+
+  it('has no People block: a People name that is not in the hints never reaches the prompt', () => {
+    const p = buildTranscriptionPrompt({ ...base, glossary: ['AlphaDB'], attendees: [] }, 0);
+    expect(p).not.toContain('가나다 파트장');
+    expect(p).not.toContain('Meeting attendees');
   });
 
   it('trims, drops empty entries and case-insensitive duplicates, and caps the list', () => {

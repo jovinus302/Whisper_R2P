@@ -81,6 +81,7 @@ export function resummarizeMeeting(deps: AppDeps, meetingPath: string, opts: Res
     if (fm.movingFrom) throw new InvalidInputError(RESUMMARIZE_MOVING);
     if (!transcript || !doc.transcriptPath || transcript.utterances.length === 0) throw new InvalidInputError(RESUMMARIZE_NO_TRANSCRIPT);
 
+    const confirmed = fm.attendeesInferred ? [] : fm.attendees;
     const project = fm.project && fm.project !== UNSORTED_PROJECT ? fm.project : undefined;
     const meta: MeetingMeta = {
       title: fm.title,
@@ -89,12 +90,13 @@ export function resummarizeMeeting(deps: AppDeps, meetingPath: string, opts: Res
       ...(fm.durationMin ? { durationMin: fm.durationMin } : {}),
       // the project stays where it is (an Unsorted meeting stays Unsorted)
       project: project ?? UNSORTED_PROJECT,
-      attendees: fm.attendees,
+      // a guessed attendee list is re-derived, not promoted to a user-entered one
+      attendees: confirmed,
       ...(fm.sourceFile ? { sourceFile: fm.sourceFile } : {}),
       ...(fm.fingerprint ? { fingerprint: fm.fingerprint } : {}),
       autoTitle: false,
     };
-    const vocab = await vocabularyHints(deps, { project, attendees: fm.attendees, meetingFixes: fm.termFixes });
+    const vocab = await vocabularyHints(deps, { project, attendees: confirmed, meetingFixes: fm.termFixes });
     const final = await summarizeAndWrite(deps, {
       meta,
       transcript,

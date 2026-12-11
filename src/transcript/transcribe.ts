@@ -167,7 +167,9 @@ export function buildTranscriptionPrompt(hints: Omit<TranscribeHints, 'model'>, 
     L.push(
       `Meeting attendees: ${attendees.join(', ')}. Keep the 화자N labels (do not write names as labels), ` +
         'but when a spoken name (or a first name, or a name with a title) sounds like one of these, write it exactly ' +
-        'like this. Only use these spellings for names you actually hear; do not add a listed name where nobody said it.',
+        'like this. Only use these spellings for a name you clearly hear spoken in full or as the same given name; a ' +
+        'title alone (e.g. 파트장님, 상무님) or a merely similar-sounding name is not enough: write what you hear. ' +
+        'Never add a name where nobody said one.',
     );
   }
   const glossary = cleanTerms(hints.glossary);
@@ -176,7 +178,8 @@ export function buildTranscriptionPrompt(hints: Omit<TranscribeHints, 'model'>, 
     L.push(
       'Glossary of proper nouns, product names, team names and jargon used in this meeting. Whenever you hear one of ' +
         'these terms, including a slightly garbled or differently pronounced version of it, write it exactly like this: ' +
-        `${glossary.join(', ')}. Use a glossary spelling only where the audio really contains that term.`,
+        `${glossary.join(', ')}. Use a glossary spelling only where the audio really contains that term. ` +
+        'This list contains no person names; never use it to write a person\'s name.',
     );
   }
   const misheard = (hints.misheard ?? []).filter((m) => m.right.trim() !== '' && m.wrong.length > 0);
@@ -191,7 +194,8 @@ export function buildTranscriptionPrompt(hints: Omit<TranscribeHints, 'model'>, 
   L.push('');
   L.push(
     'For any other word or name you cannot identify with confidence, write it the way it sounds. Never swap it for a ' +
-      'different, better-known word that you merely guess was meant, and never invent a name.',
+      'different, better-known word that you merely guess was meant, and never invent a name. ' +
+      "Never write a person's name unless you clearly hear it in the audio.",
   );
 
   L.push('');

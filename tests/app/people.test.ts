@@ -113,11 +113,12 @@ describe('findPeopleUsage / delete / cleanup', () => {
 describe('rename everywhere', () => {
   it('previews counts, applies across two meetings, and one undo restores every file byte for byte', async () => {
     const s = await seed();
+    s.vault.files.set('R2P/People/김하늘.md', stub('김하늘')); // guessed attendees create no People notes
     const before = new Map(s.vault.files);
     const p = await previewPersonRename(s.deps, '이바다', '김하늘');
     expect(p.items).toHaveLength(2);
     expect(p.items.every((i) => i.skip === null && i.speaker === 2)).toBe(true);
-    expect(p.people).toBe('merge'); // 김하늘 already has a note from the summary
+    expect(p.people).toBe('merge'); // 김하늘 already has a note
     expect((await previewPersonRename(s.deps, '이바다', '정다솜')).people).toBe('create');
     expect(p.tooLargeForUndo).toBe(false);
 
@@ -130,7 +131,6 @@ describe('rename everywhere', () => {
     for (const path of [s.a, s.b]) {
       const text = s.vault.get(path);
       expect(text).not.toContain('이바다');
-      expect(text).toContain('[[김하늘]]');
     }
     expect(s.vault.get('R2P/Projects/알파/알파.md')).not.toContain('이바다');
     expect(s.vault.files.has('R2P/People/이바다.md')).toBe(false);

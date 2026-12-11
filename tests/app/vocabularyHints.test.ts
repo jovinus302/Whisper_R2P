@@ -36,9 +36,21 @@ describe('vocabularyHints', () => {
   it('orders: project glossary, entries with variants, other entries, projects, device list, people', async () => {
     const deps = await seed(new FakeVault(), { glossary: ['온보딩'] });
     const h = await vocabularyHints(deps, { project: '알파', attendees: ['김하늘'] });
-    expect(h.terms).toEqual(['스프린트', '델타', '감마', '알파', '온보딩', '이바다', '최민수']);
+    expect(h.terms).toEqual(['스프린트', '델타', '감마', '알파', '온보딩']);
+    // People are for the summarizer's <people> only, never transcription glossary terms
+    expect(h.people).toEqual(['최민수']); // (no stub for the pipeline's guessed attendee)
     expect(h.misheard).toEqual([{ right: '델타', wrong: ['델타파'] }]);
     expect(h.rules).toEqual([{ wrong: '델타파', right: '델타' }]);
+  });
+
+  it('keeps People names (e.g. with a title) out of terms', async () => {
+    const vault = new FakeVault();
+    const deps = await seed(vault);
+    vault.files.set('R2P/People/가나다 파트장.md', '---\ntype: person\n---\n');
+    const h = await vocabularyHints(deps, { project: '알파', attendees: [] });
+    expect(h.people).toContain('가나다 파트장');
+    expect(h.terms).not.toContain('가나다 파트장');
+    expect(h.terms.join(' ')).not.toContain('가나다');
   });
 
   it('puts the meeting-specific fixes first and skips invalid ones', async () => {
@@ -56,7 +68,7 @@ describe('vocabularyHints', () => {
     vault.armed = true;
     const h = await vocabularyHints(deps, { project: '알파', attendees: [] });
     expect(h.terms).toContain('감마');
-    expect(h.terms).not.toContain('최민수');
+    expect(h.people).toEqual([]);
   });
 
   it('caps misheard entries at 3 variants each and 20 entries', async () => {
