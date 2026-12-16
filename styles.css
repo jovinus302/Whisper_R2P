@@ -102,14 +102,16 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding-bottom: calc(16px + max(env(safe-area-inset-bottom, 0px), var(--r2p-sab, 0px)));
+  /* No bottom padding: the sticky footer carries its own, so it sits flush with the modal edge (no content peeking under it).
+     The modal max-height above already keeps it clear of the system bar. */
+  padding-bottom: 0;
 }
 .is-mobile .r2p-footer {
   position: sticky;
   bottom: 0;
   z-index: 1;
   margin-top: 12px;
-  padding: 8px 0 calc(8px + max(env(safe-area-inset-bottom, 0px), var(--r2p-sab, 0px)));
+  padding: 8px 0 calc(8px + env(safe-area-inset-bottom, 0px));
   background: var(--modal-background, var(--background-primary));
 }
 
@@ -742,7 +744,8 @@ span.r2p-spk-chip { cursor: default; }
 .r2p-syncbtn:disabled { opacity: .6; }
 
 /* 나누기 (split a transcript block) and the name chips of 화자 이름 지정 */
-.r2p-split-list { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; max-height: 55vh; overflow-y: auto; }
+/* Scoped to modals: the meeting screen's left list pane is also an .r2p-split-list and must not be capped. */
+.modal .r2p-split-list { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; max-height: 55vh; overflow-y: auto; }
 .r2p-split-piece { display: block; width: 100%; height: auto; min-height: 40px; padding: 8px 12px; text-align: left; white-space: normal; line-height: 1.5; }
 .r2p-split-piece.is-cut { border-top: 2px solid var(--interactive-accent); }
 .r2p-split-piece:disabled { opacity: 1; }
