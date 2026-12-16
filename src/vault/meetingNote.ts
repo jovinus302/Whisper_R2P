@@ -66,6 +66,7 @@ export function originLabel(origin: AnalysisOrigin): string {
 export function canonicalOriginLabel(origin: CanonicalOrigin): string {
   switch (origin.kind) {
     case 'pipeline':
+      if (origin.source === 'minutes') return origin.mode === 'verbatim' ? '가져온 회의록 (원문 그대로)' : `가져온 회의록 정리 (${oneLine(origin.model)})`;
       return oneLine(origin.model);
     case 'promoted':
       return `${originLabel(origin.from)}에서 승격`;
@@ -97,6 +98,11 @@ function isCanonicalOrigin(v: unknown): v is CanonicalOrigin {
 function canonicalHeader(origin: CanonicalOrigin): string {
   switch (origin.kind) {
     case 'pipeline':
+      if (origin.source === 'minutes') {
+        return origin.mode === 'verbatim'
+          ? `> [!abstract] 기준 정리본 · 가져온 회의록 (원문 그대로) · ${shortDateTime(origin.at)}`
+          : `> [!abstract] 기준 정리본 · 가져온 회의록 정리 · ${oneLine(origin.model)} · ${shortDateTime(origin.at)}`;
+      }
       return `> [!abstract] 기준 정리본 · ${oneLine(origin.model)} · ${shortDateTime(origin.at)}`;
     case 'promoted':
       return `> [!abstract] 기준 정리본 · ${originLabel(origin.from)} 에서 승격 · ${shortDateTime(origin.at)}`;
@@ -181,6 +187,8 @@ export function renderNewMeetingNote(input: NewMeetingNoteInput): string {
     ['attendees_inferred', input.attendeesInferred],
     ['tags', ['meeting']],
     ['transcript', input.transcriptName === null ? undefined : `[[${input.transcriptName}]]`],
+    ['source_kind', meta.sourceKind],
+    ['role_map', meta.roleMap && Object.keys(meta.roleMap).length > 0 ? Object.entries(meta.roleMap).map(([r, n]) => `${r}=${n}`) : undefined],
     ['source_file', meta.sourceFile],
     ['fingerprint', meta.fingerprint],
     ['transcription', input.transcription],
@@ -205,6 +213,18 @@ function str(v: unknown): string | null {
   if (typeof v === 'string') return v;
   if (typeof v === 'number') return String(v);
   return null;
+}
+
+function parseRoleMapList(items: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const it of items) {
+    const i = it.indexOf('=');
+    if (i <= 0) continue;
+    const role = it.slice(0, i).trim();
+    const name = it.slice(i + 1).trim();
+    if (role !== '' && name !== '') out[role] = name;
+  }
+  return out;
 }
 
 function strList(v: unknown): string[] {
@@ -242,6 +262,8 @@ export function parseMeetingNote(path: string, text: string): MeetingDoc {
     ...(str(d.suggested_project)?.trim() ? { suggestedProject: (str(d.suggested_project) as string).trim() } : {}),
     ...(d.summary_stale === 'speakers' ? { summaryStale: 'speakers' as const } : {}),
     ...(d.summary_speakers === 'generic' ? { summarySpeakers: 'generic' as const } : {}),
+    ...(d.source_kind === 'minutes' ? { sourceKind: 'minutes' as const } : {}),
+    ...(Array.isArray(d.role_map) && d.role_map.length > 0 ? { roleMap: parseRoleMapList(d.role_map.map((x) => String(x))) } : {}),
     attendees: strList(d.attendees).map((a) => unwikilink(a)),
     attendeesInferred: d.attendees_inferred === true,
     termFixes: Array.isArray(d.term_fixes) ? d.term_fixes.map((x) => String(x)) : [],

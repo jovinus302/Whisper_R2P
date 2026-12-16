@@ -101,6 +101,9 @@ export class HubModal extends Modal {
       case 'paste-transcript':
         this.actions.pasteTranscript();
         return;
+      case 'import-minutes':
+        this.actions.importMinutes();
+        return;
       case 'gpt-send':
         if (path) this.actions.gptSend(path);
         return;

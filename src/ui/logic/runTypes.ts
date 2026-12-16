@@ -47,6 +47,8 @@ export interface OutageView {
 
 export interface RunSnapshot {
   kind: RunKind;
+  /** The run imports already-written minutes (kind is 'pasted'). */
+  minutes: boolean;
   title: string;
   fileName: string | null;
   phase: 'running' | 'cancelling' | 'finished';

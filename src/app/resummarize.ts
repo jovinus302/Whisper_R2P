@@ -65,6 +65,7 @@ export function checkSummaryRedo(doc: MeetingDoc, transcript: Transcript | null,
   const missing = transcript ? genericSpeakerLabels(transcript) : [];
   const block = (b: RedoBlock): RedoCheck => ({ auto: false, block: b, missing });
   if (!transcript || !doc.transcriptPath || transcript.utterances.length === 0) return block('no-transcript');
+  if (fm.sourceKind === 'minutes') return block('not-generic');
   if (fm.movingFrom) return block('moving');
   if (fm.summarySpeakers !== 'generic') return block('not-generic');
   if (missing.length > 0) return block('names-missing');
@@ -95,6 +96,7 @@ export function resummarizeMeeting(deps: AppDeps, meetingPath: string, opts: Res
       ...(fm.sourceFile ? { sourceFile: fm.sourceFile } : {}),
       ...(fm.fingerprint ? { fingerprint: fm.fingerprint } : {}),
       autoTitle: false,
+      ...(fm.sourceKind === 'minutes' ? { sourceKind: 'minutes' as const, minutesMode: 'restructure' as const, ...(fm.roleMap ? { roleMap: fm.roleMap } : {}) } : {}),
     };
     const vocab = await vocabularyHints(deps, { project, attendees: confirmed, meetingFixes: fm.termFixes });
     const final = await summarizeAndWrite(deps, {

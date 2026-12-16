@@ -12,3 +12,5 @@ export * from './prompts/meetingKind';
 export * from './meetingKind';
 export * from './prompts/qaSplit';
 export * from './qaSplit';
+export * from './prompts/minutes';
+export * from './restructureMinutes';

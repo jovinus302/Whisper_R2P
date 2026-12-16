@@ -198,6 +198,14 @@
 .r2p-hero { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 16px; }
 .r2p-side .r2p-hero { grid-template-columns: 1fr; }
 .r2p-w-narrow .r2p-hero { grid-template-columns: 1fr; }
+.r2p-minutes-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 12px; }
+.is-minutes .r2p-utt, .r2p-app.r2p-touch .is-minutes .r2p-utt { grid-template-columns: minmax(0, 1fr); content-visibility: visible; }
+.r2p-hero > .r2p-bigbtn:nth-child(3):last-child { grid-column: 1 / -1; }
+.r2p-datetime-split { display: flex; gap: 8px; }
+.r2p-datetime-split > input { flex: 1 1 0; min-width: 0; }
+.r2p-mode-field .r2p-radio-row { display: flex; gap: 8px; align-items: flex-start; margin: 4px 0; }
+.r2p-mode-field .r2p-radio-row input { margin-top: 4px; flex: none; }
+.r2p-inline-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
 .r2p-bigbtn { min-height: 52px; height: auto; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: var(--font-ui-medium); white-space: normal; }
 .r2p-banner { padding: 10px 12px; margin: 0 0 12px; border-radius: var(--radius-m); background: var(--background-secondary); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .r2p-jobs { margin: 0 0 16px; }

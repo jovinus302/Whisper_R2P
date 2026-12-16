@@ -22,3 +22,4 @@ export * from './kindBackfill';
 export * from './qaSplit';
 export * from './qaSplitLog';
 export * from './qaManualLog';
+export * from './processMinutes';

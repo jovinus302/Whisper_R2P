@@ -4,6 +4,7 @@ import { countdownText, etaText, gapNote, outageGaveUpText, outageText, outcomeH
 
 const snap = (o: Partial<RunSnapshot>): RunSnapshot => ({
   kind: 'recording',
+  minutes: false,
   title: 't',
   fileName: 'f.m4a',
   phase: 'running',

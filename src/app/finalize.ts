@@ -51,6 +51,8 @@ export interface FinalizeInput {
   force?: boolean;
   /** The transcript is the note's own current one (a re-summary): speaker names are not carried over. */
   currentTranscript?: boolean;
+  /** Minutes import: the raw original text (kept as written by a verbatim import). */
+  minutesText?: string;
   /** Called with the fresh summary before notes are written. */
   onSummary?: (s: StoredSummary) => Promise<void>;
   onStage?: (stage: FinalizeStage) => void;
@@ -134,6 +136,7 @@ export async function summarizeAndWrite(deps: AppDeps, input: FinalizeInput): Pr
       reprocessPath: input.reprocessPath ?? null,
       force: !!input.force,
       currentTranscript: !!input.currentTranscript,
+      ...(input.minutesText !== undefined ? { minutesText: input.minutesText } : {}),
       glossary: input.glossary ?? deps.settings.glossary,
       kinds,
       userNames,

@@ -20,6 +20,7 @@ import {
   assertReprocessable,
   genericSpeakerLabels,
   listPeople,
+  minutesText,
   normalizeForCompare,
   normalizeRoot,
   normalizeSummary,
@@ -38,6 +39,7 @@ import { classifyProject } from '../llm/classify';
 import { proposeContextUpdate } from '../llm/contextUpdate';
 import type { ContextProposal } from '../llm/contextUpdate';
 import { summarizeMeeting } from '../llm/summarize';
+import { restructureMinutes } from '../llm/restructureMinutes';
 import { cleanMeetingTitle } from '../llm/meetingTitle';
 import { writeIndex } from './indexNote';
 import { isLaterMeeting, latestMeetingName } from './meetingOrder';
@@ -70,6 +72,8 @@ export interface ProcessMeetingInput {
   userNames?: string[];
   /** The transcript IS the note's own current transcript (a re-summary): no speaker names to carry over. */
   currentTranscript?: boolean;
+  /** Minutes import: the raw original text (the verbatim canonical keeps it as written). */
+  minutesText?: string;
 }
 
 /** Thrown when a run is cancelled before the meeting note was written. */
@@ -344,9 +348,14 @@ export async function runMeetingPipeline(deps: NotesDeps, input: RunMeetingInput
   // Fail before any model call when the note cannot be reprocessed.
   const existing = input.reprocessPath ? await assertReprocessable(vault, input.reprocessPath, !!input.force) : null;
 
+  // Imported minutes: the transcript note holds the original as one speaker-less block (nothing to carry over).
+  const minutes = input.meta.sourceKind === 'minutes';
+  // Verbatim = no model call; only for a new note (a re-run always restructures).
+  const verbatim = minutes && input.meta.minutesMode === 'verbatim' && !existing;
+
   // Carry speaker names over from the note's transcript: a fresh transcription may number the labels differently.
   let transcript = input.transcript;
-  if (existing && !input.currentTranscript) {
+  if (existing && !input.currentTranscript && !minutes) {
     const prev = await readTranscriptForMeeting(vault, root, existing);
     if (prev) {
       const m = inferSpeakerMapping(prev, transcript);
@@ -367,7 +376,7 @@ export async function runMeetingPipeline(deps: NotesDeps, input: RunMeetingInput
   // Before the summary only a user-typed title counts; the final title is known after it (re-ruled below).
   const earlyKindRule = kinds ? ruleKind(kinds.kinds, kindEv, kindMe, input.meta.autoTitle ? null : input.meta.title) : null;
   const manualExisting = existing?.frontmatter.meetingKind != null && !existing.frontmatter.meetingKindAuto;
-  const needKindLlm = !!kinds && kinds.kinds.length > 0 && !manualExisting && !input.meta.kind?.trim() && earlyKindRule?.kind === null;
+  const needKindLlm = !!kinds && kinds.kinds.length > 0 && !manualExisting && !input.meta.kind?.trim() && earlyKindRule?.kind === null && !verbatim;
   let kindGuess: { kind: string; confidence: 'high' | 'medium' | 'low' } | null = null;
 
   let choice: ProjectChoice;
@@ -391,6 +400,22 @@ export async function runMeetingPipeline(deps: NotesDeps, input: RunMeetingInput
     kindGuess = input.reuse.kindGuess ?? null;
     warnings.push(...input.reuse.warnings);
     reused = true;
+  } else if (verbatim) {
+    throwIfCancelled();
+    const projects = await listProjects(vault, root);
+    const requested = input.meta.project?.trim() ?? '';
+    choice =
+      requested !== ''
+        ? choiceFromMeta(projects, requested, '사용자가 지정한 프로젝트')
+        : {
+            project: UNSORTED_PROJECT,
+            isNew: false,
+            method: 'fallback',
+            confidence: null,
+            reason: '원문 그대로 가져온 회의록: 자동 분류 안 함',
+          };
+    summary = null;
+    summaryModel = 'verbatim';
   } else {
     throwIfCancelled();
     input.onStage?.('summarize');
@@ -406,7 +431,7 @@ export async function runMeetingPipeline(deps: NotesDeps, input: RunMeetingInput
       existing ? { excludeMeeting: existing.name } : {},
     );
     try {
-      const r = await summarizeMeeting(llm, {
+      const summarizeInput = {
         transcript,
         meta: input.meta,
         context,
@@ -415,7 +440,8 @@ export async function runMeetingPipeline(deps: NotesDeps, input: RunMeetingInput
         ...(input.glossary && input.glossary.length > 0 ? { glossary: input.glossary } : {}),
         kinds: needKindLlm && kinds ? kinds.kinds : [],
         userName: userNames[0] ?? null,
-      });
+      };
+      const r = minutes ? await restructureMinutes(llm, summarizeInput) : await summarizeMeeting(llm, summarizeInput);
       summary = r.summary;
       kindGuess = r.kindGuess;
       summaryModel = r.model;
@@ -439,7 +465,7 @@ export async function runMeetingPipeline(deps: NotesDeps, input: RunMeetingInput
   }
 
   // Reprocessing must not replace a good summary with a placeholder: stop before anything is written.
-  if (existing && summary === null && summaryError) throw summaryError;
+  if ((existing || (minutes && !verbatim)) && summary === null && summaryError) throw summaryError;
 
   // Unsorted: offer the summary's project suggestion (informational; never filed automatically).
   if (choice.project === UNSORTED_PROJECT && !choice.suggestedProject && summary?.newProject) {
@@ -490,7 +516,8 @@ export async function runMeetingPipeline(deps: NotesDeps, input: RunMeetingInput
     reprocessPath: input.reprocessPath ?? null,
     force: !!input.force,
     people,
-    saveTranscript: config.saveTranscript,
+    saveTranscript: config.saveTranscript || minutes,
+    ...(verbatim ? { verbatimMarkdown: input.minutesText ?? minutesText(transcript) } : {}),
     priorActions,
     now,
   });
@@ -501,7 +528,7 @@ export async function runMeetingPipeline(deps: NotesDeps, input: RunMeetingInput
   let contextResult: ContextWriteResult | null = null;
 
   // The note exists now, so a late cancel only skips the optional project-context update.
-  const wantsContext = choice.project !== UNSORTED_PROJECT && meeting.summary !== null;
+  const wantsContext = choice.project !== UNSORTED_PROJECT && (meeting.summary !== null || verbatim);
   if (wantsContext && cancelled()) {
     warnings.push('취소 요청으로 프로젝트 맥락 갱신을 건너뛰었습니다 (회의 노트는 저장됨).');
   } else if (wantsContext) {
@@ -526,7 +553,7 @@ export async function runMeetingPipeline(deps: NotesDeps, input: RunMeetingInput
   // not extract again: what was said is unchanged, speaker edits already reached the signal note (src/app/speakers.ts),
   // and a second extraction would repeat every review call. The review backfill re-analyses a meeting on request.
   const summarizedBefore = !!existing?.canonical && existing.canonical.origin.kind !== 'placeholder' && existing.canonical.markdown.trim() !== '';
-  const wantsReview = config.reviewIntel?.enabled === true && meeting.summary !== null && !(input.currentTranscript && summarizedBefore);
+  const wantsReview = config.reviewIntel?.enabled === true && !minutes && meeting.summary !== null && !(input.currentTranscript && summarizedBefore);
   if (wantsReview && cancelled()) {
     warnings.push('취소 요청으로 리뷰 신호 분석을 건너뛰었습니다 (회의 노트는 저장됨).');
   } else if (wantsReview && meeting.summary !== null) {

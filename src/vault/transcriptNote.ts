@@ -42,6 +42,33 @@ export function unescapeTextLine(line: string): string {
   return line.startsWith('\\') && looksStructural(line) ? line.slice(1) : line;
 }
 
+export const MINUTES_MODEL = 'minutes';
+
+export function isMinutesTranscript(t: Transcript | null): boolean {
+  return !!t && t.model === MINUTES_MODEL;
+}
+
+/** BOM and CRLF removed, trailing spaces/tabs of each line and leading/trailing blank lines trimmed. */
+export function normalizeMinutesText(text: string): string {
+  return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').replace(/^\n+|\n+$/g, '');
+}
+
+/** Minutes -> transcript: ONE speaker-less utterance at 0 s holding the whole text verbatim. */
+export function minutesTranscript(text: string): Transcript {
+  const t = normalizeMinutesText(text);
+  return {
+    utterances: t === '' ? [] : [{ startSec: 0, speaker: null, text: t }],
+    durationSec: 0,
+    model: MINUTES_MODEL,
+    source: 'import',
+    gaps: [],
+  };
+}
+
+export function minutesText(t: Transcript): string {
+  return normalizeMinutesText(t.utterances.map((u) => u.text).join('\n'));
+}
+
 function gapLine(g: TranscriptGap): string {
   const reason = oneLine(g.reason);
   return `> [!warning] ${formatHms(g.startSec)}–${formatHms(g.endSec)} 전사 실패${reason !== '' ? ` (${reason})` : ''}`;
@@ -59,6 +86,13 @@ export function renderTranscriptNote(input: TranscriptNoteInput): string {
     ['duration_min', Math.round(t.durationSec / 60)],
     ['fingerprint', input.fingerprint === null ? undefined : input.fingerprint],
   ]);
+
+  if (isMinutesTranscript(t)) {
+    const body = minutesText(t);
+    const lines = body === '' ? [] : body.split('\n').map(escapeTextLine);
+    const title = oneLine(input.title) || input.meetingName;
+    return `${fm}# ${title} (회의록 원문)\n\n${lines.length > 0 ? `**[00:00:00]**\n${lines.join('\n')}\n` : ''}`;
+  }
 
   const gaps = [...t.gaps].sort((a, b) => a.startSec - b.startSec);
   let gi = 0;
@@ -105,9 +139,11 @@ export function parseTranscriptNote(text: string): Transcript {
   const d = fm.data;
   const utterances: Utterance[] = [];
   const gaps: TranscriptGap[] = [];
+  const minutes = d.model === MINUTES_MODEL;
   let cur: { startSec: number; speaker: string | null; lines: string[] } | null = null;
   const close = (): void => {
     if (cur) {
+      if (minutes) while (cur.lines.length > 0 && cur.lines[cur.lines.length - 1].trim() === '') cur.lines.pop();
       utterances.push({ startSec: cur.startSec, speaker: cur.speaker, text: cur.lines.join('\n') });
       cur = null;
     }
@@ -126,7 +162,10 @@ export function parseTranscriptNote(text: string): Transcript {
       gaps.push({ startSec: parseHms(g[1]) ?? 0, endSec: parseHms(g[2]) ?? 0, reason: g[3] ?? '' });
       continue;
     }
-    if (line.trim() === '') continue;
+    if (line.trim() === '') {
+      if (minutes && cur) (cur as { lines: string[] }).lines.push('');
+      continue;
+    }
     if (cur) (cur as { lines: string[] }).lines.push(unescapeTextLine(line));
   }
   close();
@@ -290,6 +329,7 @@ export interface TranscriptLineOptions {
 }
 
 export function renderTranscriptLines(t: Transcript, opts: TranscriptLineOptions = {}): string {
+  if (isMinutesTranscript(t) && !(opts.speakers && opts.speakers.length > 0)) return minutesText(t);
   const from = opts.fromSec ?? -Infinity;
   const to = opts.toSec ?? Infinity;
   const speakers = opts.speakers && opts.speakers.length > 0 ? new Set(opts.speakers) : null;

@@ -3,6 +3,7 @@ import { loadMeetingDetail, type MeetingDetail } from '../../app/meetingReadMode
 import { NoteNotFoundError, UNSORTED_PROJECT, normalizeForCompare } from '../../vault';
 import type { WidthClass } from '../logic/layout';
 import { formatMeetingDate, formatMinutes } from '../logic/meetingRows';
+import { redoLabel } from '../logic/minutesForm';
 import { TAB_LABELS, tabStates, type MeetingTab, type Route } from '../logic/route';
 import { avatarLabels } from '../logic/avatar';
 import { UNKNOWN_SPEAKER, speakerColorMap, type UtteranceRow } from '../logic/transcriptRows';
@@ -192,8 +193,9 @@ export class MeetingScreen implements Screen {
     }
     if (d) m.addItem((i) => i.setTitle('말로 고치기').setIcon('wand-2').onClick(() => this.openAssistant()));
     if (d) m.addItem((i) => i.setTitle('용어 고치기').setIcon('spell-check').onClick(() => this.openFix(null, null)));
-    if (d?.transcript && !d.doc.frontmatter.movingFrom) m.addItem((i) => i.setTitle('클로바 화자 가져오기').setIcon('users').onClick(() => this.openClovaSpeakers()));
-    if (d?.transcript && !d.doc.frontmatter.movingFrom) m.addItem((i) => i.setTitle('요약 다시 만들기').setIcon('rotate-cw').onClick(() => this.resummarize()));
+    const minutes = d?.doc.frontmatter.sourceKind === 'minutes';
+    if (d?.transcript && !d.doc.frontmatter.movingFrom && !minutes) m.addItem((i) => i.setTitle('클로바 화자 가져오기').setIcon('users').onClick(() => this.openClovaSpeakers()));
+    if (d?.transcript && !d.doc.frontmatter.movingFrom) m.addItem((i) => i.setTitle(d ? redoLabel(d.doc) : '요약 다시 만들기').setIcon('rotate-cw').onClick(() => this.resummarize()));
     m.addItem((i) => i.setTitle('새로고침').setIcon('refresh-cw').onClick(() => void this.load(true)));
     if (d) {
       m.addSeparator();
@@ -459,7 +461,7 @@ export class MeetingScreen implements Screen {
       for (const s of states) {
         const b = tabs.createEl('button', {
           cls: 'r2p-tab',
-          text: TAB_LABELS[s.tab],
+          text: s.tab === 'transcript' && d.doc.frontmatter.sourceKind === 'minutes' ? '원문' : TAB_LABELS[s.tab],
           attr: { role: 'tab', type: 'button', 'data-tab': s.tab, 'aria-selected': String(s.tab === active), tabindex: s.tab === active ? '0' : '-1' },
         });
         if (!s.enabled) {
@@ -521,7 +523,7 @@ export class MeetingScreen implements Screen {
       this.transcript = new TranscriptTab(this.ctx, d, {
         onSpeaker: (evt, label, row) => this.openSpeaker(evt, label, row),
         onFixTerm: (row, selected) => this.openFix(row, selected),
-        onSuggestSplit: () => this.suggestSplit(),
+        onSuggestSplit: d.doc.frontmatter.sourceKind === 'minutes' ? undefined : () => this.suggestSplit(),
         avatars: this.avatars,
       });
       this.transcript.render(pane, { renderAll: (this.scrollPos.get('transcript') ?? 0) > 0 && keep !== null, query: keep?.query });
@@ -598,10 +600,15 @@ export class MeetingScreen implements Screen {
   private resummarize(): void {
     if (!this.detail || this.editing > 0) return;
     this.noteWrite();
-    void runResummarize(this.ctx.host, this.route.path, () => {
-      this.noteWrite();
-      void this.load(true);
-    });
+    void runResummarize(
+      this.ctx.host,
+      this.route.path,
+      () => {
+        this.noteWrite();
+        void this.load(true);
+      },
+      { label: redoLabel(this.detail.doc) },
+    );
   }
 
   private openClovaSpeakers(): void {

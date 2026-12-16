@@ -28,6 +28,8 @@ export interface MeetingRow {
   speakersGeneric?: boolean;
   /** `attendees_inferred: true`: the attendee list is a guess (not counted in person usage). */
   attendeesInferred?: boolean;
+  /** `source_kind: minutes`: imported from already-written minutes (home pill "회의록"). */
+  minutes?: true;
   mtime: number;
 }
 
@@ -79,6 +81,7 @@ export function buildMeetingRow(
     kindAuto: kind !== null && fm.meeting_kind_auto === true,
     ...(fm.summary_speakers === 'generic' ? { speakersGeneric: true } : {}),
     ...(fm.attendees_inferred === true ? { attendeesInferred: true } : {}),
+    ...(fm.source_kind === 'minutes' ? { minutes: true as const } : {}),
     mtime: f.mtime,
   };
 }

@@ -11,6 +11,8 @@ export interface MeetingFormValues {
   project: string;
   attendees: string[];
   startedAt: Date;
+  /** Split date/time mode only: false when the time field is empty (startedAt is then the date at 00:00 local). */
+  timeKnown?: boolean;
 }
 
 const AUTO = '__auto__';
@@ -23,12 +25,15 @@ export class MeetingForm {
   private newProjectEl!: HTMLInputElement;
   private attendeesEl!: HTMLInputElement;
   private dateEl!: HTMLInputElement;
+  private timeEl: HTMLInputElement | null = null;
+  private dateDirty = false;
+  private titleDirty = false;
   private suggestEl!: HTMLElement;
   private prefilledTitle: string | null = null;
 
   constructor(
     private readonly deps: AppDeps,
-    private readonly defaults: { title: string; startedAt: Date },
+    private readonly defaults: { title: string; startedAt: Date; splitDateTime?: boolean },
   ) {}
 
   render(el: HTMLElement): void {
@@ -39,6 +44,7 @@ export class MeetingForm {
     };
     this.titleEl = row('제목').createEl('input', { type: 'text', placeholder: '비워 두면 회의 내용으로 제목을 정합니다' });
     this.titleEl.value = this.defaults.title;
+    this.titleEl.addEventListener('input', () => (this.titleDirty = true));
 
     const pr = row('프로젝트');
     this.projectEl = pr.createEl('select');
@@ -57,8 +63,20 @@ export class MeetingForm {
     this.attendeesEl = ar.createEl('input', { type: 'text', placeholder: '예: 김하늘, 이바다' });
     this.suggestEl = ar.createDiv({ cls: 'r2p-chips' });
 
-    this.dateEl = row('일시').createEl('input', { type: 'datetime-local' });
-    this.dateEl.value = localDateTimeInputValue(this.defaults.startedAt);
+    if (this.defaults.splitDateTime) {
+      const dr = row('일시');
+      const pair = dr.createDiv({ cls: 'r2p-datetime-split' });
+      this.dateEl = pair.createEl('input', { type: 'date' });
+      this.dateEl.value = localDateTimeInputValue(this.defaults.startedAt).slice(0, 10);
+      this.timeEl = pair.createEl('input', { type: 'time' });
+      this.timeEl.value = '';
+      dr.createDiv({ cls: 'r2p-hint', text: '시간은 모르면 비워 두세요.' });
+      this.timeEl.addEventListener('input', () => (this.dateDirty = true));
+    } else {
+      this.dateEl = row('일시').createEl('input', { type: 'datetime-local' });
+      this.dateEl.value = localDateTimeInputValue(this.defaults.startedAt);
+    }
+    this.dateEl.addEventListener('input', () => (this.dateDirty = true));
 
     void this.loadChoices();
   }
@@ -115,17 +133,51 @@ export class MeetingForm {
   }
 
   setDate(d: Date): void {
-    if (this.dateEl) this.dateEl.value = localDateTimeInputValue(d);
+    if (!this.dateEl) return;
+    if (this.timeEl) {
+      const v = localDateTimeInputValue(d);
+      this.dateEl.value = v.slice(0, 10);
+      this.timeEl.value = v.slice(11, 16);
+    } else this.dateEl.value = localDateTimeInputValue(d);
+  }
+
+  /** Split mode: sets the date and the time (null = empty). */
+  setDateParts(date: string, time: string | null): void {
+    if (!this.dateEl) return;
+    this.dateEl.value = date;
+    if (this.timeEl) this.timeEl.value = time ?? '';
+  }
+
+  /** The user edited the date or time field themselves. */
+  dateTouched(): boolean {
+    return this.dateDirty;
+  }
+
+  /** The user typed in the title field themselves. */
+  titleTouched(): boolean {
+    return this.titleDirty;
+  }
+
+  /** A title read from the document: fills the field unless the user typed one; it counts as the user's own (not auto). */
+  setTitleDetected(title: string): void {
+    if (!this.titleEl || this.titleDirty) return;
+    this.titleEl.value = title;
+    this.prefilledTitle = null;
   }
 
   disable(disabled: boolean): void {
-    for (const e of [this.titleEl, this.projectEl, this.newProjectEl, this.attendeesEl, this.dateEl]) e.disabled = disabled;
+    for (const e of [this.titleEl, this.projectEl, this.newProjectEl, this.attendeesEl, this.dateEl, this.timeEl]) if (e) e.disabled = disabled;
   }
 
   values(): MeetingFormValues {
     const v = this.projectEl.value;
     const project = v === AUTO ? '' : v === NEW ? this.newProjectEl.value.trim() : v;
-    const parsed = this.dateEl.value ? new Date(this.dateEl.value) : new Date();
+    let timeKnown: boolean | undefined;
+    let parsed: Date;
+    if (this.timeEl) {
+      timeKnown = this.timeEl.value !== '';
+      parsed = this.dateEl.value ? new Date(`${this.dateEl.value}T${timeKnown ? this.timeEl.value : '00:00'}`) : new Date();
+    } else parsed = this.dateEl.value ? new Date(this.dateEl.value) : new Date();
     const title = this.titleEl.value.trim();
     return {
       title,
@@ -133,6 +185,7 @@ export class MeetingForm {
       project,
       attendees: parseAttendees(this.attendeesEl.value),
       startedAt: Number.isNaN(parsed.getTime()) ? new Date() : parsed,
+      ...(timeKnown !== undefined ? { timeKnown } : {}),
     };
   }
 }

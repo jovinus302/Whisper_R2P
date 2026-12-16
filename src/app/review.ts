@@ -175,6 +175,8 @@ export interface ReviewBackfillItem {
   skip: string | null;
 }
 
+const MINUTES_REVIEW_SKIP = '가져온 회의록은 리뷰 신호를 분석하지 않습니다';
+
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 
 /** Every meeting, newest first, with what the backfill would do. */
@@ -199,7 +201,12 @@ export async function previewReviewBackfill(
     try {
       const doc = await readMeetingDoc(deps.vault, ref.path);
       const c = doc.canonical;
-      const skip = !c || c.origin.kind === 'placeholder' || c.markdown.trim() === '' ? '정리본이 없는 회의입니다' : null;
+      const skip =
+        doc.frontmatter.sourceKind === 'minutes'
+          ? MINUTES_REVIEW_SKIP
+          : !c || c.origin.kind === 'placeholder' || c.markdown.trim() === ''
+            ? '정리본이 없는 회의입니다'
+            : null;
       out.push({
         path: ref.path,
         name: ref.name,
@@ -262,6 +269,10 @@ export async function runReviewBackfill(
     try {
       const doc = await readMeetingDoc(rec.vault, path);
       const c = doc.canonical;
+      if (doc.frontmatter.sourceKind === 'minutes') {
+        res.failed.push({ path, reason: MINUTES_REVIEW_SKIP });
+        continue;
+      }
       if (!c || c.origin.kind === 'placeholder' || c.markdown.trim() === '') {
         res.failed.push({ path, reason: '정리본이 없는 회의입니다' });
         continue;

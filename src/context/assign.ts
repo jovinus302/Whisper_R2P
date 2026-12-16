@@ -248,7 +248,7 @@ export async function moveMeetingProject(
         fromNowEmptyAuto,
       };
     }
-    if (doc.canonical?.origin.kind === 'pipeline') {
+    if (doc.canonical?.origin.kind === 'pipeline' && doc.canonical.origin.source !== 'minutes') {
       warnings.push(`요약은 ‘${from}’ 프로젝트 맥락을 참고해 만들어졌습니다. 내용이 어색하면 회의를 다시 정리해 주세요.`);
     }
   }

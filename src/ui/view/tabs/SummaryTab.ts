@@ -9,7 +9,7 @@ import { REDO_PROGRESS } from '../../SummaryRedoScheduler';
 import { actionDoneNotice, actionMeta, summaryBlocks, type SummaryBlock, type SummaryLine } from '../../logic/summaryView';
 import { formatClock } from '../../logic/transcriptRows';
 import { noticeError, renderError } from '../../util';
-import { emptyState, textButton } from '../dom';
+import { emptyState, pill, textButton } from '../dom';
 import type { ScreenContext } from '../types';
 
 const STALE_SPEAKERS_TEXT = '화자를 바꾼 뒤 요약을 다시 만들지 않았습니다.';
@@ -44,6 +44,7 @@ export class SummaryTab {
     const { detail, ctx } = this;
     el.empty();
     this.renderBanner(el);
+    this.renderMinutesBar(el);
     const c = detail.doc.canonical;
     if (c === null) {
       emptyState(el, '정리본이 없습니다.', '노트를 열어 상태를 확인해 주세요.');
@@ -78,6 +79,37 @@ export class SummaryTab {
       card.style.order = String(i);
       this.renderBlock(card, b, today);
     });
+  }
+
+  /** Imported minutes: a pill (and, for a verbatim import, the button that structures it). */
+  private renderMinutesBar(el: HTMLElement): void {
+    const doc = this.detail.doc;
+    if (doc.frontmatter.sourceKind !== 'minutes') return;
+    const o = doc.canonical?.origin;
+    const verbatim = !!o && o.kind === 'pipeline' && o.mode === 'verbatim';
+    const bar = el.createDiv({ cls: 'r2p-minutes-bar' });
+    pill(bar, '가져온 회의록', 'muted');
+    if (verbatim) pill(bar, '원문 그대로', 'muted');
+    const manual = this.hooks.onResummarize;
+    if (verbatim && manual && !this.hooks.redo.manualRunning) {
+      textButton(
+        bar,
+        '구조화하기',
+        () => {
+          if (doc.frontmatter.status !== 'reviewed') {
+            manual();
+            return;
+          }
+          void confirmModal(this.ctx.host.app, {
+            title: '구조화하기',
+            body: '이 회의는 ‘검토 완료’로 표시돼 있습니다. 원문을 정리해 요약으로 바꿀까요? 지금 내용은 정리 이력에 남습니다.',
+            ok: '구조화하기',
+            cancel: '취소',
+          }).then((ok) => (ok ? manual() : undefined));
+        },
+        { icon: 'wand-2', cta: true },
+      );
+    }
   }
 
   /** One banner at most: running, scheduled, "all named but not re-made", names missing, or out of date. */

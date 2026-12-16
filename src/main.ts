@@ -329,6 +329,7 @@ export default class R2PPlugin extends Plugin implements ViewHost {
     });
     this.addCommand({ id: 'r2p-process-recording', name: '녹음 처리', callback: () => a.processRecording() });
     this.addCommand({ id: 'r2p-paste-transcript', name: '전사문 붙여넣어 정리', callback: () => a.pasteTranscript() });
+    this.addCommand({ id: 'r2p-import-minutes', name: '회의록 가져오기', callback: () => a.importMinutes() });
     if (typeof __R2P_VOICE_BENCH__ !== 'undefined' && __R2P_VOICE_BENCH__) {
       // Stage B spike build only (R2P_VOICE_BENCH=1): benchmark of the voice runtime, driven over CDP or the command palette.
       const bench = (o: BenchOptions) => runVoiceBench(this.app, o);

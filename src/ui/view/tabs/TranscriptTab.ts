@@ -1,5 +1,6 @@
 import { Notice, setIcon } from 'obsidian';
 import type { MeetingDetail } from '../../../app/meetingReadModel';
+import { isMinutesTranscript } from '../../../vault';
 import { sharePercent } from '../../logic/speakers';
 import {
   UNKNOWN_SPEAKER,
@@ -66,6 +67,7 @@ export class TranscriptTab {
   private fixBar: HTMLElement | null = null;
   private selCache: { row: number; text: string; at: number } | null = null;
   private selListening = false;
+  private minutes = false;
   private ranging: ((row: UtteranceRow, evt: MouseEvent) => void) | null = null;
   private rangeBar: HTMLElement | null = null;
   private readonly onRangeKey = (e: KeyboardEvent): void => {
@@ -152,6 +154,8 @@ export class TranscriptTab {
     this.rootEl = el;
     el.empty();
     const t = this.detail.transcript;
+    this.minutes = isMinutesTranscript(t);
+    el.toggleClass('is-minutes', this.minutes);
     if (t === null || t.utterances.length === 0) {
       emptyState(el, '전사 노트가 없습니다.', '녹음을 처리하면 전사가 이곳에 표시됩니다.');
       textButton(el, '노트 열기', () => this.ctx.host.actions.openNoteFile(this.detail.doc.path));
@@ -162,7 +166,7 @@ export class TranscriptTab {
     this.rowEls = new Array<HTMLElement | null>(this.items.length).fill(null);
 
     this.buildToolbar(el);
-    this.buildLegend(el);
+    if (!this.minutes) this.buildLegend(el);
     this.fixBar = el.createDiv({ cls: 'r2p-fixbar r2p-hidden' });
     this.fixing = false;
     this.fixBar.createSpan({ text: '고칠 단어가 있는 발언을 누르세요.' });
@@ -189,7 +193,11 @@ export class TranscriptTab {
     this.searchInput = searchWrap.createEl('input', {
       type: 'search',
       cls: 'r2p-search',
-      attr: { placeholder: '전사에서 찾기', enterkeyhint: 'search', 'aria-label': '전사에서 찾기' },
+      attr: {
+        placeholder: this.minutes ? '원문에서 찾기' : '전사에서 찾기',
+        enterkeyhint: 'search',
+        'aria-label': this.minutes ? '원문에서 찾기' : '전사에서 찾기',
+      },
     });
     this.searchInput.addEventListener('input', () => {
       if (this.searchTimer !== null) window.clearTimeout(this.searchTimer);
@@ -215,7 +223,7 @@ export class TranscriptTab {
       textButton(bar, '용어 고치기', () => this.startFix(), { icon: 'spell-check', cls: 'r2p-ttool-btn' });
       this.listenSelection();
     }
-    if (this.hooks.onSuggestSplit && this.ctx.host.settings.qaSplitSuggest) {
+    if (!this.minutes && this.hooks.onSuggestSplit && this.ctx.host.settings.qaSplitSuggest) {
       textButton(
         bar,
         '나누기 제안',
@@ -228,7 +236,9 @@ export class TranscriptTab {
         { icon: 'scissors', cls: 'r2p-ttool-btn' },
       );
     }
-    textButton(bar, '화자 이름 지정', () => this.ctx.host.actions.nameSpeakers(this.detail.doc.path), { icon: 'users', cls: 'r2p-ttool-btn' });
+    if (!this.minutes) {
+      textButton(bar, '화자 이름 지정', () => this.ctx.host.actions.nameSpeakers(this.detail.doc.path), { icon: 'users', cls: 'r2p-ttool-btn' });
+    }
   }
 
   private buildLegend(el: HTMLElement): void {
@@ -294,6 +304,12 @@ export class TranscriptTab {
     if (this.selected.has(r.index)) el.addClass('is-sel');
     if (this.playing === i) el.addClass('is-playing');
     el.createSpan({ cls: 'r2p-utt-check', attr: { 'aria-hidden': 'true' } });
+    if (this.minutes) {
+      const only = el.createDiv({ cls: 'r2p-utt-main' });
+      this.fillText(only.createDiv({ cls: 'r2p-utt-text' }), r.text, this.query);
+      this.rowEls[i] = el;
+      return el;
+    }
     const av = el.createDiv({ cls: `r2p-avatar r2p-c${r.colorIndex}`, text: (r.speaker && this.hooks.avatars?.get(r.speaker)) || r.initial, attr: { 'data-act': r.speaker ? 'speaker' : 'none' } });
     if (r.speaker) av.setAttr('role', 'button');
     const main = el.createDiv({ cls: 'r2p-utt-main' });

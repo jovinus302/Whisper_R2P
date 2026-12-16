@@ -6,6 +6,7 @@ import { loadDraft } from './RunController';
 import { deleteJob, discardJobBody, resumeBannerText, type UnfinishedJob } from './logic/jobs';
 import { PRIOR_RATIO, SAVE_SEC, SUMMARIZE_SEC, formatClock, formatDuration } from './logic/progress';
 import { startTimeFromFile } from './logic/recordingMeta';
+import { detectMinutesDate, detectMinutesTitle, parseRoleMap } from './logic/minutesForm';
 import { HOME } from './logic/route';
 import { adapterJobIO } from '../platform/jobio';
 import { confirmModal } from './ConfirmModal';
@@ -302,6 +303,142 @@ export class PasteTranscriptModal extends RunModal {
       return;
     }
     this.startOrExplain(() => this.host.runner.startPasted({ text, form: this.form.values() }));
+  }
+}
+
+const MAX_MINUTES_FILE_BYTES = 2 * 1024 * 1024;
+
+/** Already-written minutes (pasted or from a .txt/.md file) -> a meeting. */
+export class ImportMinutesModal extends RunModal {
+  private form!: MeetingForm;
+  private textEl!: HTMLTextAreaElement;
+  private hintEl!: HTMLElement;
+  private roleEl!: HTMLInputElement;
+  private mode: 'restructure' | 'verbatim' = 'restructure';
+
+  constructor(
+    host: ViewHost,
+    private readonly getDeps: () => ReturnType<ViewHost['buildDeps']>,
+  ) {
+    super(host);
+  }
+
+  onOpen(): void {
+    const { contentEl } = this;
+    this.titleEl.setText('회의록 가져오기');
+    const box = contentEl.createDiv({ cls: 'r2p-field' });
+    box.createEl('label', { text: '회의록 (다른 앱의 요약, 받은 회의록, 직접 쓴 메모 등)' });
+    this.textEl = box.createEl('textarea', { cls: 'r2p-textarea', attr: { rows: '12', placeholder: '여기에 붙여넣으세요' } });
+    const btns = box.createDiv({ cls: 'r2p-buttons r2p-inline-buttons' });
+    const pasteBtn = btns.createEl('button', { text: '클립보드에서 붙여넣기' });
+    const fileBtn = btns.createEl('button', { text: '파일에서 불러오기 (.txt, .md)' });
+    const fileInput = box.createEl('input', { type: 'file', cls: 'r2p-hidden' });
+    fileInput.accept = '.txt,.md,.markdown,text/plain,text/markdown';
+    this.hintEl = box.createDiv({ cls: 'r2p-hint' });
+    pasteBtn.addEventListener('click', () => {
+      void readClipboard().then((t) => {
+        if (t) {
+          this.textEl.value = t;
+          this.afterFill(null);
+        } else this.status('클립보드가 비어 있거나 읽을 수 없습니다. 입력란에 직접 붙여넣어 주세요.', true);
+      });
+    });
+    fileBtn.addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', () => {
+      const f = fileInput.files?.[0] ?? null;
+      fileInput.value = '';
+      if (f) void this.loadFile(f);
+    });
+    this.textEl.addEventListener('paste', () => window.setTimeout(() => this.afterFill(null), 0));
+    this.textEl.addEventListener('change', () => this.afterFill(null));
+
+    const modes = contentEl.createDiv({ cls: 'r2p-field r2p-mode-field' });
+    modes.createEl('label', { text: '저장 방법' });
+    const defs: { value: 'restructure' | 'verbatim'; text: string }[] = [
+      { value: 'restructure', text: '정리해서 저장 — 결정·할 일을 회의록에 적힌 대로 옮겨 프로젝트에 반영합니다' },
+      { value: 'verbatim', text: '원문 그대로 저장 — 모델을 쓰지 않고 그대로 보관합니다 (나중에 ‘구조화하기’ 가능)' },
+    ];
+    for (const d of defs) {
+      const row = modes.createEl('label', { cls: 'r2p-radio-row' });
+      const radio = row.createEl('input', { type: 'radio', attr: { name: 'r2p-minutes-mode', value: d.value } });
+      radio.checked = d.value === this.mode;
+      radio.addEventListener('change', () => {
+        if (radio.checked) this.mode = d.value;
+      });
+      row.createSpan({ text: d.text });
+    }
+    modes.createDiv({ cls: 'r2p-hint', text: '회의록에 없는 내용·담당자·기한은 만들지 않습니다. 원문은 그대로 함께 보관됩니다.' });
+
+    this.form = new MeetingForm(this.getDeps(), { title: '', startedAt: new Date(), splitDateTime: true });
+    this.form.render(contentEl);
+    const rr = contentEl.createDiv({ cls: 'r2p-field' });
+    rr.createEl('label', { text: '직함 → 사람 (선택)' });
+    this.roleEl = rr.createEl('input', { type: 'text', placeholder: '예: PM=한새봄, CTO=서지호' });
+    rr.createDiv({ cls: 'r2p-hint', text: '회의록에 직함만 적혀 있을 때, 그 직함이 누구인지 알려 줍니다. 이 가져오기에만 쓰이며 참석자로 추가됩니다.' });
+    this.buildFooter(contentEl);
+    this.setButtons([{ text: '가져오기', cta: true, onClick: () => this.start() }]);
+  }
+
+  private async loadFile(f: File): Promise<void> {
+    if (f.size > MAX_MINUTES_FILE_BYTES) {
+      this.status('파일이 너무 큽니다 (2 MB 초과). 나누어 가져와 주세요.', true);
+      return;
+    }
+    try {
+      this.textEl.value = await f.text();
+    } catch {
+      this.status('파일을 읽지 못했습니다. 텍스트 파일(.txt, .md)인지 확인해 주세요.', true);
+      return;
+    }
+    this.errorEl.empty();
+    this.afterFill(f.name);
+    this.hintEl.setText(`파일을 불러왔습니다: ${f.name}`);
+  }
+
+  /** Reads title and date out of the text into the form (never over what the user typed). */
+  private afterFill(fileName: string | null): void {
+    const text = this.textEl.value;
+    if (text.trim() === '') return;
+    this.errorEl.empty();
+    const title = detectMinutesTitle(text);
+    let found = false;
+    if (title !== null) {
+      this.form.setTitleDetected(title);
+      found = true;
+    } else if (fileName !== null) {
+      this.form.setTitleIfEmpty(titleFromFileName(fileName));
+    }
+    const when = detectMinutesDate(text, new Date());
+    let timeMissing = false;
+    if (when !== null && !this.form.dateTouched()) {
+      this.form.setDateParts(when.date, when.time);
+      found = true;
+      timeMissing = when.time === null;
+    }
+    if (found) {
+      this.hintEl.setText(
+        `본문에서 제목·날짜를 찾아 넣었습니다. 다르면 고쳐 주세요.${timeMissing ? ' 시간은 적혀 있지 않아 비워 두었습니다.' : ''}`,
+      );
+    }
+  }
+
+  private start(): void {
+    const text = this.textEl.value;
+    if (text.trim() === '') {
+      this.status('회의록을 붙여넣어 주세요.', true);
+      return;
+    }
+    const roleMap = parseRoleMap(this.roleEl.value);
+    const form = this.form.values();
+    const have = new Set(form.attendees.map((a) => a.trim()));
+    const attendees = [...form.attendees, ...Object.values(roleMap).filter((n) => !have.has(n) && have.add(n))];
+    this.startOrExplain(() =>
+      this.host.runner.startPasted({
+        text,
+        form: { ...form, attendees },
+        minutes: { mode: this.mode, ...(Object.keys(roleMap).length > 0 ? { roleMap } : {}) },
+      }),
+    );
   }
 }
 

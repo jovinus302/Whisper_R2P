@@ -64,7 +64,7 @@ import {
   withCollisionSuffix,
 } from './paths';
 import { normalizeSummary, parseCanonicalBody, renderCanonicalBody } from './summaryMarkdown';
-import { parseTranscriptNote, renderTranscriptNote, sameTranscript } from './transcriptNote';
+import { normalizeMinutesText, parseTranscriptNote, renderTranscriptNote, sameTranscript } from './transcriptNote';
 import { compactDate, localDate, localDateTime } from './time';
 import { parseFrontmatter, patchFrontmatter } from './yaml';
 import { formatTermFix, parseTermFix, type TermRule } from '../glossary/rule';
@@ -286,9 +286,13 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
     summary = { ...n, actionItems: carryOverDone(assignActionIds(n.actionItems, prior, prefix, maxActionIndex(existingText, prefix) + 1), prior) };
   } else summary = withFinalIds(input.summary, prefix, 1);
 
+  const minutes = meta.sourceKind === 'minutes';
   let attendees = realNames(meta.attendees);
   let attendeesInferred = false;
-  if (attendees.length === 0 && summary) {
+  if (attendees.length === 0 && summary && minutes) {
+    // minutes: already restricted to the document's own attendee line (no roles, no guesses)
+    attendees = realNames(summary.attendeesDetected);
+  } else if (attendees.length === 0 && summary) {
     // only a person who really spoke (a real, non-화자N speaker label) is listed; a name merely read inside an
     // utterance (addressed, mentioned, "arrived") is not evidence of presence
     const spoke = new Set(
@@ -300,13 +304,25 @@ export async function writeMeetingNotes(vault: VaultAdapter, root: string, input
 
   const at = localDateTime(now);
   const canonical: CanonicalRecord = summary
-    ? { origin: { kind: 'pipeline', model: input.summaryModel, at }, format: 'structured', markdown: renderCanonicalBody(summary), summary }
-    : {
-        origin: { kind: 'placeholder', reason: input.summaryFailure ?? '알 수 없는 오류', at },
-        format: 'markdown',
-        markdown: placeholderMarkdown(input.summaryFailure ?? ''),
-        summary: null,
-      };
+    ? {
+        origin: { kind: 'pipeline', model: input.summaryModel, at, ...(minutes ? { source: 'minutes' as const } : {}) },
+        format: 'structured',
+        markdown: renderCanonicalBody(summary),
+        summary,
+      }
+    : input.verbatimMarkdown !== undefined
+      ? {
+          origin: { kind: 'pipeline', model: 'verbatim', at, source: 'minutes', mode: 'verbatim' },
+          format: 'markdown',
+          markdown: normalizeMinutesText(input.verbatimMarkdown),
+          summary: null,
+        }
+      : {
+          origin: { kind: 'placeholder', reason: input.summaryFailure ?? '알 수 없는 오류', at },
+          format: 'markdown',
+          markdown: placeholderMarkdown(input.summaryFailure ?? ''),
+          summary: null,
+        };
 
   const durationMin = meta.durationMin !== undefined && meta.durationMin > 0 ? meta.durationMin : Math.round(transcript.durationSec / 60);
   const metaWithDuration: MeetingMeta = { ...meta, durationMin: durationMin > 0 ? durationMin : undefined };

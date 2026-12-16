@@ -60,8 +60,13 @@ describe('hubActions', () => {
   });
 
   it('open-view is the first item of the new section', () => {
-    expect(hubActions(base()).filter((a) => a.section === 'new').map((a) => a.id)).toEqual(['open-view', 'process-recording', 'paste-transcript']);
+    expect(hubActions(base()).filter((a) => a.section === 'new').map((a) => a.id)).toEqual(['open-view', 'process-recording', 'paste-transcript', 'import-minutes']);
     expect(find(base(), 'open-view')).toMatchObject({ label: '회의 화면 열기', enabled: true });
+  });
+
+  it('import-minutes is enabled like paste-transcript', () => {
+    expect(find(base(), 'import-minutes')).toMatchObject({ label: '회의록 가져오기', enabled: true });
+    expect(find(base(), 'import-minutes')?.enabled).toBe(find(base(), 'paste-transcript')?.enabled);
   });
 
   it('recording is primary only on an empty hub', () => {

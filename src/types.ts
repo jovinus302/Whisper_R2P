@@ -185,6 +185,12 @@ export interface MeetingMeta {
   autoTitle?: boolean;
   /** Meeting kind picked by the user (manual); absent/empty = decided automatically. */
   kind?: string | null;
+  /** 'minutes' = already-written minutes imported as the meeting's source (no transcript). */
+  sourceKind?: 'minutes';
+  /** Minutes import only: 'verbatim' = store the text as-is, no model call (new notes only). */
+  minutesMode?: 'restructure' | 'verbatim';
+  /** Minutes import only: user-given role -> person name (e.g. { PM: '한새봄' }); stored as `role_map` in the note. */
+  roleMap?: Record<string, string>;
 }
 
 /** Endpoint base URL and key. */

@@ -1,6 +1,6 @@
 import { addGitSyncButton } from './gitSync';
 import { Platform } from 'obsidian';
-import { UNSORTED_PROJECT } from '../../vault';
+import { LlmCallError, LlmOutputError, UNSORTED_PROJECT } from '../../vault';
 import { confirmModal } from '../ConfirmModal';
 import { partialNext } from '../logic/errors';
 import { PASTED_STEPS, STEPS, formatClock, formatDuration } from '../logic/progress';
@@ -208,12 +208,16 @@ export class RunCard {
       case 'aborted':
         textButton(bar, '닫기', dismiss, { cta: true });
         break;
-      case 'error':
+      case 'error': {
         if (s.outageGaveUpMin !== null) body.createDiv({ cls: 'r2p-banner r2p-banner-warn', text: outageGaveUpText(s.outageGaveUpMin) });
+        const minutesFailed = s.minutes && (o.error instanceof LlmCallError || o.error instanceof LlmOutputError);
+        if (minutesFailed) body.createDiv({ text: '회의록을 정리하지 못했습니다. 아무것도 저장하지 않았습니다.' });
         renderError(body, o.error, { retry: () => runner.rerun(), 'open-settings': () => actions.openSettings(), 'pick-file': dismiss });
         textButton(bar, '다시 시도', () => runner.rerun(), { cta: true });
+        if (minutesFailed) textButton(bar, '원문 그대로 저장', () => runner.rerun({ minutesVerbatim: true }));
         textButton(bar, '닫기', dismiss);
         break;
+      }
     }
   }
 

@@ -5,6 +5,7 @@ export type HubActionId =
   | 'resume-job'
   | 'process-recording'
   | 'paste-transcript'
+  | 'import-minutes'
   | 'gpt-send'
   | 'gpt-paste'
   | 'ask'
@@ -186,6 +187,15 @@ export function hubActions(ctx: HubContext): HubAction[] {
     label: '전사문 붙여넣기',
     desc: '클로바노트 등에서 복사한 전사문으로 회의록을 만듭니다',
     icon: 'file-text',
+    enabled: pasteEnabled,
+    disabledReason: pasteEnabled ? undefined : !keys.llm ? NEED_KEY : BUSY,
+  });
+  out.push({
+    id: 'import-minutes',
+    section: 'new',
+    label: '회의록 가져오기',
+    desc: '다른 곳에서 정리한 회의록을 가져와 결정·할 일을 반영합니다',
+    icon: 'file-input',
     enabled: pasteEnabled,
     disabledReason: pasteEnabled ? undefined : !keys.llm ? NEED_KEY : BUSY,
   });

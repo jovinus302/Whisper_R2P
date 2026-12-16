@@ -3,7 +3,7 @@ import type { AppDeps } from '../../src/app';
 import { DEFAULT_SETTINGS, type ChatRequest, type ChatResult, type LlmClient, type R2PSettings } from '../../src/types';
 import { FakeVault } from '../vault/fakeVault';
 import { jsonResult, textResult } from '../llm/fakeLlm';
-import { rawSummaryJson } from '../llm/fixtures';
+import { rawMinutesJson, rawSummaryJson } from '../llm/fixtures';
 
 export class FakeIO implements JobFileIO {
   files = new Map<string, string>();
@@ -63,6 +63,7 @@ export interface FakeBehavior {
   /** Reply for an audio request; `n` is the 0-based count of transcription calls so far. */
   transcribe?: (req: ChatRequest, n: number) => ChatResult | Error;
   summary?: () => unknown | Error;
+  minutes?: () => unknown | Error;
   contextUpdate?: () => unknown | Error;
   classify?: () => unknown | Error;
   advice?: (req: ChatRequest, n: number) => unknown | Error;
@@ -72,7 +73,7 @@ export interface FakeBehavior {
 /** Routes requests by kind (audio / schema name) like the real endpoint would. Counts calls per kind. */
 export function routingLlm(b: FakeBehavior = {}) {
   const calls: ChatRequest[] = [];
-  const count = { transcribe: 0, summary: 0, contextUpdate: 0, classify: 0, advice: 0, ask: 0 };
+  const count = { transcribe: 0, summary: 0, minutes: 0, contextUpdate: 0, classify: 0, advice: 0, ask: 0 };
   const llm: LlmClient = {
     async chat(req) {
       calls.push(req);
@@ -93,6 +94,8 @@ export function routingLlm(b: FakeBehavior = {}) {
       switch (req.jsonSchema?.name) {
         case 'meeting_summary':
           return pick('summary', b.summary, rawSummaryJson());
+        case 'meeting_minutes':
+          return pick('minutes', b.minutes, rawMinutesJson());
         case 'context_update':
           return pick('contextUpdate', b.contextUpdate, { resolved: [], updated: [], new_state: '알파는 베타 연동 대기 중' });
         case 'project_choice':

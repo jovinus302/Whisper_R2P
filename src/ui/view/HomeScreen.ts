@@ -145,6 +145,7 @@ export class MeetingList {
     else pill(badges, r.project as string, 'accent');
     if (r.kind !== null) pill(badges, r.kind, 'muted');
     if (r.reviewed) pill(badges, '검토 완료');
+    if (r.minutes) pill(badges, '회의록', 'muted');
     if (host.redo.running(r.path)) pill(badges, '요약 갱신 중', 'accent');
     else if (r.speakersGeneric) pill(badges, '화자 미지정', 'muted');
     if (!r.hasTranscript) pill(badges, '전사 없음', 'muted');
@@ -312,6 +313,7 @@ export class HomeScreen implements Screen {
     const hero = parent.createDiv({ cls: 'r2p-hero' });
     textButton(hero, '새 녹음 올리기', () => actions.processRecording(), { cta: true, icon: 'upload', cls: 'r2p-bigbtn' });
     textButton(hero, '전사문 붙여넣기', () => actions.pasteTranscript(), { icon: 'clipboard-paste', cls: 'r2p-bigbtn' });
+    textButton(hero, '회의록 가져오기', () => actions.importMinutes(), { icon: 'file-input', cls: 'r2p-bigbtn' });
   }
 
   /** Kind facet group: only when the list is non-empty and some meeting has a kind (no clutter for non-users). */

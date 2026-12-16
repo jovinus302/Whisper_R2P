@@ -6,7 +6,7 @@ import { CopyChooserModal } from './HubModal';
 import type { UnfinishedJob } from './logic/jobs';
 import { meetingPathFor } from './logic/meetingPath';
 import type { Route } from './logic/route';
-import { PasteTranscriptModal, ProcessRecordingModal, type RecordingModalOptions } from './ProcessModals';
+import { ImportMinutesModal, PasteTranscriptModal, ProcessRecordingModal, type RecordingModalOptions } from './ProcessModals';
 import { HOME } from './logic/route';
 import type { ViewHost } from './view/types';
 import { REDO_BUSY_SPEAKERS } from './SummaryRedoScheduler';
@@ -69,6 +69,11 @@ export class R2PActions {
   pasteTranscript(): void {
     if (this.busy() || !this.ensureKeys('llm')) return;
     new PasteTranscriptModal(this.host, this.getDeps).open();
+  }
+
+  importMinutes(): void {
+    if (this.busy() || !this.ensureKeys('llm')) return;
+    new ImportMinutesModal(this.host, this.getDeps).open();
   }
 
   /** Unfinished recording job: the user picks the same file again and finished segments are skipped. */

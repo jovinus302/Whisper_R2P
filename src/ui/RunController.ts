@@ -3,9 +3,11 @@ import { meetingOpBusy } from '../app/assignProject';
 import {
   FinalizeCancelledError,
   loadMeeting,
+  processImportedMinutes,
   processPastedTranscript,
   processRecording,
   type AppDeps,
+  type FinalizeStage,
   type ProcessRecordingResult,
   type RecordingProgress,
 } from '../app';
@@ -28,6 +30,8 @@ import {
 import type { OutageView, RunKind, RunOutcome, RunSnapshot } from './logic/runTypes';
 import type { GapNote } from './logic/transcriptRows';
 import { etaText, gapNotes, statusText } from './logic/runView';
+import { localDate } from '../vault';
+import { hhmm } from '../app/processRecording';
 import { acquireWakeLock, noticeWithAction, type WakeLockHandle } from './util';
 
 export type { RunKind, RunOutcome, RunSnapshot } from './logic/runTypes';
@@ -41,6 +45,8 @@ export interface RecordingRequest {
 export interface PastedRequest {
   text: string;
   form: MeetingFormValues;
+  /** Already-written minutes (not a transcript): store/restructure them as a meeting. */
+  minutes?: { mode: 'restructure' | 'verbatim'; roleMap?: Record<string, string> };
 }
 export interface RerunOptions {
   allowGaps?: boolean;
@@ -48,6 +54,8 @@ export interface RerunOptions {
   duplicateMode?: 'update' | 'copy';
   retranscribe?: boolean;
   overwriteReviewed?: boolean;
+  /** Minutes import: save the text as written, without the model. */
+  minutesVerbatim?: boolean;
 }
 
 export interface RunHooks {
@@ -220,6 +228,8 @@ export class RunController {
     if (this.request.kind === 'recording') {
       this.request = { ...this.request, opts: { ...this.request.opts, ...opts } };
       if (opts.allowDuplicate) this.targetPath = this.lastNotePath;
+    } else if (this.request.req.minutes && opts.minutesVerbatim) {
+      this.request = { kind: 'pasted', req: { ...this.request.req, minutes: { ...this.request.req.minutes, mode: 'verbatim' } } };
     }
     void this.execute();
   }
@@ -408,12 +418,31 @@ export class RunController {
 
   private async runPasted(req: PastedRequest, abort: AbortController): Promise<RunOutcome> {
     const v = req.form;
-    const r = await processPastedTranscript(
-      this.getDeps(),
-      { text: req.text, title: v.title, titleAuto: v.titleAuto, project: v.project, attendees: v.attendees, startedAt: v.startedAt },
-      (stage) => this.onProgress({ stage, segmentIndex: 0, segmentCount: 0 }, null),
-      abort.signal,
-    );
+    const onStage = (stage: FinalizeStage): void =>
+      this.onProgress({ stage, segmentIndex: 0, segmentCount: 0 }, null);
+    const r = req.minutes
+      ? await processImportedMinutes(
+          this.getDeps(),
+          {
+            text: req.text,
+            title: v.title,
+            titleAuto: v.titleAuto,
+            project: v.project,
+            attendees: v.attendees,
+            date: localDate(v.startedAt),
+            ...(v.timeKnown === false ? {} : { startTime: hhmm(v.startedAt) }),
+            mode: req.minutes.mode,
+            ...(req.minutes.roleMap ? { roleMap: req.minutes.roleMap } : {}),
+          },
+          onStage,
+          abort.signal,
+        )
+      : await processPastedTranscript(
+          this.getDeps(),
+          { text: req.text, title: v.title, titleAuto: v.titleAuto, project: v.project, attendees: v.attendees, startedAt: v.startedAt },
+          onStage,
+          abort.signal,
+        );
     return {
       type: 'done',
       notePath: r.notePath,
@@ -544,9 +573,11 @@ export class RunController {
     }
     const within = this.step === 'transcribe' ? sinceSeg / per : this.step === 'summarize' ? sinceStep / 60 : this.step === 'save' ? sinceStep / 20 : 0;
     this.fraction = Math.max(this.fraction, overallFraction(this.step, this.segIndex, this.segCount, kind, within));
-    const title = r?.kind === 'recording' ? r.req.form.title.trim() || r.req.file.name.replace(/\.[A-Za-z0-9]{1,5}$/, '') : r?.req.form.title.trim() || '붙여넣은 전사문';
+    const minutes = r?.kind === 'pasted' && !!r.req.minutes;
+    const title = r?.kind === 'recording' ? r.req.form.title.trim() || r.req.file.name.replace(/\.[A-Za-z0-9]{1,5}$/, '') : r?.req.form.title.trim() || (minutes ? '가져온 회의록' : '붙여넣은 전사문');
     return {
       kind,
+      minutes,
       title,
       fileName: r?.kind === 'recording' ? r.req.file.name : null,
       phase: this.cancelling ? 'cancelling' : 'running',

@@ -22,7 +22,8 @@ export function guardWriting(host: ViewHost, path: string): boolean {
  * model call and replaces the summary (the old one stays in 정리 이력). A reviewed note asks first. `onDone` runs after a
  * successful run.
  */
-export async function runResummarize(host: ViewHost, path: string, onDone?: () => void): Promise<void> {
+export async function runResummarize(host: ViewHost, path: string, onDone?: () => void, opts: { label?: string } = {}): Promise<void> {
+  const label = opts.label ?? '요약 다시 만들기';
   if (!guardWriting(host, path)) return;
   if (host.flows.busy(path)) {
     new Notice('이 회의의 분석이 진행 중입니다. 끝난 뒤에 다시 시도해 주세요.', 6000);
@@ -50,7 +51,7 @@ export async function runResummarize(host: ViewHost, path: string, onDone?: () =
           progress.hide();
           host.redo.markDone(path);
           const ok = await confirmModal(host.app, {
-            title: '요약 다시 만들기',
+            title: label,
             body: '이 회의는 ‘검토 완료’로 표시돼 있습니다. 요약을 새로 만들어 바꿀까요? 이전 요약은 정리 이력에 남습니다.',
             ok: '다시 만들기',
             cancel: '취소',
