@@ -18,6 +18,7 @@ const m = (over: object) => ({
   reviewed: false,
   speaker: 0,
   attendee: false,
+  roleMap: 0,
   mention: 0,
   spellings: [],
   moving: false,
@@ -40,7 +41,7 @@ describe('people copy', () => {
     );
   });
   it('words rename preview and result', () => {
-    expect(renamePreviewLine({ ...m({ speaker: 12, attendee: true, mention: 3 }), skip: null })).toBe('화자 발언 12 · 참석자 · 요약 3');
+    expect(renamePreviewLine({ ...m({ speaker: 12, attendee: true, roleMap: 0, mention: 3 }), skip: null })).toBe('화자 발언 12 · 참석자 · 요약 3');
     expect(renamePreviewLine({ ...m({}), skip: '지금 처리 중인 회의입니다' })).toBe('지금 처리 중인 회의입니다');
     expect(peopleNoteLine({ from: '이바다', to: '김하늘', people: 'merge' })).toContain('빈 노트 ‘이바다’는 지우고');
     expect(peopleNoteLine({ from: '이바다', to: '김하늘', people: 'none' })).toBeNull();

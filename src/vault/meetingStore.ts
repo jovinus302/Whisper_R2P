@@ -762,6 +762,8 @@ export async function setMeetingProject(
  * new name (a `[[wikilink]]` stays a wikilink; a plain unnamed label such as `화자 1` becomes a wikilink like any real
  * name, other plain entries stay plain). Order is kept, a name already present is not duplicated, entries that are
  * not renamed and `attendees_inferred` are untouched. Labels not in the list are not added. Names must be normalised.
+ * The person side of each `role_map` pair (`ROLE=name`, stored by the minutes import) follows in the same write when it
+ * equals an old label exactly; role keys stay.
  */
 export async function renameMeetingAttendees(
   vault: VaultAdapter,
@@ -770,7 +772,8 @@ export async function renameMeetingAttendees(
 ): Promise<{ written: string[] }> {
   const text = await readText(vault, meetingPath);
   parseMeetingNote(meetingPath, text); // validates type and markers
-  const raw = parseFrontmatter(text).data['attendees'];
+  const data = parseFrontmatter(text).data;
+  const raw = data['attendees'];
   const entries = Array.isArray(raw) ? raw.map((x) => String(x)) : typeof raw === 'string' && raw !== '' ? [raw] : [];
   const out: string[] = [];
   const seen = new Set<string>();
@@ -788,8 +791,19 @@ export async function renameMeetingAttendees(
     if (to !== undefined) changed = true;
     out.push(value);
   }
-  if (!changed) return { written: [] };
-  const next = patchFrontmatter(text, [['attendees', out]]);
+  let roleChanged = false;
+  const rawRoles = data['role_map'];
+  const roles = (Array.isArray(rawRoles) ? rawRoles.map((x) => String(x)) : []).map((pair) => {
+    const m = /^([^=]+=\s*)(.*?)(\s*)$/.exec(pair);
+    if (!m || !Object.prototype.hasOwnProperty.call(map, m[2])) return pair;
+    roleChanged = true;
+    return `${m[1]}${map[m[2]]}${m[3]}`;
+  });
+  if (!changed && !roleChanged) return { written: [] };
+  const next = patchFrontmatter(text, [
+    ['attendees', changed ? out : undefined],
+    ['role_map', roleChanged ? roles : undefined],
+  ]);
   if (next === text) return { written: [] };
   await commitMeetingNote(vault, meetingPath, next, text);
   return { written: [meetingPath] };

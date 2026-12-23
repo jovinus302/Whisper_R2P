@@ -4,6 +4,8 @@
  */
 import { countSpeakerLabels } from '../context';
 import { validateGlossaryTerm, validateGlossaryVariant } from '../glossary/model';
+import { readKinds, readUserNames } from '../kinds/store';
+import { renameSpeakers } from '../transcript';
 import {
   BLOCK,
   InvalidInputError,
@@ -30,6 +32,7 @@ import { serialMeetingOp } from './assignProject';
 import { notesConfig, type AppDeps } from './deps';
 import { saveGlossaryEntry } from './glossary';
 import { loadMeeting } from './meeting';
+import { ruleKindForRename } from './meetingKind';
 import { renameWholeNow } from './speakers';
 import { MAX_UNDO_BYTES, recordingVault, type UndoRecord } from './undo';
 
@@ -41,6 +44,8 @@ export interface PersonUsageMeeting {
   /** Utterances whose speaker is this person. */
   speaker: number;
   attendee: boolean;
+  /** `role_map` pairs (minutes import) whose person is this name. */
+  roleMap: number;
   /** Whole-word mentions in the canonical summary. */
   mention: number;
   /** Actual speaker/attendee spellings in this meeting with the same key. */
@@ -115,7 +120,14 @@ export async function findPeopleUsage(
           }
         }
         const mention = countSpeakerLabels(payload, [n.name, ...spellings]);
-        if (speaker === 0 && !attendee && mention === 0) continue;
+        let roleMap = 0;
+        for (const person of Object.values(doc.frontmatter.roleMap ?? {})) {
+          if (personKey(person) === n.key) {
+            roleMap += 1;
+            spellings.add(person);
+          }
+        }
+        if (speaker === 0 && !attendee && mention === 0 && roleMap === 0) continue;
         out.get(n.key)?.meetings.push({
           path: ref.path,
           title: doc.frontmatter.title,
@@ -123,6 +135,7 @@ export async function findPeopleUsage(
           reviewed: doc.frontmatter.status === 'reviewed',
           speaker,
           attendee,
+          roleMap,
           mention,
           spellings: [...spellings],
           moving: doc.frontmatter.movingFrom !== null,
@@ -183,6 +196,8 @@ export interface PersonRenamePreview {
   from: string;
   to: string;
   items: (PersonUsageMeeting & { skip: string | null })[];
+  /** Meetings whose automatic (or absent) kind the rules will set differently once the name changed. */
+  kindChanges: number;
   people: 'merge' | 'create' | 'kept-touched' | 'kept-case' | 'none';
   estimatedBytes: number;
   tooLargeForUndo: boolean;
@@ -197,6 +212,7 @@ function unreadableItem(path: string): PersonRenamePreview['items'][number] {
     reviewed: false,
     speaker: 0,
     attendee: false,
+    roleMap: 0,
     mention: 0,
     spellings: [],
     moving: false,
@@ -215,6 +231,13 @@ export async function previewPersonRename(
   const items: PersonRenamePreview['items'] = [];
   let bytes = 0;
   const extra = new Set<string>();
+  let kindChanges = 0;
+  // the kind rules, read once; a failure only loses the hint
+  const rules = await (async () => {
+    const kinds = await readKinds(deps.vault, root);
+    if (kinds.kinds.length === 0) return null;
+    return { kinds: kinds.kinds, me: [...(await readUserNames(deps.vault, root, kinds)), ...kinds.me] };
+  })().catch(() => null);
   for (const m of usage?.meetings ?? []) {
     const skip = m.moving
       ? '프로젝트 이동이 끝나지 않은 회의입니다'
@@ -227,6 +250,14 @@ export async function previewPersonRename(
       const doc = await readMeetingDoc(deps.vault, m.path);
       bytes += 2 * ((await deps.vault.read(m.path))?.length ?? 0);
       if (doc.transcriptPath) bytes += 2 * ((await deps.vault.read(doc.transcriptPath))?.length ?? 0);
+      const fm = doc.frontmatter;
+      if (rules && (fm.meetingKind === null || fm.meetingKindAuto)) {
+        const t = await readTranscriptForMeeting(deps.vault, root, doc);
+        const map = renameMap(m.spellings, from, to);
+        const attendees = fm.attendees.map((a) => (Object.prototype.hasOwnProperty.call(map, a) ? map[a] : a));
+        const rule = ruleKindForRename(rules.kinds, rules.me, { ...fm, attendees }, t ? renameSpeakers(t, map) : null);
+        if (rule.kind !== null && rule.kind !== fm.meetingKind) kindChanges += 1;
+      }
       const p = doc.frontmatter.project;
       if (p && p !== UNSORTED_PROJECT) {
         extra.add(projectNotePath(root, p));
@@ -249,7 +280,7 @@ export async function previewPersonRename(
       people = names.some((n) => personKey(n) === personKey(to)) ? 'merge' : 'create';
     }
   }
-  return { from, to, items, people, estimatedBytes: bytes, tooLargeForUndo: bytes > MAX_UNDO_BYTES };
+  return { from, to, items, kindChanges, people, estimatedBytes: bytes, tooLargeForUndo: bytes > MAX_UNDO_BYTES };
 }
 
 export interface PersonRenameResult {
@@ -262,21 +293,23 @@ export interface PersonRenameResult {
   undo: UndoRecord | null;
 }
 
+/** Old spellings of one person in a meeting (plus `from`) -> the new name. */
+function renameMap(spellings: string[], from: string, to: string): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const label of [...spellings, from]) if (label !== '' && label !== to) map[label] = to;
+  return map;
+}
+
 async function renamePersonInMeetingNow(deps: AppDeps, path: string, from: string, to: string): Promise<void> {
   const { doc, transcript } = await loadMeeting(deps, path);
   if (doc.frontmatter.movingFrom !== null) throw new InvalidInputError('프로젝트 이동이 끝나지 않은 회의입니다');
   const key = personKey(from);
-  const map: Record<string, string> = {};
-  const add = (label: string): void => {
-    if (label !== '' && label !== to) map[label] = to;
-  };
-  for (const u of transcript?.utterances ?? []) if (u.speaker && personKey(u.speaker) === key) add(u.speaker);
-  for (const a of doc.frontmatter.attendees) {
-    const n = unwikilink(a);
-    if (n !== '' && personKey(n) === key) add(n);
-  }
-  add(from);
-  await renameWholeNow(deps, path, doc, transcript, map);
+  const found = [
+    ...(transcript?.utterances ?? []).map((u) => u.speaker ?? ''),
+    ...doc.frontmatter.attendees.map((a) => unwikilink(a)),
+    ...Object.values(doc.frontmatter.roleMap ?? {}),
+  ].filter((n) => n !== '' && personKey(n) === key);
+  await renameWholeNow(deps, path, doc, transcript, renameMap(found, from, to));
 }
 
 export async function applyPersonRename(

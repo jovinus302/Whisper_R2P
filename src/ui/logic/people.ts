@@ -40,6 +40,7 @@ export function renamePreviewLine(item: PersonRenamePreview['items'][number]): s
   const parts: string[] = [];
   if (item.speaker > 0) parts.push(`화자 발언 ${item.speaker}`);
   if (item.attendee) parts.push('참석자');
+  if (item.roleMap > 0) parts.push(`역할 지정 ${item.roleMap}`);
   if (item.mention > 0) parts.push(`요약 ${item.mention}`);
   return parts.join(' · ');
 }
@@ -57,6 +58,10 @@ export function peopleNoteLine(p: Pick<PersonRenamePreview, 'people' | 'from' | 
     default:
       return null;
   }
+}
+
+export function kindChangeLine(p: Pick<PersonRenamePreview, 'kindChanges'>): string | null {
+  return p.kindChanges > 0 ? `새 이름에 맞춰 회의 ${p.kindChanges}개의 회의 유형이 자동 규칙에 따라 바뀝니다.` : null;
 }
 
 export function renameDoneText(from: string, to: string, r: Pick<PersonRenameResult, 'done' | 'skipped'>): string {

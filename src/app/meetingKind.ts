@@ -42,6 +42,17 @@ export function changeMeetingKind(deps: AppDeps, meetingPath: string, kind: stri
   });
 }
 
+/** The rule decision of `reRuleMeetingKind` (pure): a guessed attendee list is no evidence, `transcript` may be null. */
+export function ruleKindForRename(
+  kinds: Parameters<typeof ruleKind>[0],
+  me: string[],
+  fm: { title: string; attendees: string[]; attendeesInferred: boolean },
+  transcript: Transcript | null,
+): KindDecision {
+  const empty: Transcript = { utterances: [], durationSec: 0, model: '', source: 'import', gaps: [] };
+  return ruleKind(kinds, kindEvidence(transcript ?? empty, fm.attendeesInferred ? [] : fm.attendees), me, fm.title);
+}
+
 /**
  * Rules only, no model: re-decides an absent or automatic kind after a whole speaker rename / Clova import (titles
  * often show up only once the 화자N labels have names). A manual kind is never touched. Never throws (a failure
@@ -60,8 +71,7 @@ export async function reRuleMeetingKind(
     const kinds = await readKinds(deps.vault, root);
     if (kinds.kinds.length === 0) return { written: [], decision: null, warning: null };
     const names = await readUserNames(deps.vault, root, kinds);
-    const empty: Transcript = { utterances: [], durationSec: 0, model: '', source: 'import', gaps: [] };
-    const rule = ruleKind(kinds.kinds, kindEvidence(transcript ?? empty, fm.attendeesInferred ? [] : fm.attendees), [...names, ...kinds.me], fm.title);
+    const rule = ruleKindForRename(kinds.kinds, [...names, ...kinds.me], fm, transcript);
     if (rule.kind === null) return { written: [], decision: rule, warning: null };
     const r = await setMeetingKindWithReview(deps.vault, deps.settings, meetingPath, rule.kind, { auto: true });
     return { written: r.written, decision: rule, warning: null };

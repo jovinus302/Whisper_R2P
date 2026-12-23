@@ -5,7 +5,7 @@ import {
   validatePersonName,
   type PersonRenamePreview,
 } from '../../app/people';
-import { peopleNoteLine, renameDoneText, renamePreviewLine } from '../logic/people';
+import { kindChangeLine, peopleNoteLine, renameDoneText, renamePreviewLine } from '../logic/people';
 import { noticeError, offerUndo } from '../util';
 import { pill } from './dom';
 import type { ViewHost } from './types';
@@ -115,6 +115,8 @@ class PersonRenameModal extends Modal {
     }
     const line = peopleNoteLine(p);
     if (line) c.createDiv({ cls: 'r2p-hint', text: line });
+    const kindLine = kindChangeLine(p);
+    if (kindLine) c.createDiv({ cls: 'r2p-hint', text: kindLine });
     const label = c.createEl('label', { cls: 'r2p-hint' });
     const cb = label.createEl('input', { type: 'checkbox' });
     cb.checked = this.remember;

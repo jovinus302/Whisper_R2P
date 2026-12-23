@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { InvalidInputError, normalizeMinutesText, parseTranscriptNote, minutesText } from '../../src/vault';
+import { InvalidInputError, normalizeMinutesText, parseTranscriptNote, minutesText, patchFrontmatter } from '../../src/vault';
+import { applyPersonRename, previewPersonRename } from '../../src/app';
+import { undoRecorded } from '../../src/app/undo';
+import { kindChangeLine, renamePreviewLine } from '../../src/ui/logic/people';
+import { ensureKindsNote } from '../../src/app/meetingKind';
 import { checkSummaryRedo, loadMeeting, previewReviewBackfill, processImportedMinutes, resummarizeMeeting, runReviewBackfill } from '../../src/app';
 import { MINUTES_FIXTURE, rawMinutesJson } from '../llm/fixtures';
 import { makeDeps, routingLlm } from './../app/helpers';
@@ -131,5 +135,73 @@ describe('processImportedMinutes', () => {
     expect(seen[1]).toContain('CTO = 서지호 상무');
     expect(minutesText((await loadMeeting(s.deps, res.notePath)).transcript!)).toBe(normalizeMinutesText(MINUTES_FIXTURE));
     expect([...s.vault.files.keys()].some((k) => /People\/(PM|CTO)\.md/.test(k))).toBe(false);
+  });
+});
+
+describe('person rename and role_map', () => {
+  async function imported(behavior: FakeBehavior = {}) {
+    const seen: string[] = [];
+    const s = setup({ minutes: () => rawMinutesJson(), ...behavior });
+    await ensureKindsNote(s.deps);
+    const orig = s.llm.chat.bind(s.llm);
+    s.llm.chat = async (req) => {
+      if (req.jsonSchema?.name === 'meeting_minutes') seen.push(JSON.stringify(req.messages));
+      return orig(req);
+    };
+    const res = await processImportedMinutes(s.deps, {
+      ...base,
+      text: MINUTES_FIXTURE,
+      mode: 'restructure',
+      project: '알파',
+      attendees: ['한새봄', '한새'],
+      roleMap: { PM: '한새봄', CTO: '한새' },
+    });
+    return { ...s, seen, path: res.notePath, raw: s.vault.files.get(res.notePath) as string };
+  }
+  const front = (t: string) => t.slice(0, t.indexOf('\n---', 3));
+
+  it('renames only the exact person side, counts it, keeps the style, undoes, and re-summarizes with the new name', async () => {
+    const s = await imported();
+    const p = await previewPersonRename(s.deps, '한새', '윤가람');
+    expect(p.items).toHaveLength(1);
+    expect(p.items[0].roleMap).toBe(1);
+    expect(renamePreviewLine(p.items[0])).toContain('역할 지정 1');
+    const r = await applyPersonRename(s.deps, p);
+    expect(r.failed).toEqual([]);
+    const after = s.vault.files.get(s.path) as string;
+    expect(front(after)).toBe(
+      front(s.raw).replace('[[한새]]', '[[윤가람]]').replace('"CTO=한새"', '"CTO=윤가람"'),
+    );
+    expect(front(after)).toContain('"PM=한새봄"');
+    await undoRecorded(s.vault, r.undo!);
+    expect(s.vault.files.get(s.path)).toBe(s.raw);
+
+    await applyPersonRename(s.deps, p);
+    await resummarizeMeeting(s.deps, s.path);
+    expect(s.seen.at(-1)).toContain('CTO = 윤가람');
+    expect(s.seen.at(-1)).not.toContain('CTO = 한새');
+    expect(front(s.vault.files.get(s.path) as string)).toContain('"CTO=윤가람"');
+  });
+
+  it('merge into another mapped person, and a meeting that carries the name only in role_map', async () => {
+    const s = await imported();
+    s.vault.files.set(s.path, patchFrontmatter(s.raw, [['attendees', ['[[한새봄]]']]]));
+    const p = await previewPersonRename(s.deps, '한새', '한새봄');
+    expect(p.items[0]).toMatchObject({ roleMap: 1, attendee: false });
+    await applyPersonRename(s.deps, p);
+    const fm = (await loadMeeting(s.deps, s.path)).doc.frontmatter;
+    expect(fm.roleMap).toEqual({ PM: '한새봄', CTO: '한새봄' });
+    expect(fm.attendees).toEqual(['한새봄']);
+  });
+
+  it('the preview counts meetings whose automatic kind changes', async () => {
+    const s = await imported();
+    expect((await previewPersonRename(s.deps, '한새', '윤가람')).kindChanges).toBe(0);
+    const p = await previewPersonRename(s.deps, '한새', '윤가람 상무');
+    expect(p.kindChanges).toBe(1);
+    expect(kindChangeLine(p)).toContain('1개');
+    const before = (await loadMeeting(s.deps, s.path)).doc.frontmatter.meetingKind;
+    await applyPersonRename(s.deps, p);
+    expect((await loadMeeting(s.deps, s.path)).doc.frontmatter.meetingKind).not.toBe(before);
   });
 });
